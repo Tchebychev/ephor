@@ -4,7 +4,8 @@ pub fn ext_payments_ai_comms_cases() -> Vec<MatrixCase> {
     let mut cases = Vec::new();
     add_ext_payments(&mut cases);
     add_ext_ai(&mut cases);
-    add_ext_comms(&mut cases);
+    add_ext_comms_email(&mut cases);
+    add_ext_comms_support(&mut cases);
     cases
 }
 
@@ -191,7 +192,7 @@ fn add_ext_ai(cases: &mut Vec<MatrixCase>) {
     ));
 }
 
-fn add_ext_comms(cases: &mut Vec<MatrixCase>) {
+fn add_ext_comms_email(cases: &mut Vec<MatrixCase>) {
     for (prefix, suffix, key) in [
         (
             "xkeysib-",
@@ -258,7 +259,9 @@ fn add_ext_comms(cases: &mut Vec<MatrixCase>) {
         &customerio,
         format!("CUSTOMERIO_API_KEY={customerio}"),
     ));
+}
 
+fn add_ext_comms_support(cases: &mut Vec<MatrixCase>) {
     let intercom = join(&[
         "dG9rO",
         "jFhMmIzYzRkNWU2ZjdhOGI5YzBkMWUyZjNhNGI1YzZkN2U4Zj==",
