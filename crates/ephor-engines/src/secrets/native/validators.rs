@@ -22,11 +22,11 @@ pub enum SecretValidator {
     /// Verifies GitHub classic token CRC32 Base62 checksums (`ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`)
     /// and fine-grained PAT (`github_pat_`) structural separator.
     GithubCrc32,
-    /// Verifies that a 3-part JWT has valid Base64URL JSON object header (with non-`none` `alg`)
+    /// Verifies that a 3-part JWT has valid `Base64URL` JSON object header (with non-`none` `alg`)
     /// and non-empty JSON object payload.
     JwtJson,
     /// Verifies PEM private key headers have accompanying key payload data (when multi-line
-    /// buffer context is available) and PuTTY key headers declare a known SSH algorithm.
+    /// buffer context is available) and `PuTTY` key headers declare a known SSH algorithm.
     PemStructure,
 }
 
@@ -192,7 +192,7 @@ fn is_base64url_chars(input: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'='))
 }
 
-/// Decodes standard Base64 or Base64URL (with or without `=` padding).
+/// Decodes standard Base64 or `Base64URL` (with or without `=` padding).
 pub(crate) fn decode_base64_flexible(input: &str) -> Option<Vec<u8>> {
     let bytes = input.as_bytes();
     if bytes.is_empty() || bytes.len() % 4 == 1 {
@@ -213,7 +213,7 @@ pub(crate) fn decode_base64_flexible(input: &str) -> Option<Vec<u8>> {
             quad[count] = 0;
             count += 1;
             if count == 4 {
-                flush_quad(&quad, &mut out, bytes);
+                flush_quad(quad, &mut out, bytes);
                 count = 0;
             }
             continue;
@@ -247,7 +247,7 @@ pub(crate) fn decode_base64_flexible(input: &str) -> Option<Vec<u8>> {
     }
 }
 
-fn flush_quad(quad: &[u8; 4], out: &mut Vec<u8>, raw: &[u8]) {
+fn flush_quad(quad: [u8; 4], out: &mut Vec<u8>, raw: &[u8]) {
     let pad = raw.iter().rev().take(2).filter(|&&b| b == b'=').count();
     out.push((quad[0] << 2) | (quad[1] >> 4));
     if pad < 2 {
