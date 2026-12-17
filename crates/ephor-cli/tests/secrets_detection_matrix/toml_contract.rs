@@ -90,6 +90,88 @@ pub const REQUIRED_RULE_IDS: &[&str] = &[
     "secrets.generic.database-url",
     "secrets.generic.http-basic-auth-url",
     "secrets.generic.jwt",
+    // Category 1 (Extended) — Cloud, Edge & Infrastructure (+14)
+    "secrets.tailscale.auth-key",
+    "secrets.neon.api-key",
+    "secrets.ngrok.auth-token",
+    "secrets.linode.pat",
+    "secrets.vultr.api-key",
+    "secrets.hetzner.cloud-token",
+    "secrets.ovh.application-secret",
+    "secrets.ibm.cloud-iam-key",
+    "secrets.heroku.api-key",
+    "secrets.railway.api-token",
+    "secrets.fastly.api-token",
+    "secrets.upstash.redis-token",
+    "secrets.modal.token",
+    "secrets.deno.deploy-token",
+    // Category 2 (Extended) — VCS, CI/CD, Registries & Vaults (+14)
+    "secrets.buildkite.token",
+    "secrets.harness.pat",
+    "secrets.snyk.api-token",
+    "secrets.codecov.token",
+    "secrets.travisci.access-token",
+    "secrets.teamcity.token",
+    "secrets.gitea.access-token",
+    "secrets.codeberg.access-token",
+    "secrets.clojars.deploy-token",
+    "secrets.hexpm.api-key",
+    "secrets.packagist.api-token",
+    "secrets.infisical.service-token",
+    "secrets.bitwarden.access-token",
+    "secrets.github.oauth-client-secret",
+    // Category 3 (Extended) — Payments, Fintech & E-Commerce (+10)
+    "secrets.adyen.api-key",
+    "secrets.paddle.api-key",
+    "secrets.razorpay.key-secret",
+    "secrets.easypost.api-key",
+    "secrets.duffel.live-token",
+    "secrets.gocardless.live-token",
+    "secrets.mollie.live-key",
+    "secrets.plaid.client-secret",
+    "secrets.coinbase.api-secret",
+    "secrets.wise.api-token",
+    // Category 4 (Extended) — AI / LLM & ML Platforms (+10)
+    "secrets.cohere.api-key",
+    "secrets.mistral.api-key",
+    "secrets.together.api-key",
+    "secrets.deepseek.api-key",
+    "secrets.elevenlabs.api-key",
+    "secrets.wandb.api-key",
+    "secrets.assemblyai.api-key",
+    "secrets.deepgram.api-key",
+    "secrets.voyageai.api-key",
+    "secrets.cerebras.api-key",
+    // Category 5 (Extended) — Messaging, Email & Collaboration (+10)
+    "secrets.brevo.api-key",
+    "secrets.mailersend.api-token",
+    "secrets.postmark.server-token",
+    "secrets.sparkpost.api-key",
+    "secrets.customerio.api-key",
+    "secrets.intercom.access-token",
+    "secrets.zendesk.api-token",
+    "secrets.pagerduty.api-key",
+    "secrets.opsgenie.api-key",
+    "secrets.mattermost.webhook",
+    // Category 6 (Extended) — Observability, Auth & SaaS (+12)
+    "secrets.honeycomb.api-key",
+    "secrets.dynatrace.api-token",
+    "secrets.splunk.hec-token",
+    "secrets.launchdarkly.sdk-key",
+    "secrets.algolia.admin-key",
+    "secrets.segment.write-key",
+    "secrets.okta.api-token",
+    "secrets.auth0.client-secret",
+    "secrets.figma.pat",
+    "secrets.typeform.pat",
+    "secrets.contentful.cma-token",
+    "secrets.confluent.api-secret",
+    // Category 7 (Extended) — Crypto Keys, Auth & Connection Strings (+5)
+    "secrets.wireguard.private-key",
+    "secrets.jwt.signing-secret",
+    "secrets.s3.presigned-url",
+    "secrets.jdbc.connection-string",
+    "secrets.odbc.connection-string",
 ];
 
 const REQUIRED_STOPWORDS: &[&str] = &[
@@ -123,8 +205,8 @@ pub fn assert_curated_gitleaks_toml_contract(toml_path: &Path) {
 
     assert_eq!(
         REQUIRED_RULE_IDS.len(),
-        80,
-        "curated secret catalog contract must lock exactly 80 rules"
+        155,
+        "curated secret catalog contract must lock exactly 155 rules"
     );
 
     assert_allowlist_contract(&doc);
@@ -233,6 +315,6 @@ fn assert_rules_contract(doc: &toml::Value) {
     let expected_ids: BTreeSet<&str> = REQUIRED_RULE_IDS.iter().copied().collect();
     assert_eq!(
         seen_ids, expected_ids,
-        "curated gitleaks.toml rule IDs drifted from 80-rule contract"
+        "curated gitleaks.toml rule IDs drifted from 155-rule contract"
     );
 }

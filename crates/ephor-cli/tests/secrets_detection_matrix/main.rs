@@ -1,5 +1,8 @@
 mod cases_cloud;
 mod cases_crypto_contexts;
+mod cases_ext_cloud_vcs;
+mod cases_ext_obs_saas_crypto;
+mod cases_ext_payments_ai_comms;
 mod cases_false_positives;
 mod cases_messaging_saas;
 mod cases_payments_ai;
@@ -189,6 +192,9 @@ pub(crate) fn build_full_matrix_cases() -> Vec<MatrixCase> {
     cases.extend(cases_payments_ai::payments_and_ai_cases());
     cases.extend(cases_messaging_saas::messaging_and_saas_cases());
     cases.extend(cases_crypto_contexts::crypto_and_context_cases());
+    cases.extend(cases_ext_cloud_vcs::ext_cloud_and_vcs_cases());
+    cases.extend(cases_ext_payments_ai_comms::ext_payments_ai_comms_cases());
+    cases.extend(cases_ext_obs_saas_crypto::ext_obs_saas_crypto_cases());
     cases
 }
 
@@ -275,17 +281,17 @@ pub(crate) fn assert_valid_sha256_hex(fp: &str) {
 }
 
 #[test]
-fn curated_gitleaks_toml_declares_all_80_required_rules_and_allowlist() {
+fn curated_gitleaks_toml_declares_all_curated_rules_and_allowlist() {
     let toml_path = workspace_rules_dir().join("secrets").join("gitleaks.toml");
     assert_curated_gitleaks_toml_contract(&toml_path);
 }
 
 #[test]
-fn offline_pipeline_redacts_deduplicates_and_serializes_all_80_rule_families() {
+fn offline_pipeline_redacts_deduplicates_and_serializes_all_curated_rule_families() {
     let cases = build_full_matrix_cases();
     assert!(
-        cases.len() >= 150,
-        "matrix must contain at least 150 planted variants, got {}",
+        cases.len() >= 250,
+        "matrix must contain at least 250 planted variants, got {}",
         cases.len()
     );
 
@@ -293,7 +299,7 @@ fn offline_pipeline_redacts_deduplicates_and_serializes_all_80_rule_families() {
     let required_rules: BTreeSet<&str> = REQUIRED_RULE_IDS.iter().copied().collect();
     assert_eq!(
         covered_rules, required_rules,
-        "matrix cases must cover all 80 curated secret rules 1-to-1"
+        "matrix cases must cover all 155 curated secret rules 1-to-1"
     );
 
     let mut raw_items = Vec::new();
@@ -359,13 +365,13 @@ fn offline_pipeline_redacts_deduplicates_and_serializes_all_80_rule_families() {
 }
 
 #[test]
-fn real_gitleaks_detects_all_80_rules_and_150_plus_variants_with_zero_leaks() {
+fn real_gitleaks_detects_all_curated_rules_and_variants_with_zero_leaks() {
     if std::env::var("EPHOR_RUN_REAL_ENGINES").as_deref() != Ok("1") {
         return;
     }
 
     let cases = build_full_matrix_cases();
-    let repo = init_temp_git_repo("ephor-secrets-matrix-80");
+    let repo = init_temp_git_repo("ephor-secrets-matrix-155");
     write_matrix_repo(repo.path(), &cases);
 
     let json_out = run_ephor_secrets_scan(repo.path(), "json", &[]);
@@ -411,14 +417,14 @@ fn real_gitleaks_detects_all_80_rules_and_150_plus_variants_with_zero_leaks() {
 
     assert_eq!(
         actual_pairs, expected_pairs,
-        "detected (file, rule_id) counts drifted from planted 80-rule matrix"
+        "detected (file, rule_id) counts drifted from planted 155-rule matrix"
     );
 
     let required_rules: BTreeSet<String> =
         REQUIRED_RULE_IDS.iter().map(|s| (*s).to_string()).collect();
     assert_eq!(
         detected_rules, required_rules,
-        "all 80 curated secret rules must fire on real Gitleaks"
+        "all 155 curated secret rules must fire on real Gitleaks"
     );
 
     let sarif_out = run_ephor_secrets_scan(repo.path(), "sarif", &[]);

@@ -35,9 +35,9 @@ fn run_native_cli_scan(target: &Path, format: &str, extra_args: &[&str]) -> Outp
 }
 
 #[test]
-fn native_cli_detects_all_80_rules_and_176_variants_without_gitleaks() {
+fn native_cli_detects_all_curated_rules_and_variants_without_gitleaks() {
     let cases = build_full_matrix_cases();
-    let repo = init_temp_git_repo("ephor-native-cli-80");
+    let repo = init_temp_git_repo("ephor-native-cli-155");
     write_matrix_repo(repo.path(), &cases);
 
     // Run without --secrets-engine and with empty cache to prove native Rust is the default.

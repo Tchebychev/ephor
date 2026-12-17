@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ephor_core::exclude::ExcludeMatcher;
 use ephor_core::fingerprint::normalize_path;
@@ -10,24 +11,36 @@ use ignore::WalkBuilder;
 use rayon::prelude::*;
 
 use crate::secrets::native::detector::{NativeSecretsDetector, NATIVE_SECRETS_ENGINE_NAME};
-use crate::secrets::native::git_stream::{
-    is_git_repo, scan_git_diff_range, scan_git_full_history, scan_git_staged,
-};
+use crate::secrets::native::git_stream::{CliGitHistoryBackend, GitHistoryBackend};
 
 const MAX_SCAN_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const EMBEDDED_DEFAULT_RULES: &str = include_str!("../../../../../rules/secrets/gitleaks.toml");
 
-/// Native Rust secrets `Scanner` supporting parallel working-tree scans and streaming Git modes.
+/// Native Rust secrets `Scanner` supporting parallel working-tree scans and pluggable Git backends.
 #[derive(Debug, Clone)]
 pub struct NativeSecretsScanner {
     config_path: Option<PathBuf>,
+    git_backend: Arc<dyn GitHistoryBackend>,
 }
 
 impl NativeSecretsScanner {
-    /// Creates a native secrets scanner using an optional external TOML rule pack path.
-    /// When `None`, the built-in curated Apache 2.0 rule pack embedded in the binary is used.
-    pub const fn new(config_path: Option<PathBuf>) -> Self {
-        Self { config_path }
+    /// Creates a native secrets scanner using an optional external TOML rule pack path and the
+    /// default streaming `CliGitHistoryBackend`.
+    /// When `config_path` is `None`, the built-in curated Apache 2.0 rule pack embedded in the
+    /// binary is used.
+    pub fn new(config_path: Option<PathBuf>) -> Self {
+        Self::with_git_backend(config_path, Arc::new(CliGitHistoryBackend))
+    }
+
+    /// Creates a native secrets scanner with an explicit `GitHistoryBackend` implementation.
+    pub fn with_git_backend(
+        config_path: Option<PathBuf>,
+        git_backend: Arc<dyn GitHistoryBackend>,
+    ) -> Self {
+        Self {
+            config_path,
+            git_backend,
+        }
     }
 
     fn load_detector(&self) -> Result<NativeSecretsDetector, EngineError> {
@@ -65,16 +78,21 @@ impl Scanner for NativeSecretsScanner {
         match &request.mode {
             ScanMode::Full => {
                 let dir_findings = scan_working_tree(&detector, &request.target, &excludes)?;
-                if is_git_repo(&request.target) {
-                    let history_findings =
-                        scan_git_full_history(&detector, &request.target, &excludes)?;
+                if self.git_backend.is_git_repo(&request.target) {
+                    let history_findings = self.git_backend.scan_full_history(
+                        &detector,
+                        &request.target,
+                        &excludes,
+                    )?;
                     Ok(merge_findings(dir_findings, history_findings))
                 } else {
                     Ok(dir_findings)
                 }
             }
-            ScanMode::Staged => scan_git_staged(&detector, &request.target, &excludes),
-            ScanMode::Diff { base_ref } => scan_git_diff_range(
+            ScanMode::Staged => self
+                .git_backend
+                .scan_staged(&detector, &request.target, &excludes),
+            ScanMode::Diff { base_ref } => self.git_backend.scan_diff_range(
                 &detector,
                 &request.target,
                 base_ref,
@@ -222,4 +240,110 @@ fn merge_findings(dir_findings: Vec<Finding>, history_findings: Vec<Finding>) ->
     }
 
     merged
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use ephor_core::scanner::DiffScope;
+
+    use super::*;
+
+    #[derive(Debug, Default)]
+    struct StubGitBackend {
+        full: AtomicUsize,
+        diff: AtomicUsize,
+        staged: AtomicUsize,
+    }
+
+    impl GitHistoryBackend for StubGitBackend {
+        fn is_git_repo(&self, _target: &Path) -> bool {
+            true
+        }
+
+        fn scan_full_history(
+            &self,
+            detector: &NativeSecretsDetector,
+            _target: &Path,
+            _excludes: &ExcludeMatcher,
+        ) -> Result<Vec<Finding>, EngineError> {
+            self.full.fetch_add(1, Ordering::SeqCst);
+            let aws = ["AK", "IA", "M7X4Q9K2P8R3T5V6"].concat();
+            Ok(detector.scan_line("hist.env", 1, &format!("K={aws}"), Some("deadbeef")))
+        }
+
+        fn scan_diff_range(
+            &self,
+            _detector: &NativeSecretsDetector,
+            _target: &Path,
+            _base_ref: &str,
+            _diff_scope: Option<&DiffScope>,
+            _excludes: &ExcludeMatcher,
+        ) -> Result<Vec<Finding>, EngineError> {
+            self.diff.fetch_add(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        }
+
+        fn scan_staged(
+            &self,
+            _detector: &NativeSecretsDetector,
+            _target: &Path,
+            _excludes: &ExcludeMatcher,
+        ) -> Result<Vec<Finding>, EngineError> {
+            self.staged.fetch_add(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn delegates_git_modes_to_injected_git_history_backend() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("ephor-git-backend-stub-{nonce}"));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let stub = Arc::new(StubGitBackend::default());
+        let scanner = NativeSecretsScanner::with_git_backend(None, stub.clone());
+
+        let full = scanner
+            .scan(&ScanRequest {
+                target: dir.clone(),
+                mode: ScanMode::Full,
+                diff_scope: None,
+                excludes: Vec::new(),
+                offline: true,
+            })
+            .expect("full scan");
+        assert_eq!(full.len(), 1);
+        assert_eq!(stub.full.load(Ordering::SeqCst), 1);
+
+        let _ = scanner
+            .scan(&ScanRequest {
+                target: dir.clone(),
+                mode: ScanMode::Diff {
+                    base_ref: "main".to_string(),
+                },
+                diff_scope: None,
+                excludes: Vec::new(),
+                offline: true,
+            })
+            .expect("diff scan");
+        assert_eq!(stub.diff.load(Ordering::SeqCst), 1);
+
+        let _ = scanner
+            .scan(&ScanRequest {
+                target: dir.clone(),
+                mode: ScanMode::Staged,
+                diff_scope: None,
+                excludes: Vec::new(),
+                offline: true,
+            })
+            .expect("staged scan");
+        assert_eq!(stub.staged.load(Ordering::SeqCst), 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

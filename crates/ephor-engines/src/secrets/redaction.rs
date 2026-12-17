@@ -16,7 +16,10 @@ pub fn redact_secret(secret: &str) -> String {
         || upper.contains("PRIVATE KEY")
         || upper.contains("PUTTY-USER-KEY-FILE")
         || trimmed.contains("://")
+        || upper.starts_with("JDBC:")
         || (upper.contains("SV=20") && upper.contains("&SIG="))
+        || ((upper.contains("SERVER=") || upper.contains("DATA SOURCE="))
+            && (upper.contains("PWD=") || upper.contains("PASSWORD=")))
     {
         return REDACTED_MARKER.to_string();
     }
@@ -34,4 +37,32 @@ pub fn scrub_secret(text: &str, raw_secret: &str, replacement: &str) -> String {
     }
     text.replace(raw_secret, replacement)
         .replace(trimmed, replacement)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_s3_presigned_urls_jdbc_and_odbc_connection_strings_completely() {
+        let s3 = [
+            "https://bucket.s3.amazonaws.com/key?",
+            "X-Amz-Signature=9a8b7c6d5e4f3021",
+        ]
+        .concat();
+        assert_eq!(redact_secret(&s3), REDACTED_MARKER);
+
+        let jdbc = [
+            "jdbc:postgresql://pg.internal/prod?",
+            "password=SuperSecret9",
+        ]
+        .concat();
+        assert_eq!(redact_secret(&jdbc), REDACTED_MARKER);
+
+        let odbc_server = ["Server=sql.internal;Database=app;", "Pwd=SuperSecret9"].concat();
+        assert_eq!(redact_secret(&odbc_server), REDACTED_MARKER);
+
+        let odbc_ds = ["Data Source=sql.internal;", "Password=SuperSecret9"].concat();
+        assert_eq!(redact_secret(&odbc_ds), REDACTED_MARKER);
+    }
 }
