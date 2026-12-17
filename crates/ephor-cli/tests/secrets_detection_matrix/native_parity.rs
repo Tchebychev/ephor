@@ -60,9 +60,9 @@ fn collect_relative_files(root: &Path, dir: &Path, out: &mut Vec<(String, String
 }
 
 #[test]
-fn native_detector_detects_all_80_rules_and_150_plus_variants_with_zero_leaks() {
+fn native_detector_detects_all_curated_rules_and_variants_with_zero_leaks() {
     let detector = load_native_detector();
-    assert_eq!(detector.pack().rule_count(), 80);
+    assert_eq!(detector.pack().rule_count(), REQUIRED_RULE_IDS.len());
 
     let cases = build_full_matrix_cases();
     let files = group_matrix_files(&cases);
@@ -96,14 +96,14 @@ fn native_detector_detects_all_80_rules_and_150_plus_variants_with_zero_leaks() 
     }
     assert_eq!(
         actual_pairs, expected_pairs,
-        "native detector (file, rule_id) counts drifted from 80-rule matrix"
+        "native detector (file, rule_id) counts drifted from 155-rule matrix"
     );
 
     let required_rules: BTreeSet<String> =
         REQUIRED_RULE_IDS.iter().map(|s| (*s).to_string()).collect();
     assert_eq!(
         detected_rules, required_rules,
-        "native detector must trigger all 80 curated secret rules"
+        "native detector must trigger all 155 curated secret rules"
     );
 
     let scanners: Vec<Box<dyn Scanner>> = vec![Box::new(StaticSecretsScanner {
@@ -136,7 +136,7 @@ fn native_detector_detects_all_80_rules_and_150_plus_variants_with_zero_leaks() 
 }
 
 #[test]
-fn native_detector_matches_gitleaks_sha256_fingerprints_across_all_80_rules() {
+fn native_detector_matches_gitleaks_sha256_fingerprints_across_all_curated_rules() {
     let detector = load_native_detector();
     let cases = build_full_matrix_cases();
     let files = group_matrix_files(&cases);

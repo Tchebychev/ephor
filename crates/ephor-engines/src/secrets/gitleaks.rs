@@ -149,6 +149,29 @@ const SECRET_PREFIXES: &[&str] = &[
     "PuTTY-User-Key-File-",
     "AGE-SECRET-KEY-1",
     "eyJ",
+    "tskey-auth-",
+    "tskey-api-",
+    "tskey-client-",
+    "napi_",
+    "ddp_",
+    "bkua_",
+    "bkag_",
+    "CLOJARS_",
+    "AQE",
+    "pdl_live_apikey_",
+    "EZAK",
+    "duffel_live_",
+    "csk-",
+    "xkeysib-",
+    "xsmtpsib-",
+    "mlsn.",
+    "dG9rO",
+    "hcaik_",
+    "hceik_",
+    "dt0c01.",
+    "figd_",
+    "tfp_",
+    "CFPAT-",
 ];
 
 /// V1 Secrets adapter backed by `Gitleaks` (MIT, 100% offline).
@@ -487,7 +510,7 @@ fn sanitize_stderr(stderr: &str) -> String {
 }
 
 fn redact_suspicious_token(token: &str) -> &str {
-    if token.contains("://") && token.contains('@') {
+    if token.contains("://") && (token.contains('@') || token.contains("/hooks/")) {
         return REDACTED_MARKER;
     }
     if SECRET_PREFIXES.iter().any(|p| token.contains(p)) {
@@ -499,10 +522,13 @@ fn redact_suspicious_token(token: &str) -> &str {
         "token=",
         "password=",
         "passwd=",
+        "pwd=",
         "apikey=",
         "api_key=",
         "accountkey=",
         "&sig=",
+        "x-amz-signature=",
+        "jdbc:",
     ]
     .iter()
     .any(|key| lower.contains(key))
@@ -877,8 +903,21 @@ mod tests {
         let pem = synth_pem_header();
         let opaque = ["CustomTok", "9AbC8dEf7GhI6jKl5MnO"].concat();
         let kv_secret = ["token=", "S3cr3tValu3"].concat();
+        let odbc = [
+            "Server=sql.corp.internal,1433;Database=ledger;",
+            "Pwd=R3sT6uV9wX2yZ5aB",
+        ]
+        .concat();
+        let jdbc = ["JDBC:sqlserver://sql.internal:1433;", "pwd=K8mN2pQ5rT9vW3xZ"].concat();
+        let s3 = [
+            "https://acme.s3.amazonaws.com/db.tar.gz?",
+            "x-amz-signature=9a8b7c6d5e4f3021",
+        ]
+        .concat();
+        let hook = ["https://chat.acme.internal", "/hooks/", "k8m4n2p9q5r7s3t6u1v8w4x2y9"].concat();
         let noisy = format!(
-            "\x1b[31mERR\x1b[0m fail {aws_key}, {db_url}, {opaque}, {kv_secret}\n{pem}\nplain ok"
+            "\x1b[31mERR\x1b[0m fail {aws_key}, {db_url}, {opaque}, {kv_secret}, \
+             {odbc}, {jdbc}, {s3}, {hook}\n{pem}\nplain ok"
         );
 
         let cleaned = sanitize_stderr(&noisy);
@@ -887,6 +926,10 @@ mod tests {
         assert!(!cleaned.contains(&pem));
         assert!(!cleaned.contains(&opaque));
         assert!(!cleaned.contains("S3cr3tValu3"));
+        assert!(!cleaned.contains("R3sT6uV9wX2yZ5aB"));
+        assert!(!cleaned.contains("K8mN2pQ5rT9vW3xZ"));
+        assert!(!cleaned.contains("9a8b7c6d5e4f3021"));
+        assert!(!cleaned.contains("k8m4n2p9q5r7s3t6u1v8w4x2y9"));
         assert!(!cleaned.contains("\x1b["));
         assert!(cleaned.contains("plain ok"));
     }

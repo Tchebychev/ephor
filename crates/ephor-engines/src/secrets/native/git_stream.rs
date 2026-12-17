@@ -11,6 +11,80 @@ use crate::secrets::native::detector::NativeSecretsDetector;
 
 const COMMIT_MARKER: &str = "EPHOR_COMMIT:";
 
+/// Abstraction over Git history/diff/staged retrieval for `NativeSecretsScanner`.
+///
+/// Decouples secret detection from how commits and diffs are traversed so alternative backends
+/// (such as a future pure-Rust `gix` backend) can be swapped in without touching scanner logic.
+pub trait GitHistoryBackend: Send + Sync + std::fmt::Debug {
+    /// Returns `true` when `target` lies inside a Git working tree.
+    fn is_git_repo(&self, target: &Path) -> bool;
+
+    /// Streams full repository commit history through `detector`.
+    fn scan_full_history(
+        &self,
+        detector: &NativeSecretsDetector,
+        target: &Path,
+        excludes: &ExcludeMatcher,
+    ) -> Result<Vec<Finding>, EngineError>;
+
+    /// Streams PR commit-range diffs (`<base>..HEAD`) through `detector`.
+    fn scan_diff_range(
+        &self,
+        detector: &NativeSecretsDetector,
+        target: &Path,
+        base_ref: &str,
+        diff_scope: Option<&DiffScope>,
+        excludes: &ExcludeMatcher,
+    ) -> Result<Vec<Finding>, EngineError>;
+
+    /// Streams staged index changes (`--staged`) through `detector`.
+    fn scan_staged(
+        &self,
+        detector: &NativeSecretsDetector,
+        target: &Path,
+        excludes: &ExcludeMatcher,
+    ) -> Result<Vec<Finding>, EngineError>;
+}
+
+/// Default `GitHistoryBackend` streaming `git log -p` / `git diff --cached` in bounded line memory.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CliGitHistoryBackend;
+
+impl GitHistoryBackend for CliGitHistoryBackend {
+    fn is_git_repo(&self, target: &Path) -> bool {
+        is_git_repo(target)
+    }
+
+    fn scan_full_history(
+        &self,
+        detector: &NativeSecretsDetector,
+        target: &Path,
+        excludes: &ExcludeMatcher,
+    ) -> Result<Vec<Finding>, EngineError> {
+        scan_git_full_history(detector, target, excludes)
+    }
+
+    fn scan_diff_range(
+        &self,
+        detector: &NativeSecretsDetector,
+        target: &Path,
+        base_ref: &str,
+        diff_scope: Option<&DiffScope>,
+        excludes: &ExcludeMatcher,
+    ) -> Result<Vec<Finding>, EngineError> {
+        scan_git_diff_range(detector, target, base_ref, diff_scope, excludes)
+    }
+
+    fn scan_staged(
+        &self,
+        detector: &NativeSecretsDetector,
+        target: &Path,
+        excludes: &ExcludeMatcher,
+    ) -> Result<Vec<Finding>, EngineError> {
+        scan_git_staged(detector, target, excludes)
+    }
+}
+
 #[derive(Debug)]
 struct GitTargetContext {
     repo_root: PathBuf,
@@ -18,12 +92,12 @@ struct GitTargetContext {
 }
 
 /// Returns `true` when `target` lies inside a Git working tree.
-pub fn is_git_repo(target: &Path) -> bool {
+pub(crate) fn is_git_repo(target: &Path) -> bool {
     resolve_git_context(target).is_some()
 }
 
 /// Streams full repository commit history (`git log -p`) through `detector`.
-pub fn scan_git_full_history(
+pub(crate) fn scan_git_full_history(
     detector: &NativeSecretsDetector,
     target: &Path,
     excludes: &ExcludeMatcher,
@@ -52,7 +126,7 @@ pub fn scan_git_full_history(
 }
 
 /// Streams PR commit-range diffs (`git log <base>..HEAD -p`) through `detector`.
-pub fn scan_git_diff_range(
+pub(crate) fn scan_git_diff_range(
     detector: &NativeSecretsDetector,
     target: &Path,
     base_ref: &str,
@@ -85,7 +159,7 @@ pub fn scan_git_diff_range(
 }
 
 /// Streams staged index changes (`git diff --cached`) through `detector`.
-pub fn scan_git_staged(
+pub(crate) fn scan_git_staged(
     detector: &NativeSecretsDetector,
     target: &Path,
     excludes: &ExcludeMatcher,

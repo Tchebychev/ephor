@@ -16,7 +16,7 @@ opengrep --test rules/sast/
 
 ## Secret Rules (`rules/secrets/gitleaks.toml`)
 
-Curated secret rules are compiled directly by `ephor`'s built-in native Rust secrets engine (`ephor-secrets`, using `aho-corasick` + linear-time RE2 `regex`) and remain compatible with the optional Gitleaks adapter:
+Curated secret rules (155 Apache 2.0 rules) are compiled directly by `ephor`'s built-in native Rust secrets engine (`ephor-secrets`, using `aho-corasick` + linear-time RE2 `regex` + optional offline structural `validator` and controlled `decoders`) and remain compatible with the optional Gitleaks adapter:
 
-1. Add a `[[rules]]` entry with a namespaced ID (`secrets.<provider>.<slug>`), a bounded RE2-compatible regex (no lookarounds/backreferences), `secretGroup = 1`, and lowercase pre-filter `keywords`.
+1. Add a `[[rules]]` entry with a namespaced ID (`secrets.<provider>.<slug>`), a bounded RE2-compatible regex (no lookarounds/backreferences), `secretGroup = 1`, lowercase pre-filter `keywords`, and optional `entropy` / `validator` / `decoders`.
 2. Add dynamically assembled synthetic test cases and near-miss/anti-FP cases in `crates/ephor-cli/tests/secrets_detection_matrix/` (never commit raw credential literals) and verify with `cargo test -p ephor-cli --test secrets_detection_matrix`.

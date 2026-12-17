@@ -135,6 +135,20 @@ fn populate_near_misses_and_missing_context(root: &Path) {
     ]);
     let bare_k4 = join(&["BUILD_SHA=", "9a8b7c6d5e4f30218c7d6e5f4a3b2c1d"]);
     let bare_k5 = join(&["FIRMWARE_REV=fw_", "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH"]);
+    // Extended-catalog near-misses & missing-context lines:
+    let razorpay_pub = join(&["rzp_", "live_", "K8mN2pQ5rT9vW3"]);
+    let short_tskey = join(&["tskey-", "auth-short12345"]);
+    let short_neon = join(&["napi", "_short1234567890"]);
+    let short_dt = join(&["dt0c01.", "SHORT", ".SHORT"]);
+    let jdbc_no_pass = "jdbc:postgresql://pg.internal:5432/prod?user=svc&sslmode=require";
+    let jdbc_template = "jdbc:postgresql://pg.internal:5432/prod?user=svc&password=${DB_PASS}";
+    let odbc_no_pass = "Server=sql.corp.internal,1433;Database=ledger;Integrated Security=true";
+    let odbc_template = "Server=sql.corp.internal,1433;Database=ledger;Pwd=${SQL_PASS}";
+    let bare_uuid = join(&["CORRELATION_ID=", "11111111-2222-3333-4444-555555555555"]);
+    let bare_hex64 = join(&[
+        "SHA256_DIGEST=",
+        "9a8b7c6d5e4f30219a8b7c6d5e4f30218c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f",
+    ]);
 
     let content = format!(
         "SHORT_AWS={short_aws}\n\
@@ -161,7 +175,17 @@ fn populate_near_misses_and_missing_context(root: &Path) {
          {bare_k2}\n\
          {bare_k3}\n\
          {bare_k4}\n\
-         {bare_k5}\n"
+         {bare_k5}\n\
+         NEXT_PUBLIC_RAZORPAY_KEY_ID={razorpay_pub}\n\
+         SHORT_TSKEY={short_tskey}\n\
+         SHORT_NEON={short_neon}\n\
+         SHORT_DT={short_dt}\n\
+         JDBC_NO_PASS={jdbc_no_pass}\n\
+         JDBC_TEMPLATE={jdbc_template}\n\
+         ODBC_NO_PASS={odbc_no_pass}\n\
+         ODBC_TEMPLATE={odbc_template}\n\
+         {bare_uuid}\n\
+         {bare_hex64}\n"
     );
     write_relative_file(root, "src/near_misses.env", &content);
 }
