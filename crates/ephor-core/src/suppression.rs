@@ -72,29 +72,52 @@ pub fn parse_line_suppression(line: &str, honor_legacy: bool) -> Option<InlineSu
     None
 }
 
+/// Result of inspecting inline suppression directives for a finding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SuppressionCheck {
+    /// Finding matched an active inline suppression directive.
+    Suppressed {
+        source: SuppressionSource,
+        reason: String,
+    },
+    /// Finding matched an `ephor:ignore[...]` directive whose expiration date has passed.
+    Expired {
+        rule_id: String,
+        expires: String,
+        file: String,
+        line: u32,
+    },
+    /// No matching inline suppression directive was found.
+    None,
+}
+
 /// Checks whether a finding is suppressed by an inline comment on its start line or preceding line.
 pub fn check_finding_suppression(
     root: &Path,
     finding: &Finding,
     honor_legacy: bool,
     today_ymd: &str,
-) -> Option<(SuppressionSource, String)> {
+) -> SuppressionCheck {
     if finding.location.start_line == 0 {
-        return None;
+        return SuppressionCheck::None;
     }
 
     let candidate_path = {
-        let p = Path::new(&finding.location.file);
-        if p.is_absolute() {
-            p.to_path_buf()
+        let path = Path::new(&finding.location.file);
+        if path.is_absolute() {
+            path.to_path_buf()
         } else {
-            root.join(p)
+            root.join(path)
         }
     };
 
-    let content = fs::read_to_string(candidate_path).ok()?;
+    let Ok(content) = fs::read_to_string(candidate_path) else {
+        return SuppressionCheck::None;
+    };
     let lines: Vec<&str> = content.lines().collect();
-    let idx = usize::try_from(finding.location.start_line.saturating_sub(1)).ok()?;
+    let Ok(idx) = usize::try_from(finding.location.start_line.saturating_sub(1)) else {
+        return SuppressionCheck::None;
+    };
 
     let mut indices_to_check = Vec::with_capacity(2);
     if idx < lines.len() {
@@ -104,23 +127,40 @@ pub fn check_finding_suppression(
         indices_to_check.push(idx - 1);
     }
 
+    let mut expired_match: Option<SuppressionCheck> = None;
+
     for line_idx in indices_to_check {
-        if let Some(directive) = parse_line_suppression(lines[line_idx], honor_legacy) {
-            if directive.matches_rule(&finding.rule_id) && !directive.is_expired(today_ymd) {
-                let source = if directive.legacy {
-                    SuppressionSource::LegacyInline
-                } else {
-                    SuppressionSource::Inline
-                };
-                let reason = directive
-                    .reason
-                    .unwrap_or_else(|| "inline suppression".to_string());
-                return Some((source, reason));
-            }
+        let Some(directive) = parse_line_suppression(lines[line_idx], honor_legacy) else {
+            continue;
+        };
+        if !directive.matches_rule(&finding.rule_id) {
+            continue;
         }
+        if directive.is_expired(today_ymd) {
+            if expired_match.is_none() {
+                let line = u32::try_from(line_idx + 1).unwrap_or(finding.location.start_line);
+                expired_match = Some(SuppressionCheck::Expired {
+                    rule_id: finding.rule_id.clone(),
+                    expires: directive.expires.unwrap_or_default(),
+                    file: finding.location.file.clone(),
+                    line,
+                });
+            }
+            continue;
+        }
+
+        let source = if directive.legacy {
+            SuppressionSource::LegacyInline
+        } else {
+            SuppressionSource::Inline
+        };
+        let reason = directive
+            .reason
+            .unwrap_or_else(|| "inline suppression".to_string());
+        return SuppressionCheck::Suppressed { source, reason };
     }
 
-    None
+    expired_match.unwrap_or(SuppressionCheck::None)
 }
 
 /// Returns today's UTC date formatted as `YYYY-MM-DD` without external date dependencies.
@@ -172,7 +212,44 @@ fn is_valid_ymd(date: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use super::*;
+    use crate::model::{Location, Pillar, Severity};
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("ephor-suppression-{label}-{pid}-{seq}"));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn make_finding(rule_id: &str, file: &str, start_line: u32) -> Finding {
+        Finding {
+            pillar: Pillar::Sast,
+            rule_id: rule_id.to_string(),
+            title: rule_id.to_string(),
+            message: "test finding".to_string(),
+            severity: Severity::High,
+            location: Location {
+                file: file.to_string(),
+                start_line,
+                end_line: None,
+                start_column: None,
+                end_column: None,
+            },
+            fingerprint: format!("fp-{rule_id}-{start_line}"),
+            engine: "test".to_string(),
+            snippet: None,
+            remediation: None,
+            metadata: BTreeMap::new(),
+        }
+    }
 
     #[test]
     fn parses_ephor_ignore_with_reason_and_expiry() {
@@ -194,6 +271,135 @@ mod tests {
         let parsed = parse_line_suppression(line, true).expect("legacy must parse");
         assert!(parsed.legacy);
         assert!(parsed.matches_rule("any-rule"));
+    }
+
+    #[test]
+    fn parses_legacy_nosemgrep_wildcard_and_specific_rule() {
+        assert!(parse_line_suppression("# nosemgrep", false).is_none());
+        assert!(parse_line_suppression("# nosemgrep: sast.py.sql-injection", false).is_none());
+
+        let wildcard = parse_line_suppression("# nosemgrep", true).expect("wildcard nosemgrep");
+        assert!(wildcard.legacy);
+        assert_eq!(wildcard.rule_id, "*");
+        assert!(wildcard.matches_rule("any.rule"));
+
+        let specific = parse_line_suppression("# nosemgrep: sast.py.sql-injection", true)
+            .expect("rule-specific nosemgrep");
+        assert!(specific.legacy);
+        assert_eq!(specific.rule_id, "sast.py.sql-injection");
+        assert!(specific.matches_rule("sast.py.sql-injection"));
+        assert!(!specific.matches_rule("other.rule"));
+
+        let compact = parse_line_suppression("// nosemgrep:sast.js.no-eval", true)
+            .expect("compact nosemgrep directive");
+        assert_eq!(compact.rule_id, "sast.js.no-eval");
+    }
+
+    #[test]
+    fn check_finding_suppression_handles_active_expired_and_mismatched_waivers() {
+        let dir = temp_dir("waivers");
+        let source = concat!(
+            "# ephor:ignore[sast.py.sql-injection] reason=\"Reviewed\" expires=\"2027-06-01\"\n",
+            "cursor.execute(query)\n",
+            "eval(user_input)  # ephor:ignore[sast.js.no-eval] reason=\"Static\"\n",
+            "# ephor:ignore[sast.py.sql-injection] reason=\"Old\" expires=\"2020-01-01\"\n",
+            "cursor.execute(expired_query)\n",
+            "# ephor:ignore[unrelated.rule] reason=\"Wrong rule\" expires=\"2027-06-01\"\n",
+            "cursor.execute(unmatched_query)\n",
+        );
+        fs::write(dir.join("app.py"), source).expect("write fixture");
+
+        let preceding = make_finding("sast.py.sql-injection", "app.py", 2);
+        assert_eq!(
+            check_finding_suppression(&dir, &preceding, false, "2026-12-17"),
+            SuppressionCheck::Suppressed {
+                source: SuppressionSource::Inline,
+                reason: "Reviewed".to_string(),
+            }
+        );
+
+        let same_line = make_finding("sast.js.no-eval", "app.py", 3);
+        assert_eq!(
+            check_finding_suppression(&dir, &same_line, false, "2026-12-17"),
+            SuppressionCheck::Suppressed {
+                source: SuppressionSource::Inline,
+                reason: "Static".to_string(),
+            }
+        );
+
+        let expired = make_finding("sast.py.sql-injection", "app.py", 5);
+        assert_eq!(
+            check_finding_suppression(&dir, &expired, false, "2026-12-17"),
+            SuppressionCheck::Expired {
+                rule_id: "sast.py.sql-injection".to_string(),
+                expires: "2020-01-01".to_string(),
+                file: "app.py".to_string(),
+                line: 4,
+            }
+        );
+
+        let wrong_rule = make_finding("sast.py.sql-injection", "app.py", 7);
+        assert_eq!(
+            check_finding_suppression(&dir, &wrong_rule, false, "2026-12-17"),
+            SuppressionCheck::None
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_finding_suppression_toggles_legacy_ignores() {
+        let dir = temp_dir("legacy");
+        let source = concat!(
+            "# nosemgrep: sast.py.sql-injection\n",
+            "cursor.execute(q1)\n",
+            "# nosemgrep\n",
+            "cursor.execute(q2)\n",
+            "token = \"demo\"  # gitleaks:allow\n",
+            "# nosemgrep: other.rule\n",
+            "cursor.execute(q3)\n",
+        );
+        fs::write(dir.join("legacy.py"), source).expect("write fixture");
+
+        let specific = make_finding("sast.py.sql-injection", "legacy.py", 2);
+        let wildcard = make_finding("sast.py.any-rule", "legacy.py", 4);
+        let secret = make_finding("generic-api-key", "legacy.py", 5);
+        let mismatched = make_finding("sast.py.sql-injection", "legacy.py", 7);
+
+        for candidate in [&specific, &wildcard, &secret, &mismatched] {
+            assert_eq!(
+                check_finding_suppression(&dir, candidate, false, "2026-12-17"),
+                SuppressionCheck::None
+            );
+        }
+
+        assert!(matches!(
+            check_finding_suppression(&dir, &specific, true, "2026-12-17"),
+            SuppressionCheck::Suppressed {
+                source: SuppressionSource::LegacyInline,
+                ..
+            }
+        ));
+        assert!(matches!(
+            check_finding_suppression(&dir, &wildcard, true, "2026-12-17"),
+            SuppressionCheck::Suppressed {
+                source: SuppressionSource::LegacyInline,
+                ..
+            }
+        ));
+        assert!(matches!(
+            check_finding_suppression(&dir, &secret, true, "2026-12-17"),
+            SuppressionCheck::Suppressed {
+                source: SuppressionSource::LegacyInline,
+                ..
+            }
+        ));
+        assert_eq!(
+            check_finding_suppression(&dir, &mismatched, true, "2026-12-17"),
+            SuppressionCheck::None
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

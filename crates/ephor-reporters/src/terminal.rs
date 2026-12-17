@@ -78,6 +78,51 @@ impl Reporter for TerminalReporter {
             }
         }
 
+        for warning in &report.warnings {
+            let _ = writeln!(out, "  [WARNING] {warning}");
+        }
+
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ephor_core::model::ScanSummary;
+
+    #[test]
+    fn renders_warnings_in_summary_footer() {
+        let expired = "expired inline waiver for 'sast.sql' at app.py:9 (expired on 2020-01-01)";
+        let glob_msg = "invalid exclude glob '[unclosed': unclosed character class";
+        let report = ScanReport {
+            schema_version: ScanReport::CURRENT_SCHEMA_VERSION,
+            target: ".".to_string(),
+            findings: Vec::new(),
+            suppressed: Vec::new(),
+            outcomes: Vec::new(),
+            warnings: vec![expired.to_string(), glob_msg.to_string()],
+            summary: ScanSummary::default(),
+        };
+
+        let rendered = TerminalReporter.render(&report).expect("must render");
+        assert!(rendered.contains(&format!("  [WARNING] {expired}")));
+        assert!(rendered.contains(&format!("  [WARNING] {glob_msg}")));
+    }
+
+    #[test]
+    fn omits_warning_lines_when_report_has_no_warnings() {
+        let report = ScanReport {
+            schema_version: ScanReport::CURRENT_SCHEMA_VERSION,
+            target: ".".to_string(),
+            findings: Vec::new(),
+            suppressed: Vec::new(),
+            outcomes: Vec::new(),
+            warnings: Vec::new(),
+            summary: ScanSummary::default(),
+        };
+
+        let rendered = TerminalReporter.render(&report).expect("must render");
+        assert!(!rendered.contains("[WARNING]"));
     }
 }
