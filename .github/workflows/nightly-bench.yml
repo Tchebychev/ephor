@@ -4,17 +4,60 @@ on:
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
+  pull_request:
+    paths:
+      - "benchmarks/**"
+      - ".github/workflows/nightly-bench.yml"
+      - "rules/**"
 
 permissions:
   contents: read
 
 jobs:
   benchmarks:
-    name: Accuracy (TP/FP) & Runtime Benchmarks
+    name: Offline Accuracy (TP/FP) & Latency Benchmarks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Run benchmark harness unit tests
+        run: python3 -m unittest discover -s benchmarks -p "test_*.py" -v
+
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release --bin ephor
-      - name: Run fixture smoke check
-        run: ./target/release/ephor doctor --json || true
+
+      - name: Build ephor release binary
+        run: cargo build --release --bin ephor
+
+      - name: Install pinned engines and offline OSV databases
+        run: |
+          echo "EPHOR_CACHE_DIR=$RUNNER_TEMP/ephor-cache" >> "$GITHUB_ENV"
+          export EPHOR_CACHE_DIR="$RUNNER_TEMP/ephor-cache"
+          ./target/release/ephor setup
+          ./target/release/ephor doctor
+
+      - name: Checkout pinned public OWASP corpus (prior to offline scan)
+        run: |
+          set -euo pipefail
+          CORPUS_SHA=$(python3 -c 'import json; print(json.load(open("benchmarks/thresholds.json"))["public_corpus"]["commit"])')
+          CORPUS_REPO=$(python3 -c 'import json; print(json.load(open("benchmarks/thresholds.json"))["public_corpus"]["repo"])')
+          mkdir -p "$RUNNER_TEMP/owasp-corpus"
+          git -C "$RUNNER_TEMP/owasp-corpus" init
+          git -C "$RUNNER_TEMP/owasp-corpus" remote add origin "https://github.com/${CORPUS_REPO}.git"
+          git -C "$RUNNER_TEMP/owasp-corpus" fetch --depth 1 origin "${CORPUS_SHA}"
+          git -C "$RUNNER_TEMP/owasp-corpus" checkout --detach FETCH_HEAD
+
+      - name: Execute strictly offline TP/FP and latency benchmarks
+        run: |
+          python3 benchmarks/run_benchmarks.py \
+            --ephor ./target/release/ephor \
+            --thresholds benchmarks/thresholds.json \
+            --repo-root . \
+            --public-corpus "$RUNNER_TEMP/owasp-corpus" \
+            --output benchmark-results.json
+
+      - name: Upload benchmark metrics artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-benchmark-results
+          path: benchmark-results.json

@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "public_corpus": {
+    "repo": "juice-shop/juice-shop",
+    "commit": "e8f71c9cd6d9d800c7eebe8880484cdd06fc75d4"
+  },
+  "suites": {
+    "sast_curated": {
+      "min_tp": 4,
+      "max_fp": 0,
+      "max_duration_ms": 30000
+    },
+    "sca_curated": {
+      "min_tp": 5,
+      "max_fp": 0,
+      "max_duration_ms": 60000
+    },
+    "secrets_curated": {
+      "min_tp": 2,
+      "max_fp": 0,
+      "max_duration_ms": 30000
+    },
+    "public_owasp_juice_shop": {
+      "min_tp": 1,
+      "max_fp": null,
+      "max_findings": 500,
+      "max_duration_ms": 180000
+    }
+  }
+}

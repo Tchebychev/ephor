@@ -8,6 +8,9 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  packages: write
+  id-token: write
+  attestations: write
 
 concurrency:
   group: release-plz-${{ github.ref }}
@@ -17,16 +20,40 @@ jobs:
   release-plz-release:
     name: Create SemVer Tag & GitHub Release
     runs-on: ubuntu-latest
+    outputs:
+      releases_created: ${{ steps.release.outputs.releases_created }}
+      release_tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
-      - uses: release-plz/action@v0.5
+      - name: Run release-plz release
+        id: release
+        uses: release-plz/action@v0.5
         with:
           command: release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Extract created release tag
+        id: tag
+        if: steps.release.outputs.releases_created == 'true'
+        shell: bash
+        env:
+          RELEASES_JSON: ${{ steps.release.outputs.releases }}
+        run: |
+          set -euo pipefail
+          TAG=$(python3 -c 'import json, os; data = json.loads(os.environ["RELEASES_JSON"]); print(data[0]["tag_name"] if data else "")')
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+
+  publish-release-artifacts:
+    name: Build & Sign Multi-OS Release Artifacts
+    needs: release-plz-release
+    if: needs.release-plz-release.outputs.releases_created == 'true' && needs.release-plz-release.outputs.release_tag != ''
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.release-plz-release.outputs.release_tag }}
+    secrets: inherit
 
   release-plz-pr:
     name: Update Semantic Release PR
