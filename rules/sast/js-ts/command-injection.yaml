@@ -1,0 +1,25 @@
+rules:
+  - id: sast.js.command-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "Avoid passing dynamic input to child_process.exec/execSync; use execFile or spawn with an argument array."
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: child_process.exec($CMD, ...)
+              - pattern: child_process.execSync($CMD, ...)
+          - pattern-not: child_process.exec("...", ...)
+          - pattern-not: child_process.execSync("...", ...)
+      - patterns:
+          - pattern-inside: |
+              const $CP = require("child_process");
+              ...
+          - pattern-either:
+              - pattern: $CP.exec($CMD, ...)
+              - pattern: $CP.execSync($CMD, ...)
+          - pattern-not: $CP.exec("...", ...)
+          - pattern-not: $CP.execSync("...", ...)
+    metadata:
+      cwe: "CWE-78"
+      confidence: HIGH
+      category: security

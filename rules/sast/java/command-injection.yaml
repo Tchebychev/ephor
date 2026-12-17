@@ -1,0 +1,25 @@
+rules:
+  - id: sast.java.command-injection
+    languages: [java]
+    severity: ERROR
+    message: "Avoid executing dynamic commands via Runtime.exec() or ProcessBuilder shell invocations; use a fixed binary with separate arguments."
+    pattern-either:
+      - patterns:
+          - pattern: Runtime.getRuntime().exec($CMD, ...)
+          - pattern-not: Runtime.getRuntime().exec("...", ...)
+      - patterns:
+          - pattern-either:
+              - pattern: new ProcessBuilder("sh", "-c", $CMD)
+              - pattern: new ProcessBuilder("/bin/sh", "-c", $CMD)
+              - pattern: new ProcessBuilder("bash", "-c", $CMD)
+              - pattern: new ProcessBuilder("/bin/bash", "-c", $CMD)
+          - pattern-not: new ProcessBuilder("...", "-c", "...")
+      - patterns:
+          - pattern-either:
+              - pattern: new ProcessBuilder("cmd", "/c", $CMD)
+              - pattern: new ProcessBuilder("cmd.exe", "/c", $CMD)
+          - pattern-not: new ProcessBuilder("...", "/c", "...")
+    metadata:
+      cwe: "CWE-78"
+      confidence: HIGH
+      category: security

@@ -1,0 +1,30 @@
+rules:
+  - id: sast.go.command-injection
+    languages: [go]
+    severity: ERROR
+    message: "Avoid running dynamic commands via a shell or unvalidated executable in exec.Command; use a fixed binary name with explicit arguments."
+    pattern-either:
+      - patterns:
+          - pattern: exec.Command($BIN, ...)
+          - pattern-not: exec.Command("...", ...)
+      - patterns:
+          - pattern-either:
+              - pattern: exec.Command("sh", "-c", $CMD, ...)
+              - pattern: exec.Command("/bin/sh", "-c", $CMD, ...)
+              - pattern: exec.Command("bash", "-c", $CMD, ...)
+              - pattern: exec.Command("/bin/bash", "-c", $CMD, ...)
+          - pattern-not: exec.Command("...", "-c", "...", ...)
+      - patterns:
+          - pattern: exec.CommandContext($CTX, $BIN, ...)
+          - pattern-not: exec.CommandContext($CTX, "...", ...)
+      - patterns:
+          - pattern-either:
+              - pattern: exec.CommandContext($CTX, "sh", "-c", $CMD, ...)
+              - pattern: exec.CommandContext($CTX, "/bin/sh", "-c", $CMD, ...)
+              - pattern: exec.CommandContext($CTX, "bash", "-c", $CMD, ...)
+              - pattern: exec.CommandContext($CTX, "/bin/bash", "-c", $CMD, ...)
+          - pattern-not: exec.CommandContext($CTX, "...", "-c", "...", ...)
+    metadata:
+      cwe: "CWE-78"
+      confidence: HIGH
+      category: security

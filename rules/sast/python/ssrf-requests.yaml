@@ -1,0 +1,28 @@
+rules:
+  - id: sast.py.ssrf-requests
+    languages: [python]
+    severity: ERROR
+    message: "Avoid passing untrusted dynamic URLs to requests or urllib without validating against a host allowlist; this enables SSRF."
+    pattern-either:
+      - patterns:
+          - pattern: requests.get($URL, ...)
+          - pattern-not: requests.get("...", ...)
+      - patterns:
+          - pattern: requests.post($URL, ...)
+          - pattern-not: requests.post("...", ...)
+      - patterns:
+          - pattern: requests.put($URL, ...)
+          - pattern-not: requests.put("...", ...)
+      - patterns:
+          - pattern: requests.delete($URL, ...)
+          - pattern-not: requests.delete("...", ...)
+      - patterns:
+          - pattern: requests.request($METHOD, $URL, ...)
+          - pattern-not: requests.request($METHOD, "...", ...)
+      - patterns:
+          - pattern: urllib.request.urlopen($URL, ...)
+          - pattern-not: urllib.request.urlopen("...", ...)
+    metadata:
+      cwe: "CWE-918"
+      confidence: HIGH
+      category: security

@@ -1,0 +1,17 @@
+rules:
+  - id: sast.py.unsafe-deserialization
+    languages: [python]
+    severity: ERROR
+    message: "Avoid unsafe deserialization with pickle or yaml.load() without SafeLoader; it enables arbitrary code execution."
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+      - pattern: yaml.load($DATA)
+      - pattern: yaml.load($DATA, Loader=yaml.Loader)
+      - pattern: yaml.load($DATA, Loader=yaml.UnsafeLoader)
+      - pattern: yaml.load($DATA, Loader=yaml.FullLoader)
+      - pattern: yaml.unsafe_load(...)
+    metadata:
+      cwe: "CWE-502"
+      confidence: HIGH
+      category: security

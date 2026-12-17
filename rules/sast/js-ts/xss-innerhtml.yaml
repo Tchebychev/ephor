@@ -1,0 +1,19 @@
+rules:
+  - id: sast.js.xss-innerhtml
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "Assigning dynamic content to innerHTML/outerHTML or passing it to document.write() can cause DOM XSS; use textContent or a vetted sanitizer."
+    pattern-either:
+      - patterns:
+          - pattern: $EL.innerHTML = $VAL
+          - pattern-not: $EL.innerHTML = "..."
+      - patterns:
+          - pattern: $EL.outerHTML = $VAL
+          - pattern-not: $EL.outerHTML = "..."
+      - patterns:
+          - pattern: document.write($VAL)
+          - pattern-not: document.write("...")
+    metadata:
+      cwe: "CWE-79"
+      confidence: HIGH
+      category: security

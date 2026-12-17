@@ -1,0 +1,27 @@
+rules:
+  - id: sast.js.weak-crypto
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: "MD5 and SHA-1 are cryptographically weak hash algorithms; use SHA-256 or a password-hashing function."
+    pattern-either:
+      - pattern: crypto.createHash("md5")
+      - pattern: crypto.createHash("MD5")
+      - pattern: crypto.createHash("sha1")
+      - pattern: crypto.createHash("SHA1")
+      - pattern: crypto.createHash("sha-1")
+      - pattern: crypto.createHash("SHA-1")
+      - patterns:
+          - pattern-inside: |
+              const $CRYPTO = require("crypto");
+              ...
+          - pattern-either:
+              - pattern: $CRYPTO.createHash("md5")
+              - pattern: $CRYPTO.createHash("MD5")
+              - pattern: $CRYPTO.createHash("sha1")
+              - pattern: $CRYPTO.createHash("SHA1")
+              - pattern: $CRYPTO.createHash("sha-1")
+              - pattern: $CRYPTO.createHash("SHA-1")
+    metadata:
+      cwe: "CWE-328"
+      confidence: HIGH
+      category: security
