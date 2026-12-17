@@ -141,7 +141,10 @@ fn native_cli_respects_gitignore_excludes_allowlists_and_binary_skip() {
     .expect("write binary file");
 
     run_git(repo.path(), &["add", "."]);
-    run_git(repo.path(), &["commit", "-m", "add fp and ignored fixtures"]);
+    run_git(
+        repo.path(),
+        &["commit", "-m", "add fp and ignored fixtures"],
+    );
 
     // Run without --secrets-engine flag to verify `ephor.toml` provider = "native" selection too!
     let bin = env!("CARGO_BIN_EXE_ephor");

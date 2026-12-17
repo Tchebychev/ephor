@@ -356,10 +356,7 @@ fn unquote_git_path(raw: &str) -> String {
 fn parse_hunk_new_start(header: &str) -> Option<u32> {
     let plus_pos = header.find('+')?;
     let after_plus = &header[plus_pos + 1..];
-    let digits_len = after_plus
-        .bytes()
-        .take_while(u8::is_ascii_digit)
-        .count();
+    let digits_len = after_plus.bytes().take_while(u8::is_ascii_digit).count();
     after_plus.get(..digits_len)?.parse::<u32>().ok()
 }
 
