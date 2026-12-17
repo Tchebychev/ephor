@@ -80,6 +80,10 @@ pub struct ScanArgs {
     /// Opt-in: allow engines to query online APIs when supported.
     #[arg(long)]
     pub online: bool,
+
+    /// Override the secrets scanning engine (`gitleaks` or `native`).
+    #[arg(long, value_enum)]
+    pub secrets_engine: Option<SecretsEngineArg>,
 }
 
 #[derive(Debug, Args)]
@@ -141,7 +145,25 @@ pub enum BaselineAction {
         output: PathBuf,
         #[arg(long, short = 'c')]
         config: Option<PathBuf>,
+        /// Override the secrets scanning engine (`gitleaks` or `native`).
+        #[arg(long, value_enum)]
+        secrets_engine: Option<SecretsEngineArg>,
     },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum SecretsEngineArg {
+    Gitleaks,
+    Native,
+}
+
+impl SecretsEngineArg {
+    pub const fn as_provider(self) -> &'static str {
+        match self {
+            Self::Gitleaks => "gitleaks",
+            Self::Native => "native",
+        }
+    }
 }
 
 #[derive(Debug, Args)]
