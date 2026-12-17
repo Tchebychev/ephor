@@ -1,0 +1,19 @@
+name: New Rule Proposal
+description: Propose a new Apache 2.0 SAST or Secret detection rule.
+labels: ["rules", "enhancement"]
+body:
+  - type: dropdown
+    id: pillar
+    attributes:
+      label: Pillar
+      options:
+        - SAST
+        - Secrets
+    validations:
+      required: true
+  - type: textarea
+    id: examples
+    attributes:
+      label: True Positive & False Positive examples
+    validations:
+      required: true

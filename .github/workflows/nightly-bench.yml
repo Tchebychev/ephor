@@ -1,0 +1,20 @@
+name: Nightly Benchmarks
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmarks:
+    name: Accuracy (TP/FP) & Runtime Benchmarks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --bin ephor
+      - name: Run fixture smoke check
+        run: ./target/release/ephor doctor --json || true

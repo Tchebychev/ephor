@@ -1,0 +1,16 @@
+[package]
+name = "ephor-engines"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Scanner adapters (OpenGrep, OSV-Scanner, Gitleaks, SARIF plugins) and future native engines for ephor."
+
+[dependencies]
+ephor-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

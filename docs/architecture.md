@@ -1,0 +1,28 @@
+# ephor Architecture
+
+## Workspace Layout
+
+`ephor` is structured as a 5-crate Rust workspace with strict unidirectional dependencies:
+
+- `ephor-core`: canonical finding model, `ephor.toml` config, `Scanner` & `Reporter` traits, Git diff scoping, SHA-256 fingerprinting, inline suppressions, baselines, fail-closed policy, and parallel `rayon` runner. Zero CLI, HTTP, or third-party engine dependencies.
+- `ephor-engines`: concrete `Scanner` implementations (`opengrep`, `osv`, `gitleaks`, and generic `sarif_cli` plugins). Future native Rust engines live alongside adapters under `sast/`, `sca/`, and `secrets/`.
+- `ephor-reporters`: `terminal`, canonical `json`, and `sarif` 2.1.0 reporters.
+- `ephor-toolchain`: offline binary/DB resolver (`PATH` + cache), opt-in SHA-256 verified installer (`ureq`), and `doctor` diagnostics.
+- `ephor-cli`: thin `clap` binary wiring commands (`scan`, `setup`, `update`, `baseline`, `doctor`) and strict CI exit codes (`0 / 1 / 2`).
+
+## Execution Pipeline (`ephor scan`)
+
+1. Load `ephor.toml` and resolve Git scope (`full`, `--diff <ref>`, or `--staged`).
+2. Resolve binaries, curated rules, and offline OSV DB via `ephor-toolchain` without network calls.
+3. Execute active `Scanner` implementations in parallel via `rayon`.
+4. Normalize outputs into canonical `Finding` items and deduplicate by stable SHA-256 fingerprint.
+5. Apply inline suppressions (`ephor:ignore[...]` with expiration validation) and versioned baselines.
+6. Sort deterministically, render via the selected `Reporter`, and enforce fail-closed exit code policy.
+
+## Strangler Fig Migration Path
+
+Because `ephor-core`, `ephor.toml`, fingerprints, baselines, and reporters never depend on third-party tool schemas, each pillar can migrate to a native Rust engine independently:
+
+1. **Secrets** (`gitleaks` -> native Rust regex/entropy + `gix` engine)
+2. **SCA** (`osv-scanner` -> native Rust lockfile parsers + embedded offline OSV index)
+3. **SAST** (`opengrep` -> native Rust Tree-sitter AST + dataflow engine)

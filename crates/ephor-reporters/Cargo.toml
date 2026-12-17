@@ -1,0 +1,16 @@
+[package]
+name = "ephor-reporters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Terminal, canonical JSON, and SARIF 2.1.0 reporters for ephor."
+
+[dependencies]
+ephor-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

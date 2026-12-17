@@ -1,0 +1,9 @@
+rules:
+  - id: sast.js.no-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "Avoid calling eval() with dynamic input; it enables arbitrary code execution."
+    pattern: eval($ARG)
+    metadata:
+      cwe: "CWE-95"
+      confidence: HIGH

@@ -1,0 +1,12 @@
+rules:
+  - id: sast.py.sql-injection
+    languages: [python]
+    severity: ERROR
+    message: "Avoid building SQL queries via string formatting inside execute(); use parameterized queries."
+    pattern-either:
+      - pattern: $CURSOR.execute(f"...")
+      - pattern: $CURSOR.execute("..." % $VAR)
+      - pattern: $CURSOR.execute("...".format(...))
+    metadata:
+      cwe: "CWE-89"
+      confidence: HIGH

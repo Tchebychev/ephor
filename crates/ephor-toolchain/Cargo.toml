@@ -1,0 +1,17 @@
+[package]
+name = "ephor-toolchain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Offline-first binary resolver, SHA-256 verified installer, and local doctor diagnostics for ephor."
+
+[dependencies]
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+
+[lints]
+workspace = true

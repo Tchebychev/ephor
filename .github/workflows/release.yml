@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+
+jobs:
+  build-binaries:
+    name: Build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            bin: ephor
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bin: ephor
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin: ephor.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install musl tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --target ${{ matrix.target }} --bin ephor
+      - name: Package & generate SHA-256 checksum
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/ephor-${{ matrix.target }}${EXT:-}"
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            mv "dist/ephor-${{ matrix.target }}" "dist/ephor-${{ matrix.target }}.exe"
+          fi
+          (cd dist && sha256sum * > "SHA256SUMS-${{ matrix.target }}.txt")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/
+
+  docker:
+    name: Build All-in-One Container
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build OCI image
+        run: |
+          IMAGE_REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          docker build -f packaging/docker/Dockerfile -t "ghcr.io/${IMAGE_REPO}:${{ github.ref_name }}" .

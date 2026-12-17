@@ -1,0 +1,19 @@
+# Official GitLab CI template for ephor (SAST + SCA + Secrets, offline-first).
+.ephor_scan:
+  image:
+    name: ghcr.io/tchebychev/ephor:latest
+    entrypoint: [""]
+  variables:
+    EPHOR_FAIL_ON: "high"
+  script:
+    - |
+      ARGS="scan . --fail-on ${EPHOR_FAIL_ON} --format sarif --output ephor.sarif.json"
+      if [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ]; then
+        ARGS="${ARGS} --diff ${CI_MERGE_REQUEST_DIFF_BASE_SHA}"
+      fi
+      ephor ${ARGS}
+  artifacts:
+    when: always
+    paths:
+      - ephor.sarif.json
+    expire_in: 1 week
