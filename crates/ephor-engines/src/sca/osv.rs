@@ -1,15 +1,52 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ephor_core::fingerprint::{compute_fingerprint, normalize_path};
+use ephor_core::git::read_file_at_ref;
 use ephor_core::model::{Finding, Location, Pillar, Remediation, Severity};
-use ephor_core::scanner::{Capabilities, EngineError, EngineKind, ScanMode, ScanRequest, Scanner};
+use ephor_core::scanner::{
+    Capabilities, DiffScope, EngineError, EngineKind, ScanMode, ScanRequest, Scanner,
+};
 use serde::Deserialize;
 
 const OFFLINE_DB_MISSING_MSG: &str =
     "offline OSV vulnerability database is missing or empty — run `ephor update` to sync";
+
+static BASE_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug)]
+struct TempBaseDir(PathBuf);
+
+impl TempBaseDir {
+    fn new() -> Result<Self, EngineError> {
+        let seq = BASE_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let name = format!("ephor-osv-base-{pid}-{seq}-{nonce}");
+        let path = std::env::temp_dir().join(name);
+        fs::create_dir_all(&path).map_err(|err| {
+            let msg = format!("failed to create temporary base lockfile directory: {err}");
+            EngineError::ExecutionFailed(msg)
+        })?;
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempBaseDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 /// V1 SCA adapter backed by `OSV-Scanner` (Apache 2.0, offline DB mode).
 #[derive(Debug, Clone)]
@@ -24,6 +61,83 @@ impl OsvAdapter {
             binary,
             offline_db_dir,
         }
+    }
+
+    fn run_osv_scan(&self, scan_root: &Path, offline: bool) -> Result<Vec<Finding>, EngineError> {
+        let mut cmd = Command::new(&self.binary);
+        cmd.arg("scan")
+            .arg("source")
+            .arg("--format")
+            .arg("json")
+            .arg("--recursive");
+
+        if offline {
+            // In OSV-Scanner v2.8+, `--offline` enables local DB matching, disables transitive
+            // network resolution (`--no-resolve`), and disables all network-backed plugins.
+            cmd.arg("--offline");
+        }
+
+        if let Some(db_dir) = &self.offline_db_dir {
+            cmd.env("OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY", db_dir);
+        }
+
+        cmd.arg(scan_root);
+
+        let output = cmd.output().map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                EngineError::MissingBinary {
+                    binary: self.binary.display().to_string(),
+                }
+            } else {
+                EngineError::ExecutionFailed(err.to_string())
+            }
+        })?;
+
+        let code = output.status.code().unwrap_or(2);
+        if code == 128 {
+            // OSV-Scanner exits 128 when no supported lockfiles or packages are found.
+            return Ok(Vec::new());
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        // OSV-Scanner exits 0 (clean) or 1 (vulnerabilities found); other codes signal errors.
+        if code != 0 && code != 1 {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let reason = format_osv_error(code, &stderr, offline);
+            return Err(EngineError::ExecutionFailed(reason));
+        }
+
+        parse_osv_json_with_target(&stdout, Some(scan_root))
+    }
+
+    fn filter_diff_findings(
+        &self,
+        target: &Path,
+        offline: bool,
+        scope: &DiffScope,
+        current: Vec<Finding>,
+    ) -> Result<Vec<Finding>, EngineError> {
+        let scoped = retain_changed_lockfiles(current, &scope.changed_lockfiles);
+        if scoped.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let Some(base_ref) = scope.base_ref.as_deref() else {
+            return Ok(scoped);
+        };
+        if scope.changed_lockfiles.is_empty() {
+            return Ok(scoped);
+        }
+
+        let base_dir = TempBaseDir::new()?;
+        let extracted =
+            extract_base_lockfiles(target, base_ref, &scope.changed_lockfiles, base_dir.path())?;
+        if extracted == 0 {
+            return Ok(scoped);
+        }
+
+        let base_findings = self.run_osv_scan(base_dir.path(), offline)?;
+        Ok(filter_new_sca_findings(scoped, &base_findings))
     }
 }
 
@@ -46,67 +160,113 @@ impl Scanner for OsvAdapter {
     }
 
     fn scan(&self, request: &ScanRequest) -> Result<Vec<Finding>, EngineError> {
-        if matches!(request.mode, ScanMode::Diff { .. } | ScanMode::Staged)
-            && !request
-                .diff_scope
-                .as_ref()
-                .is_some_and(|scope| scope.lockfiles_changed)
-        {
-            return Err(EngineError::Skipped(
-                "no dependency manifests or lockfiles changed in diff scope".to_string(),
-            ));
-        }
+        let diff_scope = if matches!(request.mode, ScanMode::Diff { .. } | ScanMode::Staged) {
+            let scope = request.diff_scope.as_ref();
+            let changed = scope.is_some_and(|s| s.lockfiles_changed);
+            if !changed {
+                return Err(EngineError::Skipped(
+                    "no dependency manifests or lockfiles changed in diff scope".to_string(),
+                ));
+            }
+            scope
+        } else {
+            None
+        };
 
         if request.offline && !has_offline_db(self.offline_db_dir.as_deref()) {
             let reason = OFFLINE_DB_MISSING_MSG.to_string();
             return Err(EngineError::ExecutionFailed(reason));
         }
 
-        let mut cmd = Command::new(&self.binary);
-        cmd.arg("scan")
-            .arg("source")
-            .arg("--format")
-            .arg("json")
-            .arg("--recursive");
+        let current_findings = self.run_osv_scan(&request.target, request.offline)?;
+        let Some(scope) = diff_scope else {
+            return Ok(current_findings);
+        };
 
-        if request.offline {
-            // In OSV-Scanner v2.8+, `--offline` enables local DB matching, disables transitive
-            // network resolution (`--no-resolve`), and disables all network-backed plugins.
-            cmd.arg("--offline");
-        }
-
-        if let Some(db_dir) = &self.offline_db_dir {
-            cmd.env("OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY", db_dir);
-        }
-
-        cmd.arg(&request.target);
-
-        let output = cmd.output().map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                EngineError::MissingBinary {
-                    binary: self.binary.display().to_string(),
-                }
-            } else {
-                EngineError::ExecutionFailed(err.to_string())
-            }
-        })?;
-
-        let code = output.status.code().unwrap_or(2);
-        if code == 128 {
-            // OSV-Scanner exits 128 when no supported lockfiles or packages are found.
-            return Ok(Vec::new());
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        // OSV-Scanner exits 0 (clean) or 1 (vulnerabilities found); other codes signal errors.
-        if code != 0 && code != 1 {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            let reason = format_osv_error(code, &stderr, request.offline);
-            return Err(EngineError::ExecutionFailed(reason));
-        }
-
-        parse_osv_json(&stdout)
+        self.filter_diff_findings(&request.target, request.offline, scope, current_findings)
     }
+}
+
+/// Retains only SCA findings whose `(file, rule_id, package, ecosystem)` tuple was not already
+/// present in `base`.
+pub fn filter_new_sca_findings(current: Vec<Finding>, base: &[Finding]) -> Vec<Finding> {
+    let existing: BTreeSet<(String, String, String, String)> =
+        base.iter().map(sca_delta_key).collect();
+    current
+        .into_iter()
+        .filter(|finding| !existing.contains(&sca_delta_key(finding)))
+        .collect()
+}
+
+fn sca_delta_key(finding: &Finding) -> (String, String, String, String) {
+    let file = normalize_path(&finding.location.file);
+    let package = finding
+        .metadata
+        .get("package")
+        .cloned()
+        .unwrap_or_else(|| finding.fingerprint.clone());
+    let eco = finding.metadata.get("ecosystem");
+    let ecosystem = eco.cloned().unwrap_or_default();
+    (file, finding.rule_id.clone(), package, ecosystem)
+}
+
+fn retain_changed_lockfiles(findings: Vec<Finding>, changed_lockfiles: &[String]) -> Vec<Finding> {
+    if changed_lockfiles.is_empty() {
+        return findings;
+    }
+    let changed: BTreeSet<String> = changed_lockfiles
+        .iter()
+        .map(|path| normalize_path(path))
+        .collect();
+    findings
+        .into_iter()
+        .filter(|finding| changed.contains(&normalize_path(&finding.location.file)))
+        .collect()
+}
+
+fn extract_base_lockfiles(
+    target: &Path,
+    base_ref: &str,
+    changed_lockfiles: &[String],
+    dest_root: &Path,
+) -> Result<usize, EngineError> {
+    let mut extracted = 0;
+    for rel_path in changed_lockfiles {
+        let normalized = normalize_path(rel_path);
+        if !is_safe_relative_path(&normalized) {
+            continue;
+        }
+        let content = read_file_at_ref(target, base_ref, &normalized).map_err(|err| {
+            let msg = format!("failed to read '{normalized}' at base ref '{base_ref}': {err}");
+            EngineError::ExecutionFailed(msg)
+        })?;
+        let Some(bytes) = content else {
+            continue;
+        };
+        let dest_path = dest_root.join(&normalized);
+        if let Some(parent) = dest_path.parent() {
+            fs::create_dir_all(parent).map_err(|err| {
+                let msg = format!("failed to prepare base lockfile directory: {err}");
+                EngineError::ExecutionFailed(msg)
+            })?;
+        }
+        fs::write(&dest_path, bytes).map_err(|err| {
+            let msg = format!("failed to write base lockfile '{normalized}': {err}");
+            EngineError::ExecutionFailed(msg)
+        })?;
+        extracted += 1;
+    }
+    Ok(extracted)
+}
+
+fn is_safe_relative_path(path: &str) -> bool {
+    let candidate = Path::new(path);
+    if candidate.as_os_str().is_empty() {
+        return false;
+    }
+    candidate
+        .components()
+        .all(|comp| matches!(comp, Component::Normal(_)))
 }
 
 fn has_offline_db(dir: Option<&Path>) -> bool {
@@ -225,6 +385,13 @@ struct OsvEvent {
 }
 
 pub fn parse_osv_json(raw: &str) -> Result<Vec<Finding>, EngineError> {
+    parse_osv_json_with_target(raw, None)
+}
+
+fn parse_osv_json_with_target(
+    raw: &str,
+    target: Option<&Path>,
+) -> Result<Vec<Finding>, EngineError> {
     if raw.trim().is_empty() {
         return Ok(Vec::new());
     }
@@ -234,7 +401,7 @@ pub fn parse_osv_json(raw: &str) -> Result<Vec<Finding>, EngineError> {
 
     let mut findings = Vec::new();
     for result in parsed.results {
-        let file = normalize_path(&result.source.path);
+        let file = relativize_file_path(&result.source.path, target);
         for pkg_group in result.packages {
             for vuln in &pkg_group.vulnerabilities {
                 findings.push(build_finding(&file, &pkg_group, vuln));
@@ -243,6 +410,60 @@ pub fn parse_osv_json(raw: &str) -> Result<Vec<Finding>, EngineError> {
     }
 
     Ok(findings)
+}
+
+fn relativize_file_path(raw_file: &str, target: Option<&Path>) -> String {
+    let normalized_file = normalize_path(raw_file);
+    let Some(target_path) = target else {
+        return normalized_file;
+    };
+
+    if let Some(rel) = strip_normalized_prefix(&normalized_file, target_path) {
+        return rel;
+    }
+
+    if let Some(rel) = canonical_relative_path(raw_file, target_path) {
+        return rel;
+    }
+
+    normalized_file
+}
+
+fn strip_normalized_prefix(normalized_file: &str, target_path: &Path) -> Option<String> {
+    let raw_target = target_path.to_string_lossy();
+    let normalized_target = normalize_path(&raw_target);
+    let trimmed_target = normalized_target.trim_end_matches('/');
+    if trimmed_target.is_empty() || trimmed_target == "." {
+        return None;
+    }
+
+    let prefix = format!("{trimmed_target}/");
+    let stripped = normalized_file.strip_prefix(&prefix);
+    if let Some(rel) = stripped.filter(|rel| !rel.is_empty()) {
+        return Some(rel.to_string());
+    }
+
+    if cfg!(windows) {
+        let matched = normalized_file
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(&prefix));
+        if matched {
+            let rest = &normalized_file[prefix.len()..];
+            if !rest.is_empty() {
+                return Some(rest.to_string());
+            }
+        }
+    }
+
+    None
+}
+
+fn canonical_relative_path(raw_file: &str, target_path: &Path) -> Option<String> {
+    let canon_target = fs::canonicalize(target_path).ok()?;
+    let canon_file = fs::canonicalize(raw_file).ok()?;
+    let rel = canon_file.strip_prefix(&canon_target).ok()?;
+    let rel_str = normalize_path(&rel.to_string_lossy());
+    (!rel_str.is_empty()).then_some(rel_str)
 }
 
 fn build_finding(file: &str, group: &OsvPackageGroup, vuln: &OsvVulnerability) -> Finding {
@@ -457,8 +678,6 @@ fn map_cvss_score(raw: &str) -> Option<Severity> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     use super::*;
 
     const ALL_FIVE_ECOSYSTEMS_JSON: &str = r#"{
@@ -891,5 +1110,143 @@ mod tests {
             .as_ref()
             .and_then(|r| r.fixed_version.as_deref());
         assert_eq!(fixed, None);
+    }
+
+    const BASE_DELTA_JSON: &str = r#"{
+      "results": [
+        {
+          "source": { "path": "package-lock.json" },
+          "packages": [
+            {
+              "package": { "name": "lodash", "version": "4.17.15", "ecosystem": "npm" },
+              "vulnerabilities": [
+                {
+                  "id": "GHSA-p6mc-m468-83gw",
+                  "aliases": ["CVE-2020-8203"],
+                  "summary": "Prototype Pollution in lodash",
+                  "database_specific": { "severity": "HIGH" }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }"#;
+
+    const CURRENT_DELTA_JSON: &str = r#"{
+      "results": [
+        {
+          "source": { "path": "package-lock.json" },
+          "packages": [
+            {
+              "package": { "name": "lodash", "version": "4.17.15", "ecosystem": "npm" },
+              "vulnerabilities": [
+                {
+                  "id": "GHSA-p6mc-m468-83gw",
+                  "aliases": ["CVE-2020-8203"],
+                  "summary": "Prototype Pollution in lodash",
+                  "database_specific": { "severity": "HIGH" }
+                }
+              ]
+            },
+            {
+              "package": { "name": "minimist", "version": "1.2.5", "ecosystem": "npm" },
+              "vulnerabilities": [
+                {
+                  "id": "GHSA-xvch-5gv4-984h",
+                  "aliases": ["CVE-2021-44906"],
+                  "summary": "Prototype Pollution in minimist",
+                  "database_specific": { "severity": "CRITICAL" }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "source": { "path": "services/new/package-lock.json" },
+          "packages": [
+            {
+              "package": { "name": "lodash", "version": "4.17.15", "ecosystem": "npm" },
+              "vulnerabilities": [
+                {
+                  "id": "GHSA-p6mc-m468-83gw",
+                  "aliases": ["CVE-2020-8203"],
+                  "summary": "Prototype Pollution in lodash",
+                  "database_specific": { "severity": "HIGH" }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }"#;
+
+    #[test]
+    fn filter_new_sca_findings_excludes_preexisting_and_retains_newly_introduced() {
+        let base = parse_osv_json(BASE_DELTA_JSON).expect("parse base");
+        let current = parse_osv_json(CURRENT_DELTA_JSON).expect("parse current");
+        assert_eq!(base.len(), 1);
+        assert_eq!(current.len(), 3);
+
+        let delta = filter_new_sca_findings(current, &base);
+        assert_eq!(delta.len(), 2);
+
+        let has_minimist = delta.iter().any(|f| {
+            f.rule_id == "GHSA-xvch-5gv4-984h"
+                && f.location.file == "package-lock.json"
+                && f.metadata.get("package").map(String::as_str) == Some("minimist")
+        });
+        let has_new_service_lodash = delta.iter().any(|f| {
+            f.rule_id == "GHSA-p6mc-m468-83gw"
+                && f.location.file == "services/new/package-lock.json"
+        });
+        assert!(has_minimist);
+        assert!(has_new_service_lodash);
+    }
+
+    #[test]
+    fn retain_changed_lockfiles_ignores_untouched_monorepo_manifests() {
+        let findings = parse_osv_json(ALL_FIVE_ECOSYSTEMS_JSON).expect("parse");
+        let changed = vec!["npm/package-lock.json".to_string()];
+        let kept = retain_changed_lockfiles(findings, &changed);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].location.file, "npm/package-lock.json");
+    }
+
+    #[test]
+    fn skips_cleanly_in_diff_and_staged_modes_when_no_lockfiles_changed() {
+        let adapter = OsvAdapter::new(PathBuf::from("osv-scanner"), None);
+        let scope = DiffScope {
+            changed_files: vec!["src/app.js".to_string()],
+            lockfiles_changed: false,
+            base_ref: Some("main".to_string()),
+            git_range: Some("main..HEAD".to_string()),
+            ..DiffScope::default()
+        };
+
+        let diff_req = ScanRequest {
+            target: PathBuf::from("."),
+            mode: ScanMode::Diff {
+                base_ref: "main".to_string(),
+            },
+            diff_scope: Some(scope.clone()),
+            excludes: Vec::new(),
+            offline: true,
+        };
+        let diff_err = adapter.scan(&diff_req).unwrap_err();
+        assert!(matches!(diff_err, EngineError::Skipped(_)));
+
+        let staged_req = ScanRequest {
+            target: PathBuf::from("."),
+            mode: ScanMode::Staged,
+            diff_scope: Some(DiffScope {
+                staged: true,
+                ..scope
+            }),
+            excludes: Vec::new(),
+            offline: true,
+        };
+        let staged_err = adapter.scan(&staged_req).unwrap_err();
+        assert!(matches!(staged_err, EngineError::Skipped(_)));
     }
 }
