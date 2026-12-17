@@ -10,6 +10,8 @@ description = "Scanner adapters (OpenGrep, OSV-Scanner, Gitleaks, SARIF plugins)
 [dependencies]
 aho-corasick.workspace = true
 ephor-core.workspace = true
+ignore.workspace = true
+rayon.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -7,6 +7,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock* ./
 COPY crates ./crates
 COPY ephor.example.toml ./
+COPY rules/secrets/gitleaks.toml ./rules/secrets/gitleaks.toml
 RUN cargo build --release --bin ephor
 
 FROM debian:bookworm-slim AS runtime

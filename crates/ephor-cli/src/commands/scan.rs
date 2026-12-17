@@ -16,13 +16,16 @@ use crate::commands::{resolve_config_path, resolve_engine_paths};
 
 pub fn run(args: &ScanArgs) -> ExitCode {
     let config_path = resolve_config_path(&args.target, args.config.as_deref());
-    let config = match Config::load_or_default(&config_path) {
+    let mut config = match Config::load_or_default(&config_path) {
         Ok(cfg) => cfg,
         Err(err) => {
             eprintln!("error: {err}");
             return ExitCode::Error;
         }
     };
+    if let Some(engine) = args.secrets_engine {
+        config.engines.secrets.provider = engine.as_provider().to_string();
+    }
 
     let mode = if args.staged {
         ScanMode::Staged
