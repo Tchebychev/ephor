@@ -390,8 +390,7 @@ fn is_git_repo(target: &Path) -> bool {
         return false;
     };
     dir.canonicalize()
-        .ok()
-        .is_some_and(|abs| abs.ancestors().any(|a| a.join(".git").exists()))
+        .is_ok_and(|abs| abs.ancestors().any(|a| a.join(".git").exists()))
 }
 
 fn relativize_file_path(raw_file: &str, target: Option<&Path>) -> String {
