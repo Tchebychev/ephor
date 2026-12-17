@@ -201,7 +201,10 @@ fn default_secrets_scan_runs_native_zero_setup_without_external_binaries() {
     assert_eq!(parsed["summary"]["engines_succeeded"], 1);
     assert_eq!(parsed["summary"]["engines_failed"], 0);
     assert_eq!(parsed["outcomes"][0]["engine"], "ephor-secrets");
-    assert_eq!(parsed["findings"][0]["rule_id"], "secrets.aws.access-key-id");
+    assert_eq!(
+        parsed["findings"][0]["rule_id"],
+        "secrets.aws.access-key-id"
+    );
 }
 
 #[test]
