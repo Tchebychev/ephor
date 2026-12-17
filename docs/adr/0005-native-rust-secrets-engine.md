@@ -1,6 +1,6 @@
 # ADR 0005: Native Rust Secrets Detection Engine (Strangler Fig Migration from Gitleaks)
 
-- **Status**: Accepted (Stage 2 Cutover Completed; Stage 3 Planned)
+- **Status**: Accepted (Stages 1–3 Completed)
 - **Date**: 2026-12-17
 
 ## Context
@@ -32,12 +32,26 @@ We will migrate the **Secrets** pillar from `GitleaksAdapter` to a **native Rust
 3. **Planned zero-regression Strangler Fig cutover**:
    - **Stage 1 (Shadow / Opt-in)**: Implement `NativeSecretsScanner` behind `Scanner` alongside `GitleaksAdapter` (selectable via configuration / `--secrets-engine native`). Gate promotion on 100% parity across `secrets_detection_matrix` (all 80 rules, 150+ variants, 0 FP, 0 plaintext leaks), `secrets_e2e`, `diff_staged_e2e`, and `nightly-bench` (`secrets_curated` + OWASP Juice Shop).
    - **Stage 2 (Default Cutover)**: Switch `NativeSecretsScanner` to the default secrets engine (`engine = "ephor-secrets"`), remove Gitleaks from mandatory `ephor setup`, `ephor doctor`, and air-gapped Docker builds, while keeping external CLI-to-SARIF plugins available for custom scanners.
-   - **Stage 3 (Differentiated Evolution)**: Add offline structural validators (`github_crc32`, `jwt_json`, `pem_structure`), controlled percent/base64 decoding with single-finding deduplication, and expand the Apache 2.0 curated catalog toward 150+ rules.
+   - **Stage 3 (Differentiated Evolution — Completed)**: Added offline structural validators (`github_crc32`, `jwt_json`, `pem_structure`), controlled percent/base64 decoding with single-finding deduplication, expanded the Apache 2.0 curated catalog to **155 high-precision rules**, and isolated Git history/diff traversal behind the `GitHistoryBackend` trait.
+
+## Pure-Rust `gix` Git Backend Evaluation
+
+During Stage 3 (#30), we evaluated replacing the line-streaming `git` CLI backend (`CliGitHistoryBackend`) with `gix` (gitoxide):
+
+| Dimension | `CliGitHistoryBackend` (Selected Default) | Pure-Rust `gix` |
+|---|---|---|
+| **Workspace MSRV** | Preserves **Rust 1.82** | Current `gix` releases require **Rust 1.88** (Edition 2024) |
+| **Dependency & Build Footprint** | Zero additional crates (`0` extra compile cost for `linux-musl`, macOS, Windows, Docker) | Adds ~100 crates and substantially increases cross-compilation times |
+| **Runtime `git` Dependency** | Uses `git` CLI (already required by `ephor-core::git` for SAST/SCA `--diff` & `--staged` and bundled in CI/Docker) | Would remove `git` only for Secrets while SAST/SCA diffing still requires `git` |
+| **Edge-Case Compatibility** | Battle-tested handling of packfiles, submodules, renames, shallow clones, and unborn HEADs | Higher maintenance surface across Git repository edge cases |
+| **Memory & Throughput** | Bounded `O(line)` streaming via `BufRead::read_until`; measured in CI at `81 ms` on `secrets_curated` (`0` FP) and `936 ms` on full pinned OWASP Juice Shop with all 155 rules (`0` FP across all 75 added rules) | Comparable for object reading, higher binary size |
+
+**Decision**: Retain `CliGitHistoryBackend` as the default implementation behind the new `GitHistoryBackend` trait (`NativeSecretsScanner::with_git_backend`). Revisit adopting a `gix` implementation only if/when `ephor-core::git` also migrates off the `git` CLI and the workspace MSRV advances to 1.88+.
 
 ## Consequences
 
 - **Zero-setup secrets scanning (post Stage 2)**: `ephor scan --only secrets` and `pre-commit` hooks will work out of the box from a single static binary with zero external downloads and smaller air-gapped Docker images.
 - **Improved precision & evolvability (post Stage 3)**: Offline validators and controlled decoders are expected to reduce false positives on real repositories while remaining 100% Apache 2.0 and 100% offline-first.
 - **Consistent cross-OS behavior**: Single Rust implementation on Linux, macOS, and Windows once cut over, with performance and memory targets verified in CI benchmarks.
-- **New internal maintenance ownership**: `ephor` owns the secret-scanning engine and future rule expansion, mitigated by keeping the core engine small, synchronous, pure-Rust, and guarded by the 80+ rule non-regression matrix.
+- **New internal maintenance ownership**: `ephor` owns the secret-scanning engine and future rule expansion, mitigated by keeping the core engine small, synchronous, pure-Rust, and guarded by the 155-rule non-regression matrix.
 - **Fingerprint continuity note**: Switching `Finding.engine` from `"gitleaks"` to `"ephor-secrets"` preserves SHA-256 fingerprints because `compute_fingerprint(pillar, rule_id, file_path, context_snippet)` hashes `(pillar, rule_id, normalized_file, whitespace_normalized_context_snippet)` — not `engine` — ensuring existing `.ephor-baseline.json` files remain valid across the cutover.

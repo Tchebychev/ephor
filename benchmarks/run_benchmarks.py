@@ -225,6 +225,29 @@ def run_public_corpus(ephor_bin: Path, corpus_dir: Path) -> SuiteMetrics:
     )
 
 
+def run_public_corpus_secrets(ephor_bin: Path, corpus_dir: Path) -> SuiteMetrics:
+    code, data, dur = run_offline_scan(ephor_bin, corpus_dir, pillar="secrets")
+    if data["summary"]["engines_failed"] != 0:
+        raise RuntimeError(f"Secrets engine failed on public corpus {corpus_dir}")
+    findings = data["findings"]
+    if findings:
+        by_rule: dict[str, int] = {}
+        for f in findings:
+            rid = f.get("rule_id", "unknown")
+            by_rule[rid] = by_rule.get(rid, 0) + 1
+        print(f"public_owasp_juice_shop_secrets findings by rule: {by_rule}")
+    return SuiteMetrics(
+        name="public_owasp_juice_shop_secrets",
+        pillar="secrets",
+        tp=len(findings),
+        fp=None,
+        precision=None,
+        duration_ms=dur,
+        exit_code_vuln=code,
+        exit_code_clean=None,
+    )
+
+
 def evaluate_thresholds(
     metrics_list: list[SuiteMetrics], thresholds: dict[str, Any]
 ) -> list[Regression]:
@@ -335,6 +358,7 @@ def main(argv: list[str] | None = None) -> int:
     ]
     if args.public_corpus is not None:
         metrics.append(run_public_corpus(args.ephor, args.public_corpus))
+        metrics.append(run_public_corpus_secrets(args.ephor, args.public_corpus))
 
     regressions = evaluate_thresholds(metrics, thresholds)
     summary_md = format_markdown_summary(metrics, regressions)

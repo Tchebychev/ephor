@@ -25,6 +25,12 @@
       "max_fp": null,
       "max_findings": 500,
       "max_duration_ms": 180000
+    },
+    "public_owasp_juice_shop_secrets": {
+      "min_tp": 0,
+      "max_fp": null,
+      "max_findings": 50,
+      "max_duration_ms": 60000
     }
   }
 }
