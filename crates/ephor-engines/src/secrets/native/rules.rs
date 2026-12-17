@@ -7,6 +7,9 @@ use regex::Regex;
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::secrets::native::decoders::DecoderKind;
+use crate::secrets::native::validators::SecretValidator;
+
 /// Error returned while loading or compiling a declarative TOML secret rule pack.
 #[derive(Debug, Error)]
 pub enum RuleCompileError {
@@ -71,6 +74,8 @@ struct RulePackConfig {
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
+    decoders: Vec<DecoderKind>,
+    #[serde(default)]
     allowlist: Option<AllowlistConfig>,
     #[serde(default)]
     allowlists: Vec<AllowlistConfig>,
@@ -104,6 +109,10 @@ struct RuleConfig {
     entropy: Option<f64>,
     #[serde(default)]
     keywords: Vec<String>,
+    #[serde(default)]
+    validator: Option<SecretValidator>,
+    #[serde(default)]
+    decoders: Option<Vec<DecoderKind>>,
     #[serde(default)]
     allowlist: Option<AllowlistConfig>,
     #[serde(default)]
@@ -187,6 +196,8 @@ pub(crate) struct CompiledRule {
     pub(crate) regex: Regex,
     pub(crate) secret_group: usize,
     pub(crate) entropy: Option<f64>,
+    pub(crate) validator: Option<SecretValidator>,
+    pub(crate) decoders: Vec<DecoderKind>,
     pub(crate) allowlists: Vec<CompiledAllowlist>,
 }
 
@@ -194,6 +205,9 @@ pub(crate) struct CompiledRule {
 #[derive(Debug)]
 pub struct CompiledRulePack {
     title: Option<String>,
+    pub(crate) default_decoders: Vec<DecoderKind>,
+    pub(crate) any_percent_decoder: bool,
+    pub(crate) any_base64_decoder: bool,
     pub(crate) global_allowlists: Vec<CompiledAllowlist>,
     pub(crate) rules: Vec<CompiledRule>,
     pub(crate) keyword_automaton: Option<AhoCorasick>,
@@ -228,11 +242,13 @@ impl CompiledRulePack {
         let mut keyword_map: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         let mut always_run_rules = Vec::new();
 
+        let default_decoders = config.decoders;
         for rule_cfg in config.rules {
             let rule_idx = rules.len();
             let compiled = compile_rule(
                 rule_cfg,
                 rule_idx,
+                &default_decoders,
                 &mut seen_ids,
                 &mut keyword_map,
                 &mut always_run_rules,
@@ -240,16 +256,36 @@ impl CompiledRulePack {
             rules.push(compiled);
         }
 
+        let any_percent_decoder = rules
+            .iter()
+            .any(|r| r.decoders.contains(&DecoderKind::Percent));
+        let any_base64_decoder = rules
+            .iter()
+            .any(|r| r.decoders.contains(&DecoderKind::Base64));
+
         let (keyword_automaton, keyword_to_rules) = build_keyword_index(keyword_map)?;
 
         Ok(Self {
             title: config.title,
+            default_decoders,
+            any_percent_decoder,
+            any_base64_decoder,
             global_allowlists,
             rules,
             keyword_automaton,
             keyword_to_rules,
             always_run_rules,
         })
+    }
+
+    /// Returns `true` when at least one controlled decoder is enabled for any rule in this pack.
+    pub const fn has_decoders(&self) -> bool {
+        self.any_percent_decoder || self.any_base64_decoder
+    }
+
+    /// Default pack-level decoders declared in the TOML header.
+    pub fn default_decoders(&self) -> &[DecoderKind] {
+        &self.default_decoders
     }
 
     /// Optional rule pack title declared in the TOML header.
@@ -278,6 +314,7 @@ impl CompiledRulePack {
 fn compile_rule(
     cfg: RuleConfig,
     rule_idx: usize,
+    default_decoders: &[DecoderKind],
     seen_ids: &mut BTreeSet<String>,
     keyword_map: &mut BTreeMap<String, Vec<usize>>,
     always_run_rules: &mut Vec<usize>,
@@ -337,12 +374,16 @@ fn compile_rule(
         always_run_rules.push(rule_idx);
     }
 
+    let decoders = cfg.decoders.unwrap_or_else(|| default_decoders.to_vec());
+
     Ok(CompiledRule {
         id,
         description: cfg.description,
         regex,
         secret_group,
         entropy: cfg.entropy,
+        validator: cfg.validator,
+        decoders,
         allowlists,
     })
 }

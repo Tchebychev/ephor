@@ -251,7 +251,7 @@ fn native_detector_handles_same_line_multi_leaks_and_scan_line() {
     let detector = load_native_detector();
     let aws_first = join(&["AK", "IA", "M7X4Q9K2P8R3T5V6"]);
     let aws_second = join(&["AK", "IA", "W9N2B4C6D8F1G3H5"]);
-    let gh_tok = join(&["gh", "p_", "9a8B7c6D5e4F3g2H1i0J9k8L7m6N5o4P3q2R"]);
+    let gh_tok = join(&["gh", "p_", "9a8B7c6D5e4F3g2H1i0J9k8L7m6N5o0HdpIZ"]);
 
     let mut buf = String::new();
     let _ = writeln!(buf, "PAIR=\"{aws_first} {gh_tok}\"");

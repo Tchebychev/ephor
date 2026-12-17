@@ -6,6 +6,7 @@ mod cases_payments_ai;
 mod cases_vcs_cicd;
 mod native_parity;
 mod native_scanner_e2e;
+mod native_validators_decoders;
 mod toml_contract;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -470,7 +471,7 @@ fn real_gitleaks_multi_leak_same_line_and_file_produce_distinct_fingerprints() {
 
     let repo = TempDirGuard::new("ephor-secrets-matrix-multileak");
     let aws1 = join(&["AK", "IA", "M7X4Q9K2P8R3T5V6"]);
-    let ghp1 = join(&["gh", "p_", "9a8B7c6D5e4F3g2H1i0J9k8L7m6N5o4P3q2R"]);
+    let ghp1 = join(&["gh", "p_", "9a8B7c6D5e4F3g2H1i0J9k8L7m6N5o0HdpIZ"]);
     let groq1 = join(&[
         "gsk",
         "_",
