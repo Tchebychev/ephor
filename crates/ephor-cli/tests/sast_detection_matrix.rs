@@ -292,8 +292,7 @@ fn validate_yaml_rule_contract(rule: &ParsedYamlRule, yaml_path: &Path, test_sou
 
     let confidence = rule.confidence.as_deref().unwrap_or("");
     assert_ne!(
-        confidence,
-        "",
+        confidence, "",
         "rule '{rule_id}' in {path_str} must declare metadata.confidence"
     );
 
@@ -424,13 +423,11 @@ fn assert_json_covers_all_20_rules_and_languages(findings: &[Value]) {
 
             for item in matched {
                 assert_eq!(
-                    item["severity"],
-                    expected.severity,
+                    item["severity"], expected.severity,
                     "severity mismatch for '{rule_id}' in '{expected_file}'"
                 );
                 assert_eq!(
-                    item["metadata"]["cwe"],
-                    expected.cwe,
+                    item["metadata"]["cwe"], expected.cwe,
                     "CWE mismatch for '{rule_id}' in '{expected_file}'"
                 );
             }
