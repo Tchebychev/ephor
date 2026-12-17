@@ -11,7 +11,11 @@ pub fn ext_cloud_and_vcs_cases() -> Vec<MatrixCase> {
 
 fn add_ext_cloud_part_one(cases: &mut Vec<MatrixCase>) {
     for (kind, tail, key) in [
-        ("auth", "k9M2pQ5rT8vW-K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH", "TS_AUTH"),
+        (
+            "auth",
+            "k9M2pQ5rT8vW-K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH",
+            "TS_AUTH",
+        ),
         ("api", "R3sT6uV9wX2y-R3sT6uV9wX2yZ5aB8cD1eF4gH7i", "TS_API"),
         (
             "client",

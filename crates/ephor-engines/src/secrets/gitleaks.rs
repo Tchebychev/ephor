@@ -908,13 +908,22 @@ mod tests {
             "Pwd=R3sT6uV9wX2yZ5aB",
         ]
         .concat();
-        let jdbc = ["JDBC:sqlserver://sql.internal:1433;", "pwd=K8mN2pQ5rT9vW3xZ"].concat();
+        let jdbc = [
+            "JDBC:sqlserver://sql.internal:1433;",
+            "pwd=K8mN2pQ5rT9vW3xZ",
+        ]
+        .concat();
         let s3 = [
             "https://acme.s3.amazonaws.com/db.tar.gz?",
             "x-amz-signature=9a8b7c6d5e4f3021",
         ]
         .concat();
-        let hook = ["https://chat.acme.internal", "/hooks/", "k8m4n2p9q5r7s3t6u1v8w4x2y9"].concat();
+        let hook = [
+            "https://chat.acme.internal",
+            "/hooks/",
+            "k8m4n2p9q5r7s3t6u1v8w4x2y9",
+        ]
+        .concat();
         let noisy = format!(
             "\x1b[31mERR\x1b[0m fail {aws_key}, {db_url}, {opaque}, {kv_secret}, \
              {odbc}, {jdbc}, {s3}, {hook}\n{pem}\nplain ok"

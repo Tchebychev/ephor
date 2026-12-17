@@ -79,9 +79,11 @@ impl Scanner for NativeSecretsScanner {
             ScanMode::Full => {
                 let dir_findings = scan_working_tree(&detector, &request.target, &excludes)?;
                 if self.git_backend.is_git_repo(&request.target) {
-                    let history_findings = self
-                        .git_backend
-                        .scan_full_history(&detector, &request.target, &excludes)?;
+                    let history_findings = self.git_backend.scan_full_history(
+                        &detector,
+                        &request.target,
+                        &excludes,
+                    )?;
                     Ok(merge_findings(dir_findings, history_findings))
                 } else {
                     Ok(dir_findings)

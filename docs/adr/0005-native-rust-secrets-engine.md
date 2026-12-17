@@ -44,7 +44,7 @@ During Stage 3 (#30), we evaluated replacing the line-streaming `git` CLI backen
 | **Dependency & Build Footprint** | Zero additional crates (`0` extra compile cost for `linux-musl`, macOS, Windows, Docker) | Adds ~100 crates and substantially increases cross-compilation times |
 | **Runtime `git` Dependency** | Uses `git` CLI (already required by `ephor-core::git` for SAST/SCA `--diff` & `--staged` and bundled in CI/Docker) | Would remove `git` only for Secrets while SAST/SCA diffing still requires `git` |
 | **Edge-Case Compatibility** | Battle-tested handling of packfiles, submodules, renames, shallow clones, and unborn HEADs | Higher maintenance surface across Git repository edge cases |
-| **Memory & Throughput** | Bounded `O(line)` streaming via `BufRead::read_until`; continuously benchmarked in CI (`benchmarks/run_benchmarks.py`) against curated suites + pinned OWASP Juice Shop | Comparable for object reading, higher binary size |
+| **Memory & Throughput** | Bounded `O(line)` streaming via `BufRead::read_until`; measured in CI at `81 ms` on `secrets_curated` (`0` FP) and `936 ms` on full pinned OWASP Juice Shop with all 155 rules (`0` FP across all 75 added rules) | Comparable for object reading, higher binary size |
 
 **Decision**: Retain `CliGitHistoryBackend` as the default implementation behind the new `GitHistoryBackend` trait (`NativeSecretsScanner::with_git_backend`). Revisit adopting a `gix` implementation only if/when `ephor-core::git` also migrates off the `git` CLI and the workspace MSRV advances to 1.88+.
 

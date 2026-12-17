@@ -21,7 +21,11 @@ fn add_ext_payments(cases: &mut Vec<MatrixCase>) {
         format!("ADYEN_API_KEY={adyen}"),
     ));
 
-    let paddle = join(&["pdl_live_", "apikey_", "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR"]);
+    let paddle = join(&[
+        "pdl_live_",
+        "apikey_",
+        "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR",
+    ]);
     cases.push(MatrixCase::new(
         "ext_fintech/payments.env",
         "secrets.paddle.api-key",
@@ -37,7 +41,11 @@ fn add_ext_payments(cases: &mut Vec<MatrixCase>) {
         format!("RAZORPAY_KEY_SECRET={razorpay}"),
     ));
 
-    let easypost = join(&["EZ", "AK", "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT4uV7wX0yZ3a"]);
+    let easypost = join(&[
+        "EZ",
+        "AK",
+        "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT4uV7wX0yZ3a",
+    ]);
     cases.push(MatrixCase::new(
         "ext_fintech/payments.env",
         "secrets.easypost.api-key",
@@ -45,7 +53,11 @@ fn add_ext_payments(cases: &mut Vec<MatrixCase>) {
         format!("EASYPOST_API_KEY={easypost}"),
     ));
 
-    let duffel = join(&["duffel_", "live_", "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT"]);
+    let duffel = join(&[
+        "duffel_",
+        "live_",
+        "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT",
+    ]);
     cases.push(MatrixCase::new(
         "ext_fintech/payments.env",
         "secrets.duffel.live-token",
@@ -213,8 +225,14 @@ fn add_ext_comms(cases: &mut Vec<MatrixCase>) {
     ));
 
     for (var, uuid) in [
-        ("POSTMARK_SERVER_TOKEN", "22222222-3333-4444-5555-666666666666"),
-        ("POSTMARK_ACCOUNT_TOKEN", "33333333-4444-5555-6666-777777777778"),
+        (
+            "POSTMARK_SERVER_TOKEN",
+            "22222222-3333-4444-5555-666666666666",
+        ),
+        (
+            "POSTMARK_ACCOUNT_TOKEN",
+            "33333333-4444-5555-6666-777777777778",
+        ),
     ] {
         let postmark = join(&[&uuid[..19], &uuid[19..]]);
         cases.push(MatrixCase::new(
@@ -241,7 +259,10 @@ fn add_ext_comms(cases: &mut Vec<MatrixCase>) {
         format!("CUSTOMERIO_API_KEY={customerio}"),
     ));
 
-    let intercom = join(&["dG9rO", "jFhMmIzYzRkNWU2ZjdhOGI5YzBkMWUyZjNhNGI1YzZkN2U4Zj=="]);
+    let intercom = join(&[
+        "dG9rO",
+        "jFhMmIzYzRkNWU2ZjdhOGI5YzBkMWUyZjNhNGI1YzZkN2U4Zj==",
+    ]);
     cases.push(MatrixCase::new(
         "ext_comms/messaging.env",
         "secrets.intercom.access-token",

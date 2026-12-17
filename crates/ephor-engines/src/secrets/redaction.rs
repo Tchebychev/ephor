@@ -52,7 +52,11 @@ mod tests {
         .concat();
         assert_eq!(redact_secret(&s3), REDACTED_MARKER);
 
-        let jdbc = ["jdbc:postgresql://pg.internal/prod?", "password=SuperSecret9"].concat();
+        let jdbc = [
+            "jdbc:postgresql://pg.internal/prod?",
+            "password=SuperSecret9",
+        ]
+        .concat();
         assert_eq!(redact_secret(&jdbc), REDACTED_MARKER);
 
         let odbc_server = ["Server=sql.internal;Database=app;", "Pwd=SuperSecret9"].concat();
