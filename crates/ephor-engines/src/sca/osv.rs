@@ -24,7 +24,7 @@ impl OsvAdapter {
 }
 
 impl Scanner for OsvAdapter {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "osv-scanner"
     }
 

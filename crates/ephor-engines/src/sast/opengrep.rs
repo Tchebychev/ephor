@@ -21,7 +21,7 @@ impl OpenGrepAdapter {
 }
 
 impl Scanner for OpenGrepAdapter {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "opengrep"
     }
 

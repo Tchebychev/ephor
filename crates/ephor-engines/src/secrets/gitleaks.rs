@@ -25,7 +25,7 @@ impl GitleaksAdapter {
 }
 
 impl Scanner for GitleaksAdapter {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "gitleaks"
     }
 
