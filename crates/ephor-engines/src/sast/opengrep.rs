@@ -262,11 +262,11 @@ pub fn parse_opengrep_json(raw: &str) -> Result<Vec<Finding>, EngineError> {
     for item in parsed.results {
         let severity = map_severity(&item.extra.severity);
         let file = normalize_path(&item.path);
+        let metadata = extract_metadata(&item.extra.metadata);
+        let remediation = extract_remediation(&item.extra);
         let snippet = item.extra.lines.filter(|s| s.trim() != "requires login");
         let context = snippet.as_deref().unwrap_or(&item.extra.message);
         let fingerprint = compute_fingerprint(Pillar::Sast, &item.check_id, &file, context);
-        let metadata = extract_metadata(&item.extra.metadata);
-        let remediation = extract_remediation(&item.extra);
 
         findings.push(Finding {
             pillar: Pillar::Sast,
@@ -417,7 +417,7 @@ mod tests {
         assert_eq!(findings[0].location.file, "src/app.js");
         assert_eq!(findings[0].location.start_line, 12);
         assert!(findings[0].remediation.is_none());
-        assert!(findings[0].metadata.is_empty());
+        assert_eq!(findings[0].metadata, BTreeMap::new());
     }
 
     #[test]
@@ -568,7 +568,9 @@ mod tests {
             excludes: Vec::new(),
             offline: true,
         };
-        let err = adapter.scan(&request).expect_err("missing binary must fail");
+        let err = adapter
+            .scan(&request)
+            .expect_err("missing binary must fail");
         assert!(matches!(err, EngineError::MissingBinary { .. }));
     }
 }

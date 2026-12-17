@@ -25,7 +25,8 @@ jobs:
           EPHOR_CACHE_DIR="$HOME/.cache/ephor" ./target/debug/ephor setup --tool opengrep --skip-db
 
       - name: Validate curated SAST rule packs
-        run: "$HOME/.cache/ephor/bin/opengrep" --test rules/sast/
+        run: |
+          "$HOME/.cache/ephor/bin/opengrep" --test rules/sast/
 
       - name: Run real OpenGrep SAST E2E tests
         env:
