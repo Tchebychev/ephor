@@ -30,7 +30,11 @@ fn populate_allowlisted_files(root: &Path) {
         "Gemfile.lock",
     ];
     for file in lockfiles {
-        write_relative_file(root, file, &format!("# lock metadata\nchecksum = \"{aws}\"\n"));
+        write_relative_file(
+            root,
+            file,
+            &format!("# lock metadata\nchecksum = \"{aws}\"\n"),
+        );
     }
 
     write_relative_file(
@@ -48,21 +52,35 @@ fn populate_allowlisted_files(root: &Path) {
         "static/bundle.min.js",
         &format!("window.__K=\"{dop}\";\n"),
     );
-    write_relative_file(
-        root,
-        "assets/logo.png",
-        &format!("PNGDATA {aws} {ghp}\n"),
-    );
+    write_relative_file(root, "assets/logo.png", &format!("PNGDATA {aws} {ghp}\n"));
 }
 
 fn populate_stopword_placeholders(root: &Path) {
     let stopwords = [
-        ("EXAMPLE_KEY", join(&["gl", "pat-", "EXAMPLE_KEY_1234567890abcd"])),
-        ("YOUR_API_KEY", join(&["gl", "pat-", "YOUR_API_KEY_1234567890abc"])),
-        ("REPLACE_ME", join(&["gh", "p_", "REPLACE_ME_0123456789abcdefABCDEF123"])),
-        ("CHANGEME", join(&["sk_", "live_", "CHANGEME_0123456789abcdefABCDEF12"])),
-        ("DUMMY_TOKEN", join(&["xox", "b-", "123456789012-DUMMY_TOKEN-1234567890"])),
-        ("PLACEHOLDER", join(&["AI", "za", "SyPLACEHOLDER_0123456789abcdefghijk"])),
+        (
+            "EXAMPLE_KEY",
+            join(&["gl", "pat-", "EXAMPLE_KEY_1234567890abcd"]),
+        ),
+        (
+            "YOUR_API_KEY",
+            join(&["gl", "pat-", "YOUR_API_KEY_1234567890abc"]),
+        ),
+        (
+            "REPLACE_ME",
+            join(&["gh", "p_", "REPLACE_ME_0123456789abcdefABCDEF123"]),
+        ),
+        (
+            "CHANGEME",
+            join(&["sk_", "live_", "CHANGEME_0123456789abcdefABCDEF12"]),
+        ),
+        (
+            "DUMMY_TOKEN",
+            join(&["xox", "b-", "123456789012-DUMMY_TOKEN-1234567890"]),
+        ),
+        (
+            "PLACEHOLDER",
+            join(&["AI", "za", "SyPLACEHOLDER_0123456789abcdefghijk"]),
+        ),
     ];
 
     let mut content = String::from("# Documentation placeholders with global stopwords\n");
@@ -110,7 +128,10 @@ fn populate_near_misses_and_missing_context(root: &Path) {
     let bare_b64 = join(&["wJalrXUtnFEMI/K7MDEN", "bPxRfiCYz9K4m2Q8vN5p"]);
     let bare_k1 = join(&["CACHE_ITEM=key-", "9a8b7c6d5e4f30218c7d6e5f4a3b2c1d"]);
     let bare_k2 = join(&["SKU_ID=SK", "9a8b7c6d5e4f30218c7d6e5f4a3b2c1d"]);
-    let bare_k3 = join(&["CHANNEL_REF=7123456789", ":AAK8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5k"]);
+    let bare_k3 = join(&[
+        "CHANNEL_REF=7123456789",
+        ":AAK8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5k",
+    ]);
     let bare_k4 = join(&["BUILD_SHA=", "9a8b7c6d5e4f30218c7d6e5f4a3b2c1d"]);
     let bare_k5 = join(&["FIRMWARE_REV=fw_", "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH"]);
 

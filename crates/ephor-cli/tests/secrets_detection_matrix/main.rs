@@ -163,14 +163,11 @@ fn run_ephor_secrets_scan(target: &Path, format: &str, extra_args: &[&str]) -> O
     Command::new(bin)
         .arg("scan")
         .arg(target)
-        .arg("--secrets")
-        .arg("--rules-dir")
-        .arg(&rules_dir)
-        .arg("--format")
-        .arg(format)
+        .args(["--only", "secrets", "--offline", "--format", format])
         .args(extra_args)
+        .env("EPHOR_RULES_DIR", &rules_dir)
         .output()
-        .expect("execute ephor scan --secrets")
+        .expect("execute ephor scan --only secrets")
 }
 
 fn build_full_matrix_cases() -> Vec<MatrixCase> {
@@ -294,19 +291,28 @@ fn offline_pipeline_redacts_deduplicates_and_serializes_all_80_rule_families() {
     let parsed = parse_gitleaks_json(&raw_json).expect("parse synthetic gitleaks JSON");
     assert_eq!(parsed.len(), cases.len() * 2);
 
-    let runner = Runner::new(vec![Box::new(StaticSecretsScanner { findings: parsed })]);
-    let request = ScanRequest {
-        target: PathBuf::from("."),
-        mode: ScanMode::Full,
-        diff_scope: None,
-        offline: true,
-        exclude_patterns: Vec::new(),
-    };
-    let report = runner.run(&request, &RunOptions::default());
+    let scanners: Vec<Box<dyn Scanner>> = vec![Box::new(StaticSecretsScanner { findings: parsed })];
+    let target = TempDirGuard::new("ephor-secrets-matrix-offline");
+    let report = Runner.run(
+        &scanners,
+        &RunOptions {
+            request: ScanRequest {
+                target: target.path().to_path_buf(),
+                mode: ScanMode::Full,
+                diff_scope: None,
+                excludes: Vec::new(),
+                offline: true,
+            },
+            pillars: vec![Pillar::Secrets],
+            honor_legacy_ignores: false,
+            baseline: None,
+            today_ymd: Some("2026-12-17".to_string()),
+        },
+    );
     assert_eq!(report.findings.len(), cases.len());
     assert_eq!(
         evaluate_exit_code(&report, Severity::High, false),
-        ExitCode::Findings
+        ExitCode::FindingsDetected
     );
 
     for finding in &report.findings {
@@ -439,7 +445,11 @@ fn real_gitleaks_multi_leak_same_line_and_file_produce_distinct_fingerprints() {
     let repo = TempDirGuard::new("ephor-secrets-matrix-multileak");
     let aws1 = join(&["AK", "IA", "M7X4Q9K2P8R3T5V6"]);
     let ghp1 = join(&["gh", "p_", "9a8B7c6D5e4F3g2H1i0J9k8L7m6N5o4P3q2R"]);
-    let groq1 = join(&["gsk", "_", "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT4uV7wX0yZ"]);
+    let groq1 = join(&[
+        "gsk",
+        "_",
+        "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT4uV7wX0yZ",
+    ]);
     let npm1 = join(&["npm", "_", "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9n"]);
 
     let mut content = String::new();
@@ -492,7 +502,10 @@ fn real_gitleaks_multi_commit_history_rename_delete_and_staged_mode() {
         &format!("NPM_TOKEN={rotated_npm}\n"),
     );
     run_git(repo.path(), &["add", "deploy/rotated.env"]);
-    run_git(repo.path(), &["commit", "-m", "commit 2: rename and rotate"]);
+    run_git(
+        repo.path(),
+        &["commit", "-m", "commit 2: rename and rotate"],
+    );
     let sha2 = run_git(repo.path(), &["rev-parse", "HEAD"]);
 
     run_git(repo.path(), &["rm", "deploy/rotated.env"]);

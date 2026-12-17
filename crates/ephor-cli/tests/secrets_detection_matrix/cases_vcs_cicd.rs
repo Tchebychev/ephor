@@ -133,7 +133,11 @@ fn add_registry_cases(cases: &mut Vec<MatrixCase>) {
         format!("test_password = {test_pypi}"),
     ));
 
-    let rubygems = join(&["rubygems", "_", "9a8b7c6d5e4f30219a8b7c6d5e4f30218c7d6e5f4a3b2c1d"]);
+    let rubygems = join(&[
+        "rubygems",
+        "_",
+        "9a8b7c6d5e4f30219a8b7c6d5e4f30218c7d6e5f4a3b2c1d",
+    ]);
     cases.push(MatrixCase::new(
         "registries/credentials.yaml",
         "secrets.rubygems.api-key",
@@ -196,6 +200,11 @@ fn add_registry_cases(cases: &mut Vec<MatrixCase>) {
 }
 
 fn add_cicd_and_vault_cases(cases: &mut Vec<MatrixCase>) {
+    add_cicd_platform_cases(cases);
+    add_secrets_manager_cases(cases);
+}
+
+fn add_cicd_platform_cases(cases: &mut Vec<MatrixCase>) {
     let circle = join(&[
         "CCIPAT_",
         "K8mN2pQ5rT9vW3xZ7aB4cD",
@@ -209,10 +218,26 @@ fn add_cicd_and_vault_cases(cases: &mut Vec<MatrixCase>) {
     ));
 
     for (prefix, body, key) in [
-        ("sqp_", "9a8b7c6d5e4f30219a8b7c6d5e4f30218c7d6e5f", "SONAR_PROJECT"),
-        ("squ_", "1f2e3d4c5b6a79801f2e3d4c5b6a79807b6c5d4e", "SONAR_USER"),
-        ("sqa_", "5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f6a5b4c3d", "SONAR_ANALYSIS"),
-        ("sqb_", "8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f30219a8b7c", "SONAR_BADGE"),
+        (
+            "sqp_",
+            "9a8b7c6d5e4f30219a8b7c6d5e4f30218c7d6e5f",
+            "SONAR_PROJECT",
+        ),
+        (
+            "squ_",
+            "1f2e3d4c5b6a79801f2e3d4c5b6a79807b6c5d4e",
+            "SONAR_USER",
+        ),
+        (
+            "sqa_",
+            "5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f6a5b4c3d",
+            "SONAR_ANALYSIS",
+        ),
+        (
+            "sqb_",
+            "8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f30219a8b7c",
+            "SONAR_BADGE",
+        ),
     ] {
         let token = join(&[prefix, body]);
         cases.push(MatrixCase::new(
@@ -252,14 +277,40 @@ fn add_cicd_and_vault_cases(cases: &mut Vec<MatrixCase>) {
         &render,
         format!("RENDER_API_KEY={render}"),
     ));
+}
 
+fn add_secrets_manager_cases(cases: &mut Vec<MatrixCase>) {
     for (prefix, body, key) in [
-        ("dp.st.", "prod_K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR", "DOPPLER_ST"),
-        ("dp.pt.", "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT4", "DOPPLER_PT"),
-        ("dp.sa.", "R3sT6uV9wX2yZ5aB8cD1eF4gH7iJ0kL3mN6oP9qR2sT5", "DOPPLER_SA"),
-        ("dp.scim.", "W4xZ7aB0cD3eF6gH9iJ2kL5mN8oP1qR4sT7uV0wX3yZ6", "DOPPLER_SCIM"),
-        ("dp.audit.", "M5nP8qR1sT4uV7wX0yZ3aB6cD9eF2gH5iJ8kL1mN4oP7", "DOPPLER_AUDIT"),
-        ("dp.ct.", "Q6rS9tU2vW5xY8zA1bC4dE7fG0hI3jK6lM9nO2pQ5rS8", "DOPPLER_CT"),
+        (
+            "dp.st.",
+            "prod_K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR",
+            "DOPPLER_ST",
+        ),
+        (
+            "dp.pt.",
+            "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT4",
+            "DOPPLER_PT",
+        ),
+        (
+            "dp.sa.",
+            "R3sT6uV9wX2yZ5aB8cD1eF4gH7iJ0kL3mN6oP9qR2sT5",
+            "DOPPLER_SA",
+        ),
+        (
+            "dp.scim.",
+            "W4xZ7aB0cD3eF6gH9iJ2kL5mN8oP1qR4sT7uV0wX3yZ6",
+            "DOPPLER_SCIM",
+        ),
+        (
+            "dp.audit.",
+            "M5nP8qR1sT4uV7wX0yZ3aB6cD9eF2gH5iJ8kL1mN4oP7",
+            "DOPPLER_AUDIT",
+        ),
+        (
+            "dp.ct.",
+            "Q6rS9tU2vW5xY8zA1bC4dE7fG0hI3jK6lM9nO2pQ5rS8",
+            "DOPPLER_CT",
+        ),
     ] {
         let token = join(&[prefix, body]);
         cases.push(MatrixCase::new(

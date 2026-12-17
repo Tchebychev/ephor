@@ -34,9 +34,21 @@ fn add_payment_cases(cases: &mut Vec<MatrixCase>) {
 
     for (prefix, body, var) in [
         ("shpat_", "9a8b7c6d5e4f30219a8b7c6d5e4f3021", "shopifyAdmin"),
-        ("shpca_", "1f2e3d4c5b6a79801f2e3d4c5b6a7980", "shopifyCustom"),
-        ("shppa_", "5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f", "shopifyPrivate"),
-        ("shpss_", "8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f30", "shopifyShared"),
+        (
+            "shpca_",
+            "1f2e3d4c5b6a79801f2e3d4c5b6a7980",
+            "shopifyCustom",
+        ),
+        (
+            "shppa_",
+            "5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f",
+            "shopifyPrivate",
+        ),
+        (
+            "shpss_",
+            "8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f30",
+            "shopifyShared",
+        ),
     ] {
         let token = join(&[prefix, body]);
         cases.push(MatrixCase::new(
@@ -49,7 +61,11 @@ fn add_payment_cases(cases: &mut Vec<MatrixCase>) {
 
     for (prefix, body, var) in [
         ("sq0atp-", "K8mN2pQ5rT9vW3xZ7aB4cD", "squareAccess"),
-        ("sq0csp-", "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT", "squareOAuth"),
+        (
+            "sq0csp-",
+            "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT",
+            "squareOAuth",
+        ),
         (
             "EAAA",
             "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT4uV7wX0yZ3aB6cD9e",
@@ -159,7 +175,11 @@ fn add_openai_and_anthropic_cases(cases: &mut Vec<MatrixCase>) {
 }
 
 fn add_other_ai_provider_cases(cases: &mut Vec<MatrixCase>) {
+    add_model_host_ai_cases(cases);
+    add_router_and_vector_ai_cases(cases);
+}
 
+fn add_model_host_ai_cases(cases: &mut Vec<MatrixCase>) {
     for (prefix, body, key) in [
         ("hf_", "KmNpQrTvWxZaBcDeFgHiJkLmNoPqRsTuVw", "HF_USER"),
         ("api_org_", "AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGh", "HF_ORG"),
@@ -173,7 +193,11 @@ fn add_other_ai_provider_cases(cases: &mut Vec<MatrixCase>) {
         ));
     }
 
-    let groq = join(&["gsk", "_", "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT4uV7wX0yZ"]);
+    let groq = join(&[
+        "gsk",
+        "_",
+        "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT4uV7wX0yZ",
+    ]);
     cases.push(MatrixCase::new(
         "ai/providers.rs",
         "secrets.groq.api-key",
@@ -189,7 +213,11 @@ fn add_other_ai_provider_cases(cases: &mut Vec<MatrixCase>) {
         format!("const REPLICATE_TOKEN: &str = \"{replicate}\";"),
     ));
 
-    let perplexity = join(&["pplx", "-", "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT4uV7w"]);
+    let perplexity = join(&[
+        "pplx",
+        "-",
+        "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT4uV7w",
+    ]);
     cases.push(MatrixCase::new(
         "ai/Providers.cs",
         "secrets.perplexity.api-key",
@@ -209,7 +237,9 @@ fn add_other_ai_provider_cases(cases: &mut Vec<MatrixCase>) {
         &xai,
         format!("    public const string XaiKey = \"{xai}\";"),
     ));
+}
 
+fn add_router_and_vector_ai_cases(cases: &mut Vec<MatrixCase>) {
     let openrouter = join(&[
         "sk-or-",
         "v1-",
@@ -223,8 +253,16 @@ fn add_other_ai_provider_cases(cases: &mut Vec<MatrixCase>) {
     ));
 
     for (prefix, body, label) in [
-        ("lsv2_pt_", "9a8b7c6d5e4f30219a8b7c6d5e4f3021_8c7d6e5f4a", "LANGSMITH_PT"),
-        ("lsv2_sk_", "1f2e3d4c5b6a79801f2e3d4c5b6a7980_7b6c5d4e3f", "LANGSMITH_SK"),
+        (
+            "lsv2_pt_",
+            "9a8b7c6d5e4f30219a8b7c6d5e4f3021_8c7d6e5f4a",
+            "LANGSMITH_PT",
+        ),
+        (
+            "lsv2_sk_",
+            "1f2e3d4c5b6a79801f2e3d4c5b6a7980_7b6c5d4e3f",
+            "LANGSMITH_SK",
+        ),
     ] {
         let token = join(&[prefix, body]);
         cases.push(MatrixCase::new(

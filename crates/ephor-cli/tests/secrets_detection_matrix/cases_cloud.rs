@@ -104,7 +104,9 @@ fn add_gcp_and_azure_cases(cases: &mut Vec<MatrixCase>) {
         "cloud/gcp.env",
         "secrets.gcp.api-key",
         &gcp_api,
-        format!("GCP_MAPS_URL=https://maps.googleapis.com/maps/api/geocode/json?key={gcp_api}&lang=en"),
+        format!(
+            "GCP_MAPS_URL=https://maps.googleapis.com/maps/api/geocode/json?key={gcp_api}&lang=en"
+        ),
     ));
 
     let gcp_oauth = join(&[
@@ -170,10 +172,27 @@ fn add_gcp_and_azure_cases(cases: &mut Vec<MatrixCase>) {
 }
 
 fn add_other_cloud_and_iac_cases(cases: &mut Vec<MatrixCase>) {
+    add_digitalocean_alibaba_scaleway_cf(cases);
+    add_hashicorp_pulumi_flyio(cases);
+}
+
+fn add_digitalocean_alibaba_scaleway_cf(cases: &mut Vec<MatrixCase>) {
     for (prefix, tail, label) in [
-        ("dop_v1_", "9a8b7c6d5e4f30219a8b7c6d5e4f30218c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f", "DO_PAT"),
-        ("doo_v1_", "1f2e3d4c5b6a79801f2e3d4c5b6a79807b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e", "DO_OAUTH"),
-        ("dor_v1_", "5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d", "DO_REFRESH"),
+        (
+            "dop_v1_",
+            "9a8b7c6d5e4f30219a8b7c6d5e4f30218c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f",
+            "DO_PAT",
+        ),
+        (
+            "doo_v1_",
+            "1f2e3d4c5b6a79801f2e3d4c5b6a79807b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e",
+            "DO_OAUTH",
+        ),
+        (
+            "dor_v1_",
+            "5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d",
+            "DO_REFRESH",
+        ),
     ] {
         let token = join(&[prefix, tail]);
         cases.push(MatrixCase::new(
@@ -201,8 +220,16 @@ fn add_other_cloud_and_iac_cases(cases: &mut Vec<MatrixCase>) {
     ));
 
     for (prefix, body, field) in [
-        ("cfut_", "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9n", "cf_user_token"),
-        ("cfat_", "R3sT6uV9wX2yZ5aB8cD1eF4gH7iJ0kL3mN6o", "cf_account_token"),
+        (
+            "cfut_",
+            "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9n",
+            "cf_user_token",
+        ),
+        (
+            "cfat_",
+            "R3sT6uV9wX2yZ5aB8cD1eF4gH7iJ0kL3mN6o",
+            "cf_account_token",
+        ),
     ] {
         let token = join(&[prefix, body]);
         cases.push(MatrixCase::new(
@@ -212,11 +239,25 @@ fn add_other_cloud_and_iac_cases(cases: &mut Vec<MatrixCase>) {
             format!("  {field} = \"{token}\""),
         ));
     }
+}
 
+fn add_hashicorp_pulumi_flyio(cases: &mut Vec<MatrixCase>) {
     for (prefix, body, key) in [
-        ("hvs.", "K9mN2pQ5rT8vW3xZ7aB4cD6eF1gH", "VAULT_SERVICE_TOKEN"),
-        ("hvb.", "AAAAAQJr9mN2pQ5rT8vW3xZ7aB4cD6eF1gH0jK3l", "VAULT_BATCH_TOKEN"),
-        ("hvr.", "R4sT7uV0wX3yZ6aB9cD2eF5gH8iJ", "VAULT_RECOVERY_TOKEN"),
+        (
+            "hvs.",
+            "K9mN2pQ5rT8vW3xZ7aB4cD6eF1gH",
+            "VAULT_SERVICE_TOKEN",
+        ),
+        (
+            "hvb.",
+            "AAAAAQJr9mN2pQ5rT8vW3xZ7aB4cD6eF1gH0jK3l",
+            "VAULT_BATCH_TOKEN",
+        ),
+        (
+            "hvr.",
+            "R4sT7uV0wX3yZ6aB9cD2eF5gH8iJ",
+            "VAULT_RECOVERY_TOKEN",
+        ),
     ] {
         let token = join(&[prefix, body]);
         cases.push(MatrixCase::new(
@@ -248,9 +289,21 @@ fn add_other_cloud_and_iac_cases(cases: &mut Vec<MatrixCase>) {
     ));
 
     for (prefix, body, key) in [
-        ("fo1_", "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT4", "FLY_ORG_TOKEN"),
-        ("fm1r_", "R3sT6uV9wX2yZ5aB8cD1eF4gH7iJ0kL3mN6oP9qR2sT5", "FLY_MACH_TOKEN"),
-        ("fm2_", "W4xZ7aB0cD3eF6gH9iJ2kL5mN8oP1qR4sT7uV0wX3yZ6", "FLY_V2_TOKEN"),
+        (
+            "fo1_",
+            "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT4",
+            "FLY_ORG_TOKEN",
+        ),
+        (
+            "fm1r_",
+            "R3sT6uV9wX2yZ5aB8cD1eF4gH7iJ0kL3mN6oP9qR2sT5",
+            "FLY_MACH_TOKEN",
+        ),
+        (
+            "fm2_",
+            "W4xZ7aB0cD3eF6gH9iJ2kL5mN8oP1qR4sT7uV0wX3yZ6",
+            "FLY_V2_TOKEN",
+        ),
     ] {
         let token = join(&[prefix, body]);
         cases.push(MatrixCase::new(

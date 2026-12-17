@@ -12,18 +12,51 @@ fn add_messaging_cases(cases: &mut Vec<MatrixCase>) {
     add_email_and_bot_cases(cases);
 }
 
+const SLACK_TOKENS: &[(&str, &str, &str)] = &[
+    (
+        "xoxb-",
+        "123456789012-987654321098-K8mN2pQ5rT9vW3xZ7aB4cD6e",
+        "SLACK_BOT",
+    ),
+    (
+        "xoxa-",
+        "123456789012-987654321098-R3sT6uV9wX2yZ5aB8cD1eF4g",
+        "SLACK_APP_OLD",
+    ),
+    (
+        "xoxp-",
+        "123456789012-987654321098-W4xZ7aB0cD3eF6gH9iJ2kL5m",
+        "SLACK_USER",
+    ),
+    (
+        "xoxr-",
+        "123456789012-987654321098-M5nP8qR1sT4uV7wX0yZ3aB6c",
+        "SLACK_REFRESH",
+    ),
+    (
+        "xoxs-",
+        "123456789012-987654321098-Q6rS9tU2vW5xY8zA1bC4dE7f",
+        "SLACK_SESSION",
+    ),
+    (
+        "xoxe.xoxp-",
+        "1-K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT4",
+        "SLACK_ROTATING_USER",
+    ),
+    (
+        "xoxe-",
+        "1-R3sT6uV9wX2yZ5aB8cD1eF4gH7iJ0kL3mN6oP9qR2sT5",
+        "SLACK_ROTATING_REFRESH",
+    ),
+    (
+        "xapp-",
+        "1-A0123456789-9876543210123-9a8b7c6d5e4f30219a8b7c6d5e4f3021",
+        "SLACK_SOCKET",
+    ),
+];
+
 fn add_slack_and_webhook_cases(cases: &mut Vec<MatrixCase>) {
-    let slack_tokens = [
-        ("xoxb-", "123456789012-987654321098-K8mN2pQ5rT9vW3xZ7aB4cD6e", "SLACK_BOT"),
-        ("xoxa-", "123456789012-987654321098-R3sT6uV9wX2yZ5aB8cD1eF4g", "SLACK_APP_OLD"),
-        ("xoxp-", "123456789012-987654321098-W4xZ7aB0cD3eF6gH9iJ2kL5m", "SLACK_USER"),
-        ("xoxr-", "123456789012-987654321098-M5nP8qR1sT4uV7wX0yZ3aB6c", "SLACK_REFRESH"),
-        ("xoxs-", "123456789012-987654321098-Q6rS9tU2vW5xY8zA1bC4dE7f", "SLACK_SESSION"),
-        ("xoxe.xoxp-", "1-K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT4", "SLACK_ROTATING_USER"),
-        ("xoxe-", "1-R3sT6uV9wX2yZ5aB8cD1eF4gH7iJ0kL3mN6oP9qR2sT5", "SLACK_ROTATING_REFRESH"),
-        ("xapp-", "1-A0123456789-9876543210123-9a8b7c6d5e4f30219a8b7c6d5e4f3021", "SLACK_SOCKET"),
-    ];
-    for (prefix, body, key) in slack_tokens {
+    for (prefix, body, key) in SLACK_TOKENS {
         let token = join(&[prefix, body]);
         cases.push(MatrixCase::new(
             "messaging/slack.env",
@@ -210,7 +243,11 @@ fn add_observability_cases(cases: &mut Vec<MatrixCase>) {
 
     for (prefix, body, key) in [
         ("NRAK-", "K8M2P5R9V3X7A4C6E1G0J5L9N2Q", "NR_USER_KEY"),
-        ("NRII-", "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5", "NR_INSIGHTS_KEY"),
+        (
+            "NRII-",
+            "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5",
+            "NR_INSIGHTS_KEY",
+        ),
         ("NRJS-", "9a8b7c6d5e4f30218c7", "NR_BROWSER_KEY"),
     ] {
         let token = join(&[prefix, body]);
@@ -323,9 +360,21 @@ fn add_data_saas_cases(cases: &mut Vec<MatrixCase>) {
     ));
 
     for (prefix, body, key) in [
-        ("pscale_pw_", "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9n", "pscale_pw"),
-        ("pscale_tkn_", "R3sT6uV9wX2yZ5aB8cD1eF4gH7iJ0kL3mN6o", "pscale_tkn"),
-        ("pscale_oauth_", "W4xZ7aB0cD3eF6gH9iJ2kL5mN8oP1qR4sT7u", "pscale_oauth"),
+        (
+            "pscale_pw_",
+            "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9n",
+            "pscale_pw",
+        ),
+        (
+            "pscale_tkn_",
+            "R3sT6uV9wX2yZ5aB8cD1eF4gH7iJ0kL3mN6o",
+            "pscale_tkn",
+        ),
+        (
+            "pscale_oauth_",
+            "W4xZ7aB0cD3eF6gH9iJ2kL5mN8oP1qR4sT7u",
+            "pscale_oauth",
+        ),
     ] {
         let token = join(&[prefix, body]);
         cases.push(MatrixCase::new(

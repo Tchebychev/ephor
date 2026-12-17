@@ -13,9 +13,19 @@ fn add_private_key_cases(cases: &mut Vec<MatrixCase>) {
         ("crypto/rsa.pem", "-----BE", "GIN RSA PRIVATE ", "KEY-----"),
         ("crypto/ec.pem", "-----BE", "GIN EC PRIVATE ", "KEY-----"),
         ("crypto/dsa.pem", "-----BE", "GIN DSA PRIVATE ", "KEY-----"),
-        ("crypto/openssh.key", "-----BE", "GIN OPENSSH PRIVATE ", "KEY-----"),
+        (
+            "crypto/openssh.key",
+            "-----BE",
+            "GIN OPENSSH PRIVATE ",
+            "KEY-----",
+        ),
         ("crypto/pgp.asc", "-----BE", "GIN PGP PRIVATE ", "KEY-----"),
-        ("crypto/encrypted.pem", "-----BE", "GIN ENCRYPTED PRIVATE ", "KEY-----"),
+        (
+            "crypto/encrypted.pem",
+            "-----BE",
+            "GIN ENCRYPTED PRIVATE ",
+            "KEY-----",
+        ),
         ("crypto/pkcs8.pem", "-----BE", "GIN PRIVATE ", "KEY-----"),
     ];
     for (file, lead, mid, tail) in pem_variants {
@@ -58,25 +68,95 @@ fn add_private_key_cases(cases: &mut Vec<MatrixCase>) {
     ));
 }
 
-fn add_database_url_cases(cases: &mut Vec<MatrixCase>) {
-    let schemes = [
-        ("postgres", "dbuser", "K8mN2pQ5%21rT9vW", "pg.internal:5432/prod"),
-        ("postgresql", "svc_pg", "R3sT6uV9%40wX2yZ", "pg2.internal:5432/app"),
-        ("mysql", "mysql_app", "W4xZ7aB0cD3eF6gH", "mysql.internal:3306/shop"),
-        ("mariadb", "maria_rw", "M5nP8qR1sT4uV7wX", "maria.internal:3306/crm"),
-        ("mongodb", "mongo_svc", "Q6rS9tU2vW5xY8zA", "mongo.internal:27017/core"),
-        ("mongodb+srv", "atlas_rw", "B7cD0eF3gH6iJ9kL", "cluster0.internal.net/prod"),
-        ("redis", "default", "C8dE1fG4hI7jK0lM", "redis.internal:6379/0"),
-        ("rediss", "cache_rw", "D9eF2gH5iJ8kL1mN", "rediss.internal:6380/0"),
-        ("amqp", "rabbit_pub", "E0fG3hI6jK9lM2nO", "mq.internal:5672/vhost"),
-        ("amqps", "rabbit_tls", "F1gH4iJ7kL0mN3oP", "mqs.internal:5671/vhost"),
-        ("mssql", "sa_billing", "G2hI5jK8lM1nO4pQ", "sql.internal:1433/ledger"),
-        ("sqlserver", "svc_erp", "H3iJ6kL9mN2oP5qR", "sql2.internal:1433/erp"),
-        ("cockroachdb", "crdb_rw", "J4kL7mN0oP3qR6sT", "crdb.internal:26257/defaultdb"),
-        ("clickhouse", "ch_ingest", "K5lM8nO1pQ4rS7tU", "ch.internal:9440/analytics"),
-    ];
+const DB_SCHEMES: &[(&str, &str, &str, &str)] = &[
+    (
+        "postgres",
+        "dbuser",
+        "K8mN2pQ5%21rT9vW",
+        "pg.internal:5432/prod",
+    ),
+    (
+        "postgresql",
+        "svc_pg",
+        "R3sT6uV9%40wX2yZ",
+        "pg2.internal:5432/app",
+    ),
+    (
+        "mysql",
+        "mysql_app",
+        "W4xZ7aB0cD3eF6gH",
+        "mysql.internal:3306/shop",
+    ),
+    (
+        "mariadb",
+        "maria_rw",
+        "M5nP8qR1sT4uV7wX",
+        "maria.internal:3306/crm",
+    ),
+    (
+        "mongodb",
+        "mongo_svc",
+        "Q6rS9tU2vW5xY8zA",
+        "mongo.internal:27017/core",
+    ),
+    (
+        "mongodb+srv",
+        "atlas_rw",
+        "B7cD0eF3gH6iJ9kL",
+        "cluster0.internal.net/prod",
+    ),
+    (
+        "redis",
+        "default",
+        "C8dE1fG4hI7jK0lM",
+        "redis.internal:6379/0",
+    ),
+    (
+        "rediss",
+        "cache_rw",
+        "D9eF2gH5iJ8kL1mN",
+        "rediss.internal:6380/0",
+    ),
+    (
+        "amqp",
+        "rabbit_pub",
+        "E0fG3hI6jK9lM2nO",
+        "mq.internal:5672/vhost",
+    ),
+    (
+        "amqps",
+        "rabbit_tls",
+        "F1gH4iJ7kL0mN3oP",
+        "mqs.internal:5671/vhost",
+    ),
+    (
+        "mssql",
+        "sa_billing",
+        "G2hI5jK8lM1nO4pQ",
+        "sql.internal:1433/ledger",
+    ),
+    (
+        "sqlserver",
+        "svc_erp",
+        "H3iJ6kL9mN2oP5qR",
+        "sql2.internal:1433/erp",
+    ),
+    (
+        "cockroachdb",
+        "crdb_rw",
+        "J4kL7mN0oP3qR6sT",
+        "crdb.internal:26257/defaultdb",
+    ),
+    (
+        "clickhouse",
+        "ch_ingest",
+        "K5lM8nO1pQ4rS7tU",
+        "ch.internal:9440/analytics",
+    ),
+];
 
-    for (idx, (scheme, user, pass, host)) in schemes.into_iter().enumerate() {
+fn add_database_url_cases(cases: &mut Vec<MatrixCase>) {
+    for (idx, (scheme, user, pass, host)) in DB_SCHEMES.iter().copied().enumerate() {
         let url = join(&[scheme, "://", user, ":", pass, "@", host]);
         cases.push(
             MatrixCase::new(
@@ -92,7 +172,12 @@ fn add_database_url_cases(cases: &mut Vec<MatrixCase>) {
 
 fn add_http_auth_and_jwt_cases(cases: &mut Vec<MatrixCase>) {
     let basic_pass = join(&["K8mN2pQ5", "rT9vW3xZ7aB4"]);
-    let http_url = join(&["https://", "ci_deployer:", &basic_pass, "@registry.corp.internal/v2/"]);
+    let http_url = join(&[
+        "https://",
+        "ci_deployer:",
+        &basic_pass,
+        "@registry.corp.internal/v2/",
+    ]);
     cases.push(
         MatrixCase::new(
             "crypto/ci_curl.sh",
