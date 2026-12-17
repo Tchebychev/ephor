@@ -9,7 +9,7 @@ pub fn run(args: &UpdateArgs) -> ExitCode {
     let resolver = ToolchainResolver::from_env();
     let installer = ToolchainInstaller::new(resolver, ToolchainManifest::default_v1());
 
-    match installer.update_offline_osv_db() {
+    match installer.update_offline_osv_db(args.target.as_deref()) {
         Ok(()) => {
             println!("[OK] Offline OSV vulnerability database updated.");
             if !args.db_only {

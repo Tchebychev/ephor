@@ -21,13 +21,16 @@ categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
 clap = { version = "4.5", features = ["derive"] }
+flate2 = "1.1"
 rayon = "1.10"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
+tar = "0.4"
 thiserror = "2.0"
 toml = "0.8"
 ureq = "2.10"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
 
 ephor-core = { path = "crates/ephor-core" }
 ephor-engines = { path = "crates/ephor-engines" }

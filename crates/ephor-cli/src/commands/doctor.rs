@@ -35,23 +35,25 @@ pub fn run(args: &DoctorArgs) -> ExitCode {
             report.builtin_rules_dir.as_deref().unwrap_or("not found")
         );
         for status in &report.tools {
+            let pinned = status.pinned_version.as_deref().unwrap_or("unpinned");
             if status.available {
                 println!(
-                    "  [OK]      {} -> {} ({})",
+                    "  [OK]      {} [{}] -> {} ({}, pinned: {pinned})",
                     status.tool,
+                    status.source.as_deref().unwrap_or("?"),
                     status.path.as_deref().unwrap_or("?"),
                     status.version.as_deref().unwrap_or("version unknown")
                 );
             } else {
                 println!(
-                    "  [MISSING] {} — install on PATH or run `ephor setup`",
+                    "  [MISSING] {} (pinned: {pinned}) — install on PATH or run `ephor setup`",
                     status.tool
                 );
             }
         }
     }
 
-    if report.all_tools_available() {
+    if report.is_ready() {
         ExitCode::Clean
     } else {
         ExitCode::Error

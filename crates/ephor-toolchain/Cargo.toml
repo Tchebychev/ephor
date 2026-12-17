@@ -8,10 +8,13 @@ repository.workspace = true
 description = "Offline-first binary resolver, SHA-256 verified installer, and local doctor diagnostics for ephor."
 
 [dependencies]
+flate2.workspace = true
 serde.workspace = true
 sha2.workspace = true
+tar.workspace = true
 thiserror.workspace = true
 ureq.workspace = true
+zip.workspace = true
 
 [lints]
 workspace = true
