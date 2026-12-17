@@ -1,0 +1,109 @@
+# CI/CD & Distribution Integrations
+
+`ephor` is built to run **100% offline** in CI/CD pipelines, air-gapped networks, and developer pre-commit hooks.
+
+## 1. Air-Gapped All-in-One Docker Image
+
+The official OCI image bundles `ephor`, SHA-256 verified OpenGrep, OSV-Scanner, and Gitleaks binaries, curated Apache 2.0 rules, and a pre-synced 5-ecosystem offline OSV database.
+
+```bash
+# Verify offline readiness with networking disabled
+docker run --rm --network=none ghcr.io/tchebychev/ephor:latest doctor
+
+# Full repository scan (offline, SARIF 2.1.0 output)
+docker run --rm --network=none \
+  -v "${PWD}:/workspace" \
+  -w /workspace \
+  ghcr.io/tchebychev/ephor:latest \
+  scan . --offline --format sarif --output ephor.sarif.json
+
+# Pull-request diff scan relative to origin/main
+docker run --rm --network=none \
+  -v "${PWD}:/workspace" \
+  -w /workspace \
+  ghcr.io/tchebychev/ephor:latest \
+  scan . --offline --diff origin/main --fail-on high
+```
+
+Build the image locally from source:
+
+```bash
+docker build -f packaging/docker/Dockerfile -t ephor:local .
+```
+
+## 2. GitHub Actions (with Code Scanning SARIF Upload)
+
+Add `.github/workflows/security.yml` to your repository:
+
+```yaml
+name: AppSec Scan (ephor)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  ephor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run ephor (SAST + SCA + Secrets)
+        uses: Tchebychev/ephor@0.1.0
+        with:
+          target: "."
+          diff: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
+          fail-on: "high"
+          sarif-output: "ephor.sarif.json"
+          upload-sarif: "true"
+          network-none: "true"
+```
+
+## 3. GitLab CI
+
+Include [packaging/ci/gitlab-ci.yml](../packaging/ci/gitlab-ci.yml) in your `.gitlab-ci.yml`:
+
+```yaml
+include:
+  - remote: "https://raw.githubusercontent.com/Tchebychev/ephor/main/packaging/ci/gitlab-ci.yml"
+
+ephor_security_scan:
+  extends: .ephor_scan
+  stage: test
+  variables:
+    EPHOR_FAIL_ON: "high"
+    EPHOR_TARGET: "."
+```
+
+Merge-request pipelines automatically pass `--diff ${CI_MERGE_REQUEST_DIFF_BASE_SHA}` and upload `ephor.sarif.json` as an artifact even when findings fail the job.
+
+## 4. Local `pre-commit` Hook
+
+Add the hook to `.pre-commit-config.yaml` (requires `ephor` installed locally and initialized via `ephor setup`):
+
+```yaml
+repos:
+  - repo: https://github.com/Tchebychev/ephor
+    rev: 0.1.0
+    hooks:
+      - id: ephor-staged
+```
+
+Install the hook once:
+
+```bash
+pre-commit install
+```
+
+Run a manual full-repository scan via `pre-commit`:
+
+```bash
+pre-commit run --hook-stage manual ephor-full --all-files
+```

@@ -45,8 +45,9 @@ ephor baseline update .
 | `1` | Scan completed; active findings detected at or above `--fail-on` |
 | `2` | Execution/configuration error or engine failure (fail-closed unless `--allow-partial`) |
 
-## Architecture & Contributing
+## Architecture, Integrations & Contributing
 
+- [CI/CD & Distribution Integrations (Docker, GitHub Actions, GitLab CI, pre-commit)](./docs/integrations.md)
 - [Architecture overview](./docs/architecture.md)
 - [Contributing guide](./CONTRIBUTING.md)
 - [Writing SAST & Secret rules (no Rust required)](./docs/writing-rules.md)

@@ -1,7 +1,8 @@
-# All-in-one offline-ready OCI image for CI and air-gapped environments.
-# Pin exact engine release versions & verify SHA-256 digests before publishing releases.
+# All-in-one air-gapped OCI image for CI and offline environments.
+# Bundles `ephor`, SHA-256 verified OpenGrep/OSV-Scanner/Gitleaks binaries,
+# curated Apache 2.0 rules, and a pre-synced 5-ecosystem offline OSV database.
 
-FROM rust:1.85-bookworm AS builder
+FROM rust:1-bookworm AS builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock* ./
 COPY crates ./crates
@@ -9,21 +10,30 @@ COPY ephor.example.toml ./
 RUN cargo build --release --bin ephor
 
 FROM debian:bookworm-slim AS runtime
+LABEL org.opencontainers.image.title="ephor" \
+      org.opencontainers.image.description="Open-source, offline-first AppSec CLI unifying SAST, SCA, and secret scanning." \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.source="https://github.com/Tchebychev/ephor"
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && git config --system --add safe.directory /workspace
 
-ENV EPHOR_CACHE_DIR=/opt/ephor/cache
-ENV EPHOR_RULES_DIR=/opt/ephor/rules
-ENV PATH="/opt/ephor/cache/bin:${PATH}"
+ENV EPHOR_CACHE_DIR=/opt/ephor/cache \
+    EPHOR_RULES_DIR=/opt/ephor/rules \
+    PATH="/opt/ephor/cache/bin:${PATH}"
 
 RUN mkdir -p /opt/ephor/cache/bin /opt/ephor/cache/osv-db /opt/ephor/rules
 
 COPY --from=builder /src/target/release/ephor /usr/local/bin/ephor
 COPY rules /opt/ephor/rules
 
-# Install pinned opengrep, osv-scanner, gitleaks binaries and pre-sync OSV offline DB
-# in release builds (verified via SHA-256) so runtime containers operate 100% offline.
+# Download SHA-256 verified pinned engines + pre-sync offline OSV databases at build time,
+# then verify 100% offline readiness so runtime containers work under `--network=none`.
+RUN ephor setup \
+    && ephor doctor \
+    && chmod -R a+rX /opt/ephor
 
 WORKDIR /workspace
 ENTRYPOINT ["ephor"]
