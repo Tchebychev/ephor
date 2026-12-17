@@ -31,4 +31,6 @@ jobs:
       - name: Run real OpenGrep SAST E2E tests
         env:
           EPHOR_RUN_REAL_ENGINES: "1"
-        run: cargo test -p ephor-cli --test sast_e2e
+        run: |
+          cargo test -p ephor-cli --test sast_e2e
+          cargo test -p ephor-cli --test sast_detection_matrix
