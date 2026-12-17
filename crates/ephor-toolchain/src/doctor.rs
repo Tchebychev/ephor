@@ -32,7 +32,8 @@ impl DoctorReport {
         self.tools.iter().all(|t| t.available)
     }
 
-    /// Returns `true` only when all 3 engines and the offline OSV database are ready locally.
+    /// Returns `true` when all required engines (including built-in native secrets) and the
+    /// offline OSV database are ready locally.
     pub fn is_ready(&self) -> bool {
         self.all_tools_available() && self.osv_db_present
     }
@@ -43,7 +44,7 @@ pub fn run_doctor(resolver: &ToolchainResolver, rules_dir: Option<&Path>) -> Doc
     let manifest = ToolchainManifest::default_v1();
     let target = current_target_triple();
 
-    let tools = ToolId::all()
+    let mut tools: Vec<ToolStatus> = ToolId::required()
         .into_iter()
         .map(|tool| {
             let pinned_version = manifest.find(tool, target).map(|a| a.version.clone());
@@ -70,6 +71,15 @@ pub fn run_doctor(resolver: &ToolchainResolver, rules_dir: Option<&Path>) -> Doc
             }
         })
         .collect();
+
+    tools.push(ToolStatus {
+        tool: "ephor-secrets (Secrets, native)".to_string(),
+        available: true,
+        source: Some("builtin".to_string()),
+        path: None,
+        version: Some(env!("CARGO_PKG_VERSION").to_string()),
+        pinned_version: None,
+    });
 
     let osv_db_dir = resolver.osv_db_dir();
     let osv_db_present = osv_db_dir
@@ -119,7 +129,7 @@ mod tests {
         fs::create_dir_all(&bin_dir).unwrap();
         fs::create_dir_all(&db_dir).unwrap();
 
-        for tool in ToolId::all() {
+        for tool in ToolId::required() {
             fs::write(bin_dir.join(executable_name(tool.binary_name())), b"stub").unwrap();
         }
         fs::write(db_dir.join("npm.zip"), b"db").unwrap();
@@ -128,10 +138,11 @@ mod tests {
         assert!(report.all_tools_available());
         assert!(report.osv_db_present);
         assert!(report.is_ready());
-        assert!(report
-            .tools
+        assert_eq!(report.tools.len(), 3);
+        assert!(report.tools[..2]
             .iter()
             .all(|t| t.source.as_deref() == Some("cache")));
+        assert_eq!(report.tools[2].source.as_deref(), Some("builtin"));
 
         let _ = fs::remove_dir_all(&dir);
     }

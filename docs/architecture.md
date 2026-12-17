@@ -5,7 +5,7 @@
 `ephor` is structured as a 5-crate Rust workspace with strict unidirectional dependencies:
 
 - `ephor-core`: canonical finding model, `ephor.toml` config, `Scanner` & `Reporter` traits, Git diff scoping, SHA-256 fingerprinting, inline suppressions, baselines, fail-closed policy, and parallel `rayon` runner. Zero CLI, HTTP, or third-party engine dependencies.
-- `ephor-engines`: concrete `Scanner` implementations (`opengrep`, `osv`, `gitleaks`, and generic `sarif_cli` plugins). Future native Rust engines live alongside adapters under `sast/`, `sca/`, and `secrets/`.
+- `ephor-engines`: concrete `Scanner` implementations (`ephor-secrets` native Rust secrets engine, `opengrep`, `osv`, optional `gitleaks`, and generic `sarif_cli` plugins). Future native Rust engines live alongside adapters under `sast/`, `sca/`, and `secrets/`.
 - `ephor-reporters`: `terminal`, canonical `json`, and `sarif` 2.1.0 reporters.
 - `ephor-toolchain`: offline binary/DB resolver (`PATH` + cache), opt-in SHA-256 verified installer (`ureq`), and `doctor` diagnostics.
 - `ephor-cli`: thin `clap` binary wiring commands (`scan`, `setup`, `update`, `baseline`, `doctor`) and strict CI exit codes (`0 / 1 / 2`).
@@ -23,6 +23,6 @@
 
 Because `ephor-core`, `ephor.toml`, fingerprints, baselines, and reporters never depend on third-party tool schemas, each pillar can migrate to a native Rust engine independently:
 
-1. **Secrets** (`gitleaks` -> native Rust `aho-corasick` + `regex` + entropy + Git engine; see [ADR 0005](./adr/0005-native-rust-secrets-engine.md))
+1. **Secrets** — **Done** (default built-in native Rust `aho-corasick` + `regex` + entropy + streaming Git engine; see [ADR 0005](./adr/0005-native-rust-secrets-engine.md))
 2. **SCA** (`osv-scanner` -> native Rust lockfile parsers + embedded offline OSV index)
 3. **SAST** (`opengrep` -> native Rust Tree-sitter AST + dataflow engine)

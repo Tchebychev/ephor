@@ -28,8 +28,10 @@ jobs:
               data = json.load(fh)
           assert data["osv_db_present"] is True, f"OSV DB missing: {data}"
           assert len(data["tools"]) == 3 and all(t["available"] for t in data["tools"]), data
+          assert any(t["source"] == "builtin" and "ephor-secrets" in t["tool"] for t in data["tools"]), data
           print("Air-gapped doctor OK:", [t["tool"] for t in data["tools"]])
           PY
+          docker run --rm --network=none --entrypoint sh ephor:e2e -c 'test ! -e /opt/ephor/cache/bin/gitleaks'
 
       - name: Prepare vulnerable and clean multi-pillar Git repositories
         run: |

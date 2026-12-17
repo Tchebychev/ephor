@@ -174,6 +174,94 @@ fn build_redaction_fixture_json(aws_token: &str, gh_token: &str, pem_header: &st
 }
 
 #[test]
+fn default_secrets_scan_runs_native_zero_setup_without_external_binaries() {
+    let empty_cache = TempDirGuard::new("ephor-secrets-native-zero-cache");
+    let target = TempDirGuard::new("ephor-secrets-native-zero-target");
+    let aws_token = synth_aws_key("Z9Y8X7W6V5U4T3S2");
+    fs::write(
+        target.path().join("prod.env"),
+        format!("AWS_ACCESS_KEY_ID={aws_token}\n"),
+    )
+    .expect("write secret fixture");
+
+    let bin = env!("CARGO_BIN_EXE_ephor");
+    let output = Command::new(bin)
+        .arg("scan")
+        .arg(target.path())
+        .args(["--only", "secrets", "--format", "json"])
+        .env("EPHOR_CACHE_DIR", empty_cache.path())
+        .env("PATH", "")
+        .output()
+        .expect("run default native ephor scan");
+
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains(&aws_token));
+    let parsed: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert_eq!(parsed["summary"]["engines_succeeded"], 1);
+    assert_eq!(parsed["summary"]["engines_failed"], 0);
+    assert_eq!(parsed["outcomes"][0]["engine"], "ephor-secrets");
+    assert_eq!(
+        parsed["findings"][0]["rule_id"],
+        "secrets.aws.access-key-id"
+    );
+}
+
+#[test]
+fn default_native_secrets_honors_pre_cutover_gitleaks_baseline_and_inline_waivers() {
+    let target = TempDirGuard::new("ephor-secrets-cutover-continuity");
+    let aws_token = synth_aws_key("P1Q2R3S4T5U6V7W8");
+    let gh_token = synth_github_pat("B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9");
+
+    // Simulate a pre-cutover `.ephor-baseline.json` produced by `parse_gitleaks_json`.
+    let pre_cutover_json = serde_json::json!([{
+        "RuleID": "secrets.aws.access-key-id",
+        "Description": "AWS Access Key ID",
+        "File": "app.env",
+        "StartLine": 1,
+        "Secret": aws_token
+    }])
+    .to_string();
+    let gitleaks_findings = parse_gitleaks_json(&pre_cutover_json).expect("parse legacy JSON");
+    let baseline = ephor_core::baseline::Baseline::from_findings(&gitleaks_findings);
+    let baseline_path = target.path().join(".ephor-baseline.json");
+    baseline.save(&baseline_path).expect("save baseline");
+
+    let env_body = format!(
+        "AWS_ACCESS_KEY_ID={aws_token}\n\
+         GITHUB_TOKEN={gh_token} # ephor:ignore[secrets.github.pat] reason=\"verified test fixture\" expires=\"2099-01-01\"\n"
+    );
+    fs::write(target.path().join("app.env"), env_body).expect("write env fixture");
+
+    let bin = env!("CARGO_BIN_EXE_ephor");
+    let output = Command::new(bin)
+        .arg("scan")
+        .arg(target.path())
+        .args([
+            "--only",
+            "secrets",
+            "--offline",
+            "--format",
+            "json",
+            "--baseline",
+            baseline_path.to_str().expect("utf8 baseline"),
+        ])
+        .output()
+        .expect("run default native scan with legacy baseline and waiver");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "expected legacy baseline + inline waiver to suppress all findings:\nstdout={stdout}\nstderr={stderr}"
+    );
+    let parsed: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert_eq!(parsed["outcomes"][0]["engine"], "ephor-secrets");
+    assert_eq!(parsed["summary"]["total_active"], 0);
+}
+
+#[test]
 fn secrets_scan_fails_closed_when_gitleaks_missing() {
     let empty_cache = TempDirGuard::new("ephor-secrets-empty-cache");
     let target = TempDirGuard::new("ephor-secrets-target");
@@ -182,7 +270,14 @@ fn secrets_scan_fails_closed_when_gitleaks_missing() {
     let output = Command::new(bin)
         .arg("scan")
         .arg(target.path())
-        .args(["--only", "secrets", "--format", "json"])
+        .args([
+            "--only",
+            "secrets",
+            "--secrets-engine",
+            "gitleaks",
+            "--format",
+            "json",
+        ])
         .env("EPHOR_CACHE_DIR", empty_cache.path())
         .env("PATH", "")
         .output()
@@ -206,7 +301,14 @@ fn secrets_scan_exits_zero_with_allow_partial_when_gitleaks_missing() {
     let output = Command::new(bin)
         .arg("scan")
         .arg(target.path())
-        .args(["--only", "secrets", "--format", "json"])
+        .args([
+            "--only",
+            "secrets",
+            "--secrets-engine",
+            "gitleaks",
+            "--format",
+            "json",
+        ])
         .arg("--allow-partial")
         .env("EPHOR_CACHE_DIR", empty_cache.path())
         .env("PATH", "")
@@ -292,11 +394,7 @@ fn redaction_and_deduplication_hold_across_terminal_json_and_sarif() {
 }
 
 #[test]
-fn real_gitleaks_detects_working_tree_and_git_history_offline() {
-    if std::env::var("EPHOR_RUN_REAL_ENGINES").is_err() {
-        return;
-    }
-
+fn default_native_secrets_e2e_detects_working_tree_and_git_history_offline() {
     let repo = init_temp_git_repo("ephor-secrets-real-e2e");
     let history_secret = synth_aws_key("Q7W8E9R0T1Y2U3I4");
     let working_secret = synth_github_pat("A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");

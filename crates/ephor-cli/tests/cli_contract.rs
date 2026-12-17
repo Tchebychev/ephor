@@ -50,7 +50,7 @@ fn doctor_json_exits_zero_when_cache_and_osv_db_ready() {
     fs::create_dir_all(&db_dir).unwrap();
 
     let ext = if cfg!(windows) { ".exe" } else { "" };
-    for name in ["opengrep", "osv-scanner", "gitleaks"] {
+    for name in ["opengrep", "osv-scanner"] {
         fs::write(bin_dir.join(format!("{name}{ext}")), b"stub").unwrap();
     }
     fs::write(db_dir.join("npm.zip"), b"offline-db").unwrap();
@@ -67,6 +67,8 @@ fn doctor_json_exits_zero_when_cache_and_osv_db_ready() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
     assert_eq!(parsed["osv_db_present"], serde_json::Value::Bool(true));
+    assert_eq!(parsed["tools"][2]["source"], "builtin");
+    assert_eq!(parsed["tools"][2]["available"], true);
 
     let _ = fs::remove_dir_all(&cache);
 }

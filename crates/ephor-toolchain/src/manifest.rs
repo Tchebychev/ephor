@@ -10,6 +10,12 @@ pub enum ToolId {
 }
 
 impl ToolId {
+    /// External binaries required for default full-pillar scans (Secrets is built-in native Rust).
+    pub const fn required() -> [Self; 2] {
+        [Self::OpenGrep, Self::OsvScanner]
+    }
+
+    /// All managed external binaries, including optional legacy adapters (`Gitleaks`).
     pub const fn all() -> [Self; 3] {
         [Self::OpenGrep, Self::OsvScanner, Self::Gitleaks]
     }

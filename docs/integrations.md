@@ -4,7 +4,7 @@
 
 ## 1. Air-Gapped All-in-One Docker Image
 
-The official OCI image bundles `ephor`, SHA-256 verified OpenGrep, OSV-Scanner, and Gitleaks binaries, curated Apache 2.0 rules, and a pre-synced 5-ecosystem offline OSV database.
+The official OCI image bundles `ephor` (including its built-in native Rust secrets engine), SHA-256 verified OpenGrep and OSV-Scanner binaries, curated Apache 2.0 rules, and a pre-synced 5-ecosystem offline OSV database.
 
 ```bash
 # Verify offline readiness with networking disabled
@@ -86,7 +86,7 @@ Merge-request pipelines automatically pass `--diff ${CI_MERGE_REQUEST_DIFF_BASE_
 
 ## 4. Local `pre-commit` Hook
 
-Add the hook to `.pre-commit-config.yaml` (requires `ephor` installed locally and initialized via `ephor setup`):
+Add the hook to `.pre-commit-config.yaml` (secrets scanning runs natively out of the box with `ephor`; run `ephor setup` once to also enable SAST and SCA):
 
 ```yaml
 repos:

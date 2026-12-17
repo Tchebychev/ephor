@@ -12,7 +12,7 @@ pub fn run(args: &SetupArgs) -> ExitCode {
 
     let tools: Vec<ToolId> = args
         .tool
-        .map_or_else(|| ToolId::all().to_vec(), |t| vec![ToolId::from(t)]);
+        .map_or_else(|| ToolId::required().to_vec(), |t| vec![ToolId::from(t)]);
 
     let mut had_error = false;
     for tool in tools {
