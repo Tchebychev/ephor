@@ -1,6 +1,6 @@
 # ADR 0005: Native Rust Secrets Detection Engine (Strangler Fig Migration from Gitleaks)
 
-- **Status**: Accepted (Implementation Planned)
+- **Status**: Accepted (Stage 2 Cutover Completed; Stage 3 Planned)
 - **Date**: 2026-12-17
 
 ## Context

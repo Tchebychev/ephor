@@ -32,7 +32,8 @@ rules = ["builtin:default"]
 provider = "osv"
 
 [engines.secrets]
-provider = "gitleaks"
+# Built-in native Rust engine ("native" / "ephor-secrets"), or optional external "gitleaks".
+provider = "native"
 config = "builtin:default"
 
 # Level-3 extensibility: external CLI tools emitting SARIF 2.1.0.

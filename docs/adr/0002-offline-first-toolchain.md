@@ -18,4 +18,4 @@ Security scanners run in regulated enterprise CI pipelines, air-gapped networks,
 
 - Safe by default in air-gapped and high-security environments.
 - Reproducible CI runs with pinned engine versions and checksums.
-- Users running outside Docker must either have engines on `PATH` or run `ephor setup` once while online.
+- Users running outside Docker get native secret scanning out of the box, and must either have OpenGrep/OSV-Scanner on `PATH` or run `ephor setup` once while online for SAST and SCA.

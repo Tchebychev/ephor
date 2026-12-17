@@ -40,26 +40,18 @@ fn native_cli_detects_all_80_rules_and_176_variants_without_gitleaks() {
     let repo = init_temp_git_repo("ephor-native-cli-80");
     write_matrix_repo(repo.path(), &cases);
 
-    // Strip PATH of any gitleaks binary by using empty EPHOR_CACHE_DIR to prove zero external dep.
+    // Run without --secrets-engine and with empty cache to prove native Rust is the default.
     let empty_cache = TempDirGuard::new("ephor-native-empty-cache");
     let bin = env!("CARGO_BIN_EXE_ephor");
     let rules_dir = workspace_rules_dir();
     let json_out = Command::new(bin)
         .arg("scan")
         .arg(repo.path())
-        .args([
-            "--only",
-            "secrets",
-            "--offline",
-            "--secrets-engine",
-            "native",
-            "--format",
-            "json",
-        ])
+        .args(["--only", "secrets", "--offline", "--format", "json"])
         .env("EPHOR_RULES_DIR", &rules_dir)
         .env("EPHOR_CACHE_DIR", empty_cache.path())
         .output()
-        .expect("execute native scan");
+        .expect("execute default native scan");
 
     assert_eq!(
         json_out.status.code(),

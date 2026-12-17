@@ -7,7 +7,7 @@
 - **100% open source and free**: Apache 2.0 for the engine and all curated rules — no open-core tier or paid rulesets.
 - **Offline-first by default**: `ephor scan` makes zero network calls. Toolchain downloads and offline vulnerability DB updates are explicit opt-in commands (`ephor setup`, `ephor update`) verified by SHA-256.
 - **Unified governance**: one config (`ephor.toml`), stable fingerprints across line shifts, versioned baselines, inline suppressions with reason and expiration (`ephor:ignore[...]`), fail-closed exit codes (`0 / 1 / 2`), and unified SARIF 2.1.0 output.
-- **Built to evolve (Strangler Fig)**: V1 orchestrates best-of-breed OSS engines (**OpenGrep** for SAST, **OSV-Scanner** for SCA, **Gitleaks** for Secrets) plus any external CLI emitting SARIF. Strict internal `Scanner` contracts allow progressively replacing external engines with native Rust implementations (`Secrets -> SCA -> SAST`) without breaking CLI, config, or SARIF consumers.
+- **Built to evolve (Strangler Fig)**: `ephor` pairs a **built-in native Rust secrets engine** (`ephor-secrets`, zero external binary setup) with best-of-breed OSS engines (**OpenGrep** for SAST, **OSV-Scanner** for SCA) plus any external CLI emitting SARIF. Strict internal `Scanner` contracts allow progressively replacing the remaining external engines (`SCA -> SAST`) without breaking CLI, config, or SARIF consumers.
 
 ## V1 Scope
 
