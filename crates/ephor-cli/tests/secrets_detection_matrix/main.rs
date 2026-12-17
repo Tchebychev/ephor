@@ -5,6 +5,7 @@ mod cases_messaging_saas;
 mod cases_payments_ai;
 mod cases_vcs_cicd;
 mod native_parity;
+mod native_scanner_e2e;
 mod toml_contract;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -139,7 +140,7 @@ pub fn write_relative_file(root: &Path, rel: &str, content: &str) {
     fs::write(&full, content).expect("write fixture file");
 }
 
-fn run_git(repo: &Path, args: &[&str]) -> String {
+pub(crate) fn run_git(repo: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .current_dir(repo)
         .args(args)

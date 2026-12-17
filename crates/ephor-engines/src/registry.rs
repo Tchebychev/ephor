@@ -7,6 +7,7 @@ use crate::plugin::sarif_cli::SarifCliPlugin;
 use crate::sast::opengrep::OpenGrepAdapter;
 use crate::sca::osv::OsvAdapter;
 use crate::secrets::gitleaks::GitleaksAdapter;
+use crate::secrets::native::NativeSecretsScanner;
 
 /// Resolved local paths for V1 external engines, curated rules, and offline databases.
 #[derive(Debug, Clone)]
@@ -47,16 +48,22 @@ pub fn build_scanners(config: &Config, paths: &EnginePaths) -> Vec<Box<dyn Scann
         )));
     }
 
-    if config.engines.secrets.provider == "gitleaks" {
-        let gitleaks_cfg = match config.engines.secrets.config.as_deref() {
-            Some("builtin:default") => paths.default_gitleaks_config.clone(),
-            Some(custom) => Some(PathBuf::from(custom)),
-            None => None,
-        };
-        scanners.push(Box::new(GitleaksAdapter::new(
-            paths.gitleaks.clone(),
-            gitleaks_cfg,
-        )));
+    let secrets_cfg = match config.engines.secrets.config.as_deref() {
+        Some("builtin:default") => paths.default_gitleaks_config.clone(),
+        Some(custom) => Some(PathBuf::from(custom)),
+        None => None,
+    };
+    match config.engines.secrets.provider.as_str() {
+        "gitleaks" => {
+            scanners.push(Box::new(GitleaksAdapter::new(
+                paths.gitleaks.clone(),
+                secrets_cfg,
+            )));
+        }
+        "native" | "ephor-secrets" => {
+            scanners.push(Box::new(NativeSecretsScanner::new(secrets_cfg)));
+        }
+        _ => {}
     }
 
     for plugin in &config.plugins {
