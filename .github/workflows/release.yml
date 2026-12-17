@@ -150,11 +150,13 @@ jobs:
           sha256sum -c SHA256SUMS.txt
 
       - name: Attest build provenance for release archives
+        if: github.event.repository.private == false
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: "dist/ephor-*"
 
       - name: Attest build provenance for SHA256SUMS.txt
+        if: github.event.repository.private == false
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: "dist/SHA256SUMS.txt"
@@ -206,6 +208,7 @@ jobs:
             ${{ steps.meta.outputs.image }}:latest
 
       - name: Attest OCI container image provenance
+        if: github.event.repository.private == false
         uses: actions/attest-build-provenance@v2
         with:
           subject-name: ${{ steps.meta.outputs.image }}
