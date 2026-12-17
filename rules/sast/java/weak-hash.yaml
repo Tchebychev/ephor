@@ -7,3 +7,4 @@ rules:
     metadata:
       cwe: "CWE-328"
       confidence: HIGH
+      category: security

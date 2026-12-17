@@ -1,0 +1,21 @@
+rules:
+  - id: sast.py.command-injection
+    languages: [python]
+    severity: ERROR
+    message: "Avoid executing shell commands via shell=True or os.system/os.popen with dynamic input; pass an argument list with shell=False."
+    pattern-either:
+      - pattern: subprocess.run(..., shell=True, ...)
+      - pattern: subprocess.Popen(..., shell=True, ...)
+      - pattern: subprocess.call(..., shell=True, ...)
+      - pattern: subprocess.check_output(..., shell=True, ...)
+      - pattern: subprocess.check_call(..., shell=True, ...)
+      - patterns:
+          - pattern: os.system($CMD)
+          - pattern-not: os.system("...")
+      - patterns:
+          - pattern: os.popen($CMD, ...)
+          - pattern-not: os.popen("...", ...)
+    metadata:
+      cwe: "CWE-78"
+      confidence: HIGH
+      category: security

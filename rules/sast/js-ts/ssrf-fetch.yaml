@@ -1,0 +1,22 @@
+rules:
+  - id: sast.js.ssrf-fetch
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "Avoid passing untrusted dynamic URLs directly to fetch() or axios without strict host allowlisting; this enables SSRF."
+    pattern-either:
+      - patterns:
+          - pattern: fetch($URL, ...)
+          - pattern-not: fetch("...", ...)
+      - patterns:
+          - pattern: axios.get($URL, ...)
+          - pattern-not: axios.get("...", ...)
+      - patterns:
+          - pattern: axios.post($URL, ...)
+          - pattern-not: axios.post("...", ...)
+      - patterns:
+          - pattern: axios.request($URL, ...)
+          - pattern-not: axios.request("...", ...)
+    metadata:
+      cwe: "CWE-918"
+      confidence: HIGH
+      category: security

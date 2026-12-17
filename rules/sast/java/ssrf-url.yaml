@@ -1,0 +1,19 @@
+rules:
+  - id: sast.java.ssrf-url
+    languages: [java]
+    severity: ERROR
+    message: "Avoid opening connections to untrusted dynamic URLs with java.net.URL or HttpRequest; validate the target host against an allowlist."
+    pattern-either:
+      - patterns:
+          - pattern: new URL($URL).openConnection()
+          - pattern-not: new URL("...").openConnection()
+      - patterns:
+          - pattern: new URL($URL).openStream()
+          - pattern-not: new URL("...").openStream()
+      - patterns:
+          - pattern: HttpRequest.newBuilder(URI.create($URL))
+          - pattern-not: HttpRequest.newBuilder(URI.create("..."))
+    metadata:
+      cwe: "CWE-918"
+      confidence: HIGH
+      category: security

@@ -12,3 +12,4 @@ rules:
     metadata:
       cwe: "CWE-295"
       confidence: HIGH
+      category: security

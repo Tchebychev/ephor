@@ -1,0 +1,20 @@
+rules:
+  - id: sast.py.weak-hash
+    languages: [python]
+    severity: WARNING
+    message: "MD5 and SHA-1 are cryptographically weak hash algorithms; use hashlib.sha256() or a password-hashing function."
+    pattern-either:
+      - patterns:
+          - pattern: hashlib.md5(...)
+          - pattern-not: hashlib.md5(..., usedforsecurity=False, ...)
+      - patterns:
+          - pattern: hashlib.sha1(...)
+          - pattern-not: hashlib.sha1(..., usedforsecurity=False, ...)
+      - pattern: hashlib.new("md5", ...)
+      - pattern: hashlib.new("MD5", ...)
+      - pattern: hashlib.new("sha1", ...)
+      - pattern: hashlib.new("SHA1", ...)
+    metadata:
+      cwe: "CWE-328"
+      confidence: HIGH
+      category: security

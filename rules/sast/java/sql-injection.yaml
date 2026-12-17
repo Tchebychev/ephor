@@ -1,0 +1,28 @@
+rules:
+  - id: sast.java.sql-injection
+    languages: [java]
+    severity: ERROR
+    message: "Avoid building SQL queries via string concatenation or String.format() in Statement execution; use PreparedStatement with bind parameters."
+    pattern-either:
+      - pattern: $STMT.executeQuery(String.format(...))
+      - pattern: $STMT.executeUpdate(String.format(...))
+      - pattern: $STMT.execute(String.format(...))
+      - patterns:
+          - pattern-either:
+              - pattern: $STMT.executeQuery("..." + $VAR)
+              - pattern: $STMT.executeQuery($VAR + "...")
+          - pattern-not: $STMT.executeQuery("..." + "...")
+      - patterns:
+          - pattern-either:
+              - pattern: $STMT.executeUpdate("..." + $VAR)
+              - pattern: $STMT.executeUpdate($VAR + "...")
+          - pattern-not: $STMT.executeUpdate("..." + "...")
+      - patterns:
+          - pattern-either:
+              - pattern: $STMT.execute("..." + $VAR)
+              - pattern: $STMT.execute($VAR + "...")
+          - pattern-not: $STMT.execute("..." + "...")
+    metadata:
+      cwe: "CWE-89"
+      confidence: HIGH
+      category: security

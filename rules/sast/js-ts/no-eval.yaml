@@ -7,3 +7,4 @@ rules:
     metadata:
       cwe: "CWE-95"
       confidence: HIGH
+      category: security

@@ -1,0 +1,31 @@
+rules:
+  - id: sast.go.sql-injection
+    languages: [go]
+    severity: ERROR
+    message: "Avoid constructing SQL queries with fmt.Sprintf or string concatenation; use parameterized queries with placeholders."
+    pattern-either:
+      - pattern: $DB.Query(fmt.Sprintf(...), ...)
+      - pattern: $DB.QueryRow(fmt.Sprintf(...), ...)
+      - pattern: $DB.Exec(fmt.Sprintf(...), ...)
+      - pattern: $DB.QueryContext($CTX, fmt.Sprintf(...), ...)
+      - pattern: $DB.QueryRowContext($CTX, fmt.Sprintf(...), ...)
+      - pattern: $DB.ExecContext($CTX, fmt.Sprintf(...), ...)
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.Query("..." + $VAR, ...)
+              - pattern: $DB.Query($VAR + "...", ...)
+          - pattern-not: $DB.Query("..." + "...", ...)
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.QueryRow("..." + $VAR, ...)
+              - pattern: $DB.QueryRow($VAR + "...", ...)
+          - pattern-not: $DB.QueryRow("..." + "...", ...)
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.Exec("..." + $VAR, ...)
+              - pattern: $DB.Exec($VAR + "...", ...)
+          - pattern-not: $DB.Exec("..." + "...", ...)
+    metadata:
+      cwe: "CWE-89"
+      confidence: HIGH
+      category: security
