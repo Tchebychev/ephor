@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/Tchebychev/ephor/compare/0.2.0...0.3.0) - 2026-12-17
+
+### Added
+
+- *(secrets)* expand catalog to 155 rules and add GitHistoryBackend ([#39](https://github.com/Tchebychev/ephor/pull/39))
+- *(secrets)* add offline structural validators and controlled decoders ([#37](https://github.com/Tchebychev/ephor/pull/37))
+- *(secrets)* switch native Rust secrets engine to default ([#36](https://github.com/Tchebychev/ephor/pull/36))
+- *(secrets)* implement native Scanner for working tree and Git ([#34](https://github.com/Tchebychev/ephor/pull/34))
+
 ## [0.2.0](https://github.com/Tchebychev/ephor/compare/0.1.0...0.2.0) - 2026-12-17
 
 ### Added
