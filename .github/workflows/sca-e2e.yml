@@ -3,10 +3,22 @@ name: SCA Offline E2E
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+      - "LICENSE"
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+      - "LICENSE"
 
 permissions:
   contents: read
+
+concurrency:
+  group: sca-e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   sca-offline-e2e:
@@ -15,6 +27,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: e2e-debug-${{ hashFiles('Cargo.toml') }}
       - name: Build ephor CLI
         run: cargo build --bin ephor
       - name: Install pinned OSV-Scanner and sync offline OSV databases
