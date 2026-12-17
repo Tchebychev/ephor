@@ -35,6 +35,14 @@ pub fn run(args: &DoctorArgs) -> ExitCode {
             report.builtin_rules_dir.as_deref().unwrap_or("not found")
         );
         for status in &report.tools {
+            if status.source.as_deref() == Some("builtin") {
+                println!(
+                    "  [OK]      {} [builtin] ({})",
+                    status.tool,
+                    status.version.as_deref().unwrap_or("version unknown")
+                );
+                continue;
+            }
             let pinned = status.pinned_version.as_deref().unwrap_or("unpinned");
             if status.available {
                 println!(

@@ -207,7 +207,7 @@ fn default_sca_provider() -> String {
 }
 
 fn default_secrets_provider() -> String {
-    "gitleaks".to_string()
+    "native".to_string()
 }
 
 #[cfg(test)]
@@ -223,7 +223,7 @@ mod tests {
         assert!(!cfg.scan.allow_partial);
         assert_eq!(cfg.engines.sast.provider, "opengrep");
         assert_eq!(cfg.engines.sca.provider, "osv");
-        assert_eq!(cfg.engines.secrets.provider, "gitleaks");
+        assert_eq!(cfg.engines.secrets.provider, "native");
     }
 
     #[test]

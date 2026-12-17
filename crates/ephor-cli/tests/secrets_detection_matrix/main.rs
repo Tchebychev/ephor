@@ -166,11 +166,19 @@ pub(crate) fn run_ephor_secrets_scan(target: &Path, format: &str, extra_args: &[
     Command::new(bin)
         .arg("scan")
         .arg(target)
-        .args(["--only", "secrets", "--offline", "--format", format])
+        .args([
+            "--only",
+            "secrets",
+            "--offline",
+            "--secrets-engine",
+            "gitleaks",
+            "--format",
+            format,
+        ])
         .args(extra_args)
         .env("EPHOR_RULES_DIR", &rules_dir)
         .output()
-        .expect("execute ephor scan --only secrets")
+        .expect("execute ephor scan --only secrets --secrets-engine gitleaks")
 }
 
 pub(crate) fn build_full_matrix_cases() -> Vec<MatrixCase> {

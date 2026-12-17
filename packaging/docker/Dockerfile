@@ -1,6 +1,6 @@
 # All-in-one air-gapped OCI image for CI and offline environments.
-# Bundles `ephor`, SHA-256 verified OpenGrep/OSV-Scanner/Gitleaks binaries,
-# curated Apache 2.0 rules, and a pre-synced 5-ecosystem offline OSV database.
+# Bundles `ephor` (with its built-in native Rust secrets engine), SHA-256 verified
+# OpenGrep/OSV-Scanner binaries, curated Apache 2.0 rules, and a pre-synced 5-ecosystem offline OSV database.
 
 FROM rust:1-bookworm AS builder
 WORKDIR /src
