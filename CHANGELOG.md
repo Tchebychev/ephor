@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/Tchebychev/ephor/compare/0.1.0...0.2.0) - 2026-12-17
+
+### Added
+
+- *(secrets)* add native Rust rule compiler and detector ([#32](https://github.com/Tchebychev/ephor/pull/32))
+- *(secrets)* expand secret catalog to 80 rules and 150+ variant matrix ([#23](https://github.com/Tchebychev/ephor/pull/23))
+- *(plugins)* harden external CLI-to-SARIF plugin bridge ([#20](https://github.com/Tchebychev/ephor/pull/20))
+- *(diff)* implement pillar-aware --diff and --staged scanning ([#19](https://github.com/Tchebychev/ephor/pull/19))
+- *(core)* enforce global excludes, waiver warnings, and baseline ([#18](https://github.com/Tchebychev/ephor/pull/18))
+- *(secrets)* scan files and Git history with strict redaction ([#17](https://github.com/Tchebychev/ephor/pull/17))
+- *(sca)* harden offline OSV-Scanner and add 5-ecosystem E2E ([#16](https://github.com/Tchebychev/ephor/pull/16))
+- *(sast)* add curated 4-language rules and offline SAST E2E ([#15](https://github.com/Tchebychev/ephor/pull/15))
+- *(toolchain)* pin V1 artifacts and SHA-256 archive setup ([#13](https://github.com/Tchebychev/ephor/pull/13))
+
+### Other
+
+- *(sca)* add multi-lockfile known-CVE detection matrix ([#25](https://github.com/Tchebychev/ephor/pull/25))
+- *(sast)* add 20-rule SAST detection matrix and zero-FP corpus ([#24](https://github.com/Tchebychev/ephor/pull/24))
+
 ### Added
 - Initial Rust workspace (`ephor-core`, `ephor-engines`, `ephor-reporters`, `ephor-toolchain`, `ephor-cli`).
 - Canonical finding model, stable SHA-256 fingerprinting, versioned baselines, and inline suppressions (`ephor:ignore[...]`).
