@@ -1,11 +1,44 @@
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ephor_core::fingerprint::{compute_fingerprint, normalize_path};
 use ephor_core::model::{Finding, Location, Pillar, Remediation, Severity};
 use ephor_core::scanner::{Capabilities, EngineError, EngineKind, ScanMode, ScanRequest, Scanner};
 use serde::Deserialize;
+
+const REDACTED_MARKER: &str = "[REDACTED]";
+const MAX_STDERR_CHARS: usize = 512;
+const REMEDIATION_SUMMARY: &str =
+    "Revoke and rotate the exposed credential, then purge it from source control history.";
+
+const SECRET_PREFIXES: &[&str] = &[
+    "AKIA",
+    "ASIA",
+    "ABIA",
+    "ACCA",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "xoxb-",
+    "xoxa-",
+    "xoxp-",
+    "xoxr-",
+    "xoxs-",
+    "xapp-",
+    "sk_live_",
+    "rk_live_",
+    "AIza",
+    "sk-proj-",
+    "sk-svcacct-",
+    "sk-admin-",
+    "sk-ant-",
+];
 
 /// V1 Secrets adapter backed by `Gitleaks` (MIT, 100% offline).
 /// Raw secrets are always redacted before leaving this adapter.
@@ -21,6 +54,71 @@ impl GitleaksAdapter {
             binary,
             config_path,
         }
+    }
+
+    fn execute_gitleaks(
+        &self,
+        subcommand_args: &[OsString],
+        target: &Path,
+    ) -> Result<Vec<Finding>, EngineError> {
+        let mut cmd = Command::new(&self.binary);
+        cmd.args(subcommand_args)
+            .arg("--report-format")
+            .arg("json")
+            .arg("--report-path")
+            .arg("-")
+            .arg("--no-banner")
+            .arg("--no-color")
+            .arg("--exit-code")
+            .arg("0");
+
+        if let Some(cfg) = &self.config_path {
+            cmd.arg("--config").arg(cfg);
+        }
+
+        let output = cmd.output().map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                EngineError::MissingBinary {
+                    binary: self.binary.display().to_string(),
+                }
+            } else {
+                EngineError::ExecutionFailed(err.to_string())
+            }
+        })?;
+
+        if !output.status.success() {
+            let raw_stderr = String::from_utf8_lossy(&output.stderr);
+            let sanitized = sanitize_stderr(&raw_stderr);
+            return Err(EngineError::ExecutionFailed(format!(
+                "gitleaks exited with {}: {sanitized}",
+                output.status
+            )));
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        parse_gitleaks_json_with_target(&stdout, Some(target))
+    }
+
+    fn scan_directory(&self, target: &Path) -> Result<Vec<Finding>, EngineError> {
+        let args = [OsString::from("dir"), OsString::from(target)];
+        self.execute_gitleaks(&args, target)
+    }
+
+    fn scan_git(
+        &self,
+        target: &Path,
+        log_opts: Option<&str>,
+        staged: bool,
+    ) -> Result<Vec<Finding>, EngineError> {
+        let mut args = vec![OsString::from("git"), OsString::from(target)];
+        if staged {
+            args.push(OsString::from("--staged"));
+        }
+        if let Some(range) = log_opts {
+            args.push(OsString::from("--log-opts"));
+            args.push(OsString::from(range));
+        }
+        self.execute_gitleaks(&args, target)
     }
 }
 
@@ -43,59 +141,26 @@ impl Scanner for GitleaksAdapter {
     }
 
     fn scan(&self, request: &ScanRequest) -> Result<Vec<Finding>, EngineError> {
-        let mut cmd = Command::new(&self.binary);
         match &request.mode {
             ScanMode::Full => {
-                cmd.arg("dir").arg(&request.target);
+                let dir_findings = self.scan_directory(&request.target)?;
+                if is_git_repo(&request.target) {
+                    let history_findings = self.scan_git(&request.target, None, false)?;
+                    Ok(merge_findings(dir_findings, history_findings))
+                } else {
+                    Ok(dir_findings)
+                }
             }
-            ScanMode::Staged => {
-                cmd.arg("git").arg(&request.target).arg("--staged");
-            }
+            ScanMode::Staged => self.scan_git(&request.target, None, true),
             ScanMode::Diff { base_ref } => {
                 let range = request
                     .diff_scope
                     .as_ref()
                     .and_then(|s| s.git_range.clone())
                     .unwrap_or_else(|| format!("{base_ref}..HEAD"));
-                cmd.arg("git")
-                    .arg(&request.target)
-                    .arg("--log-opts")
-                    .arg(range);
+                self.scan_git(&request.target, Some(&range), false)
             }
         }
-
-        cmd.arg("--report-format")
-            .arg("json")
-            .arg("--report-path")
-            .arg("-")
-            .arg("--no-banner")
-            .arg("--exit-code")
-            .arg("0");
-
-        if let Some(cfg) = &self.config_path {
-            cmd.arg("--config").arg(cfg);
-        }
-
-        let output = cmd.output().map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                EngineError::MissingBinary {
-                    binary: self.binary.display().to_string(),
-                }
-            } else {
-                EngineError::ExecutionFailed(err.to_string())
-            }
-        })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            return Err(EngineError::ExecutionFailed(format!(
-                "gitleaks exited with {}: {stderr}",
-                output.status
-            )));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        parse_gitleaks_json(&stdout)
     }
 }
 
@@ -107,6 +172,7 @@ struct GitleaksItem {
     #[serde(default)]
     description: String,
     file: String,
+    #[serde(default)]
     start_line: u32,
     #[serde(default)]
     end_line: Option<u32>,
@@ -121,6 +187,13 @@ struct GitleaksItem {
 }
 
 pub fn parse_gitleaks_json(raw: &str) -> Result<Vec<Finding>, EngineError> {
+    parse_gitleaks_json_with_target(raw, None)
+}
+
+fn parse_gitleaks_json_with_target(
+    raw: &str,
+    target: Option<&Path>,
+) -> Result<Vec<Finding>, EngineError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "null" {
         return Ok(Vec::new());
@@ -131,41 +204,50 @@ pub fn parse_gitleaks_json(raw: &str) -> Result<Vec<Finding>, EngineError> {
 
     let mut findings = Vec::with_capacity(items.len());
     for item in items {
-        let file = normalize_path(&item.file);
+        let file = relativize_file_path(&item.file, target);
+        let context = if item.secret.is_empty() {
+            format!("line:{}", item.start_line)
+        } else {
+            item.secret.clone()
+        };
         // Hash raw secret into the stable fingerprint so identical leaks deduplicate,
         // while keeping the plaintext secret completely out of emitted Finding fields.
-        let fingerprint = compute_fingerprint(Pillar::Secrets, &item.rule_id, &file, &item.secret);
+        let fingerprint = compute_fingerprint(Pillar::Secrets, &item.rule_id, &file, &context);
         let redacted = redact_secret(&item.secret);
 
         let mut metadata = BTreeMap::new();
         if !item.commit.is_empty() {
-            metadata.insert("commit".to_string(), item.commit);
+            let safe_commit = scrub_secret(&item.commit, &item.secret, &redacted);
+            metadata.insert("commit".to_string(), safe_commit);
         }
 
-        let title = if item.description.is_empty() {
+        let raw_title = if item.description.is_empty() {
             format!("Hardcoded secret ({})", item.rule_id)
         } else {
-            item.description.clone()
+            item.description
         };
+        let title = scrub_secret(&raw_title, &item.secret, &redacted);
+        let raw_message = format!("Potential secret detected (redacted: {redacted})");
+        let message = scrub_secret(&raw_message, &item.secret, &redacted);
 
         findings.push(Finding {
             pillar: Pillar::Secrets,
             rule_id: item.rule_id,
             title,
-            message: format!("Potential secret detected (redacted: {redacted})"),
+            message,
             severity: Severity::Critical,
             location: Location {
                 file,
                 start_line: item.start_line,
-                end_line: item.end_line,
-                start_column: item.start_column,
-                end_column: item.end_column,
+                end_line: item.end_line.filter(|&v| v > 0),
+                start_column: item.start_column.filter(|&v| v > 0),
+                end_column: item.end_column.filter(|&v| v > 0),
             },
             fingerprint,
             engine: "gitleaks".to_string(),
             snippet: Some(redacted),
             remediation: Some(Remediation {
-                summary: "Revoke and rotate the exposed credential, then remove it from source control history.".to_string(),
+                summary: REMEDIATION_SUMMARY.to_string(),
                 fixed_version: None,
                 reference_url: None,
             }),
@@ -176,35 +258,433 @@ pub fn parse_gitleaks_json(raw: &str) -> Result<Vec<Finding>, EngineError> {
     Ok(findings)
 }
 
-/// Redacts a secret value to avoid leaking credentials into terminal logs, JSON, or SARIF.
+/// Redacts a secret value so raw credentials never appear in terminal, JSON, or SARIF reports.
+///
+/// Short tokens (12 characters or fewer), PEM key headers, and credentialed URLs are replaced
+/// entirely with `[REDACTED]`. Longer tokens expose at most 2-4 prefix characters and no suffix.
 pub fn redact_secret(secret: &str) -> String {
-    let chars: Vec<char> = secret.chars().collect();
-    if chars.len() <= 8 {
-        return "[REDACTED]".to_string();
+    let trimmed = secret.trim();
+    let upper = trimmed.to_ascii_uppercase();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 12
+        || upper.starts_with("-----BEGIN")
+        || upper.contains("PRIVATE KEY")
+        || (trimmed.contains("://") && trimmed.contains('@'))
+    {
+        return REDACTED_MARKER.to_string();
     }
-    let prefix: String = chars[..4].iter().collect();
-    let suffix: String = chars[chars.len() - 2..].iter().collect();
-    format!("{prefix}***REDACTED***{suffix}")
+
+    let prefix_len = if chars.len() <= 16 { 2 } else { 4 };
+    let prefix: String = chars[..prefix_len].iter().collect();
+    format!("{prefix}***REDACTED***")
+}
+
+fn scrub_secret(text: &str, raw_secret: &str, replacement: &str) -> String {
+    let trimmed = raw_secret.trim();
+    if trimmed.is_empty() {
+        return text.to_string();
+    }
+    text.replace(raw_secret, replacement)
+        .replace(trimmed, replacement)
+}
+
+fn sanitize_stderr(stderr: &str) -> String {
+    let mut sanitized_lines = Vec::new();
+    for line in stderr.lines() {
+        let cleaned = strip_ansi(line);
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let upper = trimmed.to_ascii_uppercase();
+        if upper.contains("PRIVATE KEY") || upper.contains("-----BEGIN") {
+            sanitized_lines.push(REDACTED_MARKER.to_string());
+            continue;
+        }
+        let mut safe_words = Vec::new();
+        for word in trimmed.split_whitespace() {
+            safe_words.push(redact_suspicious_token(word));
+        }
+        sanitized_lines.push(safe_words.join(" "));
+    }
+
+    let joined = sanitized_lines.join(" | ");
+    let mut truncated: String = joined.chars().take(MAX_STDERR_CHARS).collect();
+    if joined.chars().count() > MAX_STDERR_CHARS {
+        truncated.push_str("...");
+    }
+    truncated
+}
+
+fn redact_suspicious_token(token: &str) -> &str {
+    if token.contains("://") && token.contains('@') {
+        return REDACTED_MARKER;
+    }
+    if SECRET_PREFIXES.iter().any(|p| token.contains(p)) {
+        return REDACTED_MARKER;
+    }
+    let lower = token.to_ascii_lowercase();
+    if [
+        "secret=",
+        "token=",
+        "password=",
+        "passwd=",
+        "apikey=",
+        "api_key=",
+        "accountkey=",
+    ]
+    .iter()
+    .any(|key| lower.contains(key))
+    {
+        return REDACTED_MARKER;
+    }
+    if looks_like_opaque_secret(token) {
+        return REDACTED_MARKER;
+    }
+    token
+}
+
+fn looks_like_opaque_secret(token: &str) -> bool {
+    let trimmed = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-');
+    if trimmed.len() < 20
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('.')
+    {
+        return false;
+    }
+    let has_upper = trimmed.bytes().any(|b| b.is_ascii_uppercase());
+    let has_lower = trimmed.bytes().any(|b| b.is_ascii_lowercase());
+    let has_digit = trimmed.bytes().any(|b| b.is_ascii_digit());
+    (u8::from(has_upper) + u8::from(has_lower) + u8::from(has_digit)) >= 2
+}
+
+fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for next in chars.by_ref() {
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn is_git_repo(target: &Path) -> bool {
+    if target.join(".git").exists() {
+        return true;
+    }
+    let start = if target.is_file() {
+        target.parent()
+    } else {
+        Some(target)
+    };
+    let Some(dir) = start else {
+        return false;
+    };
+    dir.canonicalize()
+        .is_ok_and(|abs| abs.ancestors().any(|a| a.join(".git").exists()))
+}
+
+fn relativize_file_path(raw_file: &str, target: Option<&Path>) -> String {
+    let normalized_file = normalize_path(raw_file);
+    let Some(target_path) = target else {
+        return normalized_file;
+    };
+
+    let raw_target = target_path.to_string_lossy();
+    let normalized_target = normalize_path(&raw_target);
+    let trimmed_target = normalized_target.trim_end_matches('/');
+    if trimmed_target.is_empty() || trimmed_target == "." {
+        return normalized_file;
+    }
+
+    let prefix = format!("{trimmed_target}/");
+    let stripped = normalized_file.strip_prefix(&prefix);
+    if let Some(relative) = stripped.filter(|rel| !rel.is_empty()) {
+        return relative.to_string();
+    }
+
+    normalized_file
+}
+
+fn merge_findings(dir_findings: Vec<Finding>, history_findings: Vec<Finding>) -> Vec<Finding> {
+    use std::collections::hash_map::Entry;
+
+    let mut merged = Vec::with_capacity(dir_findings.len() + history_findings.len());
+    let mut index_by_fp: HashMap<String, usize> = HashMap::new();
+
+    for finding in dir_findings {
+        if let Entry::Vacant(slot) = index_by_fp.entry(finding.fingerprint.clone()) {
+            slot.insert(merged.len());
+            merged.push(finding);
+        }
+    }
+
+    for finding in history_findings {
+        match index_by_fp.entry(finding.fingerprint.clone()) {
+            Entry::Occupied(slot) => {
+                let idx = *slot.get();
+                if let Some(commit) = finding.metadata.get("commit") {
+                    let entry = merged[idx].metadata.entry("commit".to_string());
+                    entry.or_insert_with(|| commit.clone());
+                }
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(merged.len());
+                merged.push(finding);
+            }
+        }
+    }
+
+    merged
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn synth_aws_key() -> String {
+        let prefix = "AK";
+        let head = "IA";
+        let body = "Z9K8M7N6P5Q4R3S2";
+        format!("{prefix}{head}{body}")
+    }
+
+    fn synth_alt_aws_key() -> String {
+        let prefix = "AK";
+        let head = "IA";
+        let body = "T1U2V3W4X5Y6Z7A8";
+        format!("{prefix}{head}{body}")
+    }
+
+    fn synth_github_pat() -> String {
+        let prefix = "gh";
+        let kind = "p_";
+        let body = "9a8B7c6D5e4F3g2H1i0J9k8L7m6N5o4P3q2R";
+        format!("{prefix}{kind}{body}")
+    }
+
+    fn synth_pem_header() -> String {
+        let lead = "-----BE";
+        let mid = "GIN RSA PRIVATE ";
+        let tail = "KEY-----";
+        format!("{lead}{mid}{tail}")
+    }
+
+    fn synth_db_url() -> String {
+        let scheme = "postgres://";
+        let creds = "appuser:S3cur3PassW0rd99";
+        let host = "@db.internal:5432/prod";
+        format!("{scheme}{creds}{host}")
+    }
+
+    fn assert_secret_absent(finding: &Finding, raw_secret: &str) {
+        assert!(!finding.title.contains(raw_secret));
+        assert!(!finding.message.contains(raw_secret));
+        assert!(!finding.fingerprint.contains(raw_secret));
+        assert!(!finding.rule_id.contains(raw_secret));
+
+        let snippet = finding.snippet.as_deref().expect("snippet");
+        assert!(!snippet.contains(raw_secret));
+        assert!(snippet.contains("REDACTED"));
+
+        for val in finding.metadata.values() {
+            assert!(!val.contains(raw_secret));
+        }
+    }
+
     #[test]
-    fn parses_and_redacts_secrets() {
-        let secret = "AKIAIOSFODNN7EXAMPLE9999";
-        let raw = format!(
-            r#"[{{"RuleID":"aws-access-key","Description":"AWS Access Key","File":"config/prod.env","StartLine":4,"Secret":"{secret}","Commit":"deadbeef"}}]"#
-        );
+    fn parses_and_redacts_secrets_across_all_fields() {
+        let aws_key = synth_aws_key();
+        let pem = synth_pem_header();
+        let raw = serde_json::json!([
+            {
+                "RuleID": "secrets.aws.access-key-id",
+                "Description": format!("Leaked key {aws_key}"),
+                "File": "config/prod.env",
+                "StartLine": 4,
+                "Secret": aws_key,
+                "Commit": "deadbeef"
+            },
+            {
+                "RuleID": "secrets.generic.private-key",
+                "Description": "PEM Private Key Header",
+                "File": "certs/id.pem",
+                "StartLine": 1,
+                "Secret": pem,
+                "Commit": ""
+            }
+        ])
+        .to_string();
 
         let findings = parse_gitleaks_json(&raw).expect("must parse");
-        assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].severity, Severity::Critical);
-        assert!(!findings[0].message.contains(secret));
-        assert!(findings[0]
-            .snippet
-            .as_deref()
-            .is_some_and(|s| !s.contains(secret) && s.contains("REDACTED")));
+        assert_eq!(findings.len(), 2);
+
+        for finding in &findings {
+            assert_eq!(finding.pillar, Pillar::Secrets);
+            assert_eq!(finding.severity, Severity::Critical);
+            assert_eq!(finding.engine, "gitleaks");
+            let remediation = finding.remediation.as_ref().expect("remediation");
+            let summary = remediation.summary.to_ascii_lowercase();
+            assert!(summary.contains("rotate"));
+        }
+
+        assert_secret_absent(&findings[0], &aws_key);
+        assert_secret_absent(&findings[1], &pem);
+        assert_eq!(findings[1].snippet.as_deref(), Some(REDACTED_MARKER));
+    }
+
+    #[test]
+    fn fingerprints_deduplicate_identical_leaks_and_distinguish_secrets() {
+        let first_key = synth_aws_key();
+        let second_key = synth_alt_aws_key();
+        let raw = serde_json::json!([
+            {
+                "RuleID": "secrets.aws.access-key-id",
+                "Description": "AWS Access Key ID",
+                "File": "config/prod.env",
+                "StartLine": 4,
+                "Secret": first_key
+            },
+            {
+                "RuleID": "secrets.aws.access-key-id",
+                "Description": "AWS Access Key ID",
+                "File": "./config/prod.env",
+                "StartLine": 12,
+                "Secret": first_key
+            },
+            {
+                "RuleID": "secrets.aws.access-key-id",
+                "Description": "AWS Access Key ID",
+                "File": "config/prod.env",
+                "StartLine": 20,
+                "Secret": second_key
+            }
+        ])
+        .to_string();
+
+        let findings = parse_gitleaks_json(&raw).expect("must parse");
+        assert_eq!(findings.len(), 3);
+        assert_eq!(findings[0].fingerprint, findings[1].fingerprint);
+        assert_ne!(findings[0].fingerprint, findings[2].fingerprint);
+        assert_eq!(findings[0].fingerprint.len(), 64);
+    }
+
+    #[test]
+    fn redact_secret_handles_short_long_pem_and_urls_safely() {
+        assert_eq!(redact_secret(""), REDACTED_MARKER);
+        assert_eq!(redact_secret("short"), REDACTED_MARKER);
+        assert_eq!(redact_secret("twelvechars1"), REDACTED_MARKER);
+
+        let mid = redact_secret("thirteen13chr");
+        assert_eq!(mid, "th***REDACTED***");
+        assert!(!mid.ends_with("hr"));
+
+        let aws_key = synth_aws_key();
+        let aws_redacted = redact_secret(&aws_key);
+        assert_eq!(aws_redacted, "AKIA***REDACTED***");
+        assert!(!aws_redacted.contains(&aws_key));
+        assert!(!aws_redacted.ends_with("S2"));
+
+        let gh_token = synth_github_pat();
+        let gh_redacted = redact_secret(&gh_token);
+        assert_eq!(gh_redacted, "ghp_***REDACTED***");
+        assert!(!gh_redacted.contains(&gh_token));
+
+        let pem = synth_pem_header();
+        assert_eq!(redact_secret(&pem), REDACTED_MARKER);
+
+        let db_url = synth_db_url();
+        assert_eq!(redact_secret(&db_url), REDACTED_MARKER);
+    }
+
+    #[test]
+    fn merge_findings_deduplicates_and_preserves_commit_metadata() {
+        let shared_key = synth_aws_key();
+        let history_only_token = synth_github_pat();
+
+        let working_tree_json = serde_json::json!([
+            {
+                "RuleID": "secrets.aws.access-key-id",
+                "Description": "AWS Access Key ID",
+                "File": "config/prod.env",
+                "StartLine": 2,
+                "Secret": shared_key
+            }
+        ])
+        .to_string();
+
+        let commit_history_json = serde_json::json!([
+            {
+                "RuleID": "secrets.aws.access-key-id",
+                "Description": "AWS Access Key ID",
+                "File": "config/prod.env",
+                "StartLine": 2,
+                "Secret": shared_key,
+                "Commit": "abc1234"
+            },
+            {
+                "RuleID": "secrets.github.pat",
+                "Description": "GitHub Personal Access Token",
+                "File": "legacy/token.env",
+                "StartLine": 1,
+                "Secret": history_only_token,
+                "Commit": "def5678"
+            }
+        ])
+        .to_string();
+
+        let dir_findings = parse_gitleaks_json(&working_tree_json).expect("dir parse");
+        let history_findings = parse_gitleaks_json(&commit_history_json).expect("git parse");
+        let merged = merge_findings(dir_findings, history_findings);
+
+        assert_eq!(merged.len(), 2);
+        let first_commit = merged[0].metadata.get("commit").map(String::as_str);
+        let second_commit = merged[1].metadata.get("commit").map(String::as_str);
+        assert_eq!(first_commit, Some("abc1234"));
+        assert_eq!(second_commit, Some("def5678"));
+    }
+
+    #[test]
+    fn relativize_file_path_strips_target_prefix_cross_platform() {
+        let posix_target = Path::new("/tmp/ephor-repo");
+        let from_abs = relativize_file_path("/tmp/ephor-repo/src/app.env", Some(posix_target));
+        assert_eq!(from_abs, "src/app.env");
+
+        let from_rel = relativize_file_path("src/app.env", Some(posix_target));
+        assert_eq!(from_rel, "src/app.env");
+
+        let win_root = Path::new(r"C:\dev\repo");
+        let from_win = relativize_file_path(r"C:\dev\repo\config\prod.env", Some(win_root));
+        assert_eq!(from_win, "config/prod.env");
+    }
+
+    #[test]
+    fn sanitize_stderr_scrubs_embedded_credentials() {
+        let aws_key = synth_aws_key();
+        let db_url = synth_db_url();
+        let pem = synth_pem_header();
+        let opaque = ["CustomTok", "9AbC8dEf7GhI6jKl5MnO"].concat();
+        let kv_secret = ["token=", "S3cr3tValu3"].concat();
+        let noisy = format!(
+            "\x1b[31mERR\x1b[0m fail {aws_key}, {db_url}, {opaque}, {kv_secret}\n{pem}\nplain ok"
+        );
+
+        let cleaned = sanitize_stderr(&noisy);
+        assert!(!cleaned.contains(&aws_key));
+        assert!(!cleaned.contains(&db_url));
+        assert!(!cleaned.contains(&pem));
+        assert!(!cleaned.contains(&opaque));
+        assert!(!cleaned.contains("S3cr3tValu3"));
+        assert!(!cleaned.contains("\x1b["));
+        assert!(cleaned.contains("plain ok"));
     }
 }
