@@ -130,12 +130,8 @@ impl OsvAdapter {
         }
 
         let base_dir = TempBaseDir::new()?;
-        let extracted = extract_base_lockfiles(
-            target,
-            base_ref,
-            &scope.changed_lockfiles,
-            base_dir.path(),
-        )?;
+        let extracted =
+            extract_base_lockfiles(target, base_ref, &scope.changed_lockfiles, base_dir.path())?;
         if extracted == 0 {
             return Ok(scoped);
         }

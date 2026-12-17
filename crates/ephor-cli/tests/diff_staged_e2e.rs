@@ -307,7 +307,10 @@ fn resolve_diff_scope_tracks_hunks_lockfiles_and_range_across_multi_commit_branc
     assert_eq!(scope.base_ref.as_deref(), Some("main"));
     assert_eq!(scope.git_range.as_deref(), Some("main..HEAD"));
     assert!(scope.lockfiles_changed);
-    assert_eq!(scope.changed_lockfiles, vec!["package-lock.json".to_string()]);
+    assert_eq!(
+        scope.changed_lockfiles,
+        vec!["package-lock.json".to_string()]
+    );
     assert!(scope.changed_files.contains(&"src/app.js".to_string()));
     assert!(!scope.changed_files.contains(&"deploy/temp.env".to_string()));
 
@@ -452,7 +455,11 @@ fn assert_diff_all_pillars_report(doc: &Value, deleted_secret: &str, stdout: &st
     assert_eq!(doc["summary"]["engines_skipped"], 0);
 
     let sast = findings_by_pillar(doc, "sast");
-    assert_eq!(sast.len(), 1, "expected only new line-18 SAST finding: {sast:?}");
+    assert_eq!(
+        sast.len(),
+        1,
+        "expected only new line-18 SAST finding: {sast:?}"
+    );
     assert_eq!(sast[0]["rule_id"], "sast.js.xss-innerhtml");
     assert_eq!(sast[0]["location"]["start_line"], 18);
 
@@ -465,7 +472,10 @@ fn assert_diff_all_pillars_report(doc: &Value, deleted_secret: &str, stdout: &st
             && f["location"]["file"] == "deploy/temp.env"
             && has_commit
     });
-    assert!(caught_deleted, "expected deleted commit secret: {secrets:?}");
+    assert!(
+        caught_deleted,
+        "expected deleted commit secret: {secrets:?}"
+    );
 
     let sca = findings_by_pillar(doc, "sca");
     assert_ne!(sca.as_slice(), &[] as &[&Value]);
@@ -489,7 +499,10 @@ fn real_engines_diff_mode_enforces_pillar_semantics_end_to_end() {
     let secret_body = format!("AWS_ACCESS_KEY_ID={deleted_secret}\n");
     write_repo_file(repo.path(), "deploy/temp.env", &secret_body);
     run_git(repo.path(), &["add", "."]);
-    run_git(repo.path(), &["commit", "-m", "feat: add code, dep, and secret"]);
+    run_git(
+        repo.path(),
+        &["commit", "-m", "feat: add code, dep, and secret"],
+    );
 
     run_git(repo.path(), &["rm", "deploy/temp.env"]);
     run_git(repo.path(), &["commit", "-m", "chore: delete secret file"]);
@@ -509,7 +522,10 @@ fn real_engines_diff_mode_enforces_pillar_semantics_end_to_end() {
     run_git(repo.path(), &["checkout", "-b", "feat/code-only"]);
     write_repo_file(repo.path(), "src/app.js", PR_APP_JS);
     run_git(repo.path(), &["add", "src/app.js"]);
-    run_git(repo.path(), &["commit", "-m", "feat: code change without lockfile"]);
+    run_git(
+        repo.path(),
+        &["commit", "-m", "feat: code change without lockfile"],
+    );
 
     let code_only_out = run_ephor_scan(repo.path(), &["--diff", "main"]);
     let code_stdout = String::from_utf8_lossy(&code_only_out.stdout);
