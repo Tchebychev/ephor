@@ -9,9 +9,14 @@ on:
       - "benchmarks/**"
       - ".github/workflows/nightly-bench.yml"
       - "rules/**"
+      - "!**.md"
 
 permissions:
   contents: read
+
+concurrency:
+  group: nightly-bench-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   benchmarks:
@@ -24,6 +29,9 @@ jobs:
         run: python3 -m unittest discover -s benchmarks -p "test_*.py" -v
 
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bench-release-${{ hashFiles('Cargo.toml') }}
 
       - name: Build ephor release binary
         run: cargo build --release --bin ephor
