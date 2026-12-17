@@ -307,7 +307,11 @@ fn assert_vulnerable_fixture(bin: &str, fixtures_root: &Path, case: &VulnerableC
     assert_eq!(parsed["summary"]["engines_failed"], 0);
 
     let findings = parsed["findings"].as_array().expect("findings array");
-    assert_ne!(findings.as_slice(), [], "no findings for {subdir}");
+    assert_ne!(
+        findings.as_slice(),
+        &[] as &[Value],
+        "no findings for {subdir}"
+    );
 
     let matched = findings.iter().any(|item| {
         let pkg = item["metadata"]["package"].as_str();
@@ -522,5 +526,5 @@ fn real_osv_scanner_offline_e2e_across_all_five_ecosystems() {
     let sarif_results = sarif["runs"][0]["results"]
         .as_array()
         .expect("sarif results");
-    assert_ne!(sarif_results.as_slice(), []);
+    assert_ne!(sarif_results.as_slice(), &[] as &[Value]);
 }
