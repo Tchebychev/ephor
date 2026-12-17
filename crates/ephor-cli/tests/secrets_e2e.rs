@@ -211,7 +211,7 @@ fn default_secrets_scan_runs_native_zero_setup_without_external_binaries() {
 fn default_native_secrets_honors_pre_cutover_gitleaks_baseline_and_inline_waivers() {
     let target = TempDirGuard::new("ephor-secrets-cutover-continuity");
     let aws_token = synth_aws_key("P1Q2R3S4T5U6V7W8");
-    let gh_token = synth_github_pat("B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9");
+    let gh_token = synth_github_pat("B2c3D4e5F6g7H8i9J0k1L2m3N4o5P62P3odI");
 
     // Simulate a pre-cutover `.ephor-baseline.json` produced by `parse_gitleaks_json`.
     let pre_cutover_json = serde_json::json!([{
@@ -325,7 +325,7 @@ fn secrets_scan_exits_zero_with_allow_partial_when_gitleaks_missing() {
 #[test]
 fn redaction_and_deduplication_hold_across_terminal_json_and_sarif() {
     let aws_token = synth_aws_key("W9X8Y7Z6A5B4C3D2");
-    let gh_token = synth_github_pat("Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6J7k8");
+    let gh_token = synth_github_pat("Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G52yhNgO");
     let pem_header = synth_pem_header();
 
     let raw_gitleaks = build_redaction_fixture_json(&aws_token, &gh_token, &pem_header);
@@ -397,7 +397,7 @@ fn redaction_and_deduplication_hold_across_terminal_json_and_sarif() {
 fn default_native_secrets_e2e_detects_working_tree_and_git_history_offline() {
     let repo = init_temp_git_repo("ephor-secrets-real-e2e");
     let history_secret = synth_aws_key("Q7W8E9R0T1Y2U3I4");
-    let working_secret = synth_github_pat("A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
+    let working_secret = synth_github_pat("A1b2C3d4E5f6G7h8I9j0K1l2M3n4O50Zb5Hm");
     let lockfile_noise = synth_aws_key("M1N2B3V4C5X6Z7L8");
     let placeholder_noise = synth_gitlab_placeholder();
 

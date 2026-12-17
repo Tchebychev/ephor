@@ -556,7 +556,7 @@ fn real_engines_staged_mode_catches_staged_only_and_ignores_unstaged() {
     let repo = init_temp_git_repo("ephor-real-staged-e2e");
     seed_base_commit(repo.path());
 
-    let staged_secret = synth_github_pat("B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9");
+    let staged_secret = synth_github_pat("B2c3D4e5F6g7H8i9J0k1L2m3N4o5P62P3odI");
     let unstaged_secret = synth_aws_key("K1L2M3N4P5Q6R7S8");
 
     write_repo_file(repo.path(), "src/app.js", PR_APP_JS);
