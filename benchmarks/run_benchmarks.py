@@ -161,7 +161,7 @@ def run_secrets_curated(ephor_bin: Path) -> SuiteMetrics:
 
         # Construct synthetic test tokens dynamically so zero secret literals exist in source.
         history_token = "".join(["AKIA", "IOSFODNN7", "BENCH01"])
-        worktree_token = "".join(["ghp", "_", "9aBcDeFgHiJk", "LmNoPqRsTuVw", "XyZ012345678"])
+        worktree_token = "".join(["ghp", "_", "9aBcDeFgHiJk", "LmNoPqRsTuVw", "XyZ0123Yzaf6"])
 
         _init_git(vuln)
         (vuln / "legacy.env").write_text(f"AWS_ACCESS_KEY_ID={history_token}\n", encoding="utf-8")

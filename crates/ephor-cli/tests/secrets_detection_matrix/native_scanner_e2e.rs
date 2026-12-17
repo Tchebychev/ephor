@@ -307,7 +307,7 @@ fn native_cli_matches_real_gitleaks_cli_across_working_tree_and_git_history() {
 
     let repo = init_temp_git_repo("ephor-native-vs-gitleaks-cli");
     let hist_aws = join(&["AK", "IA", "M7X4Q9K2P8R3T5V6"]);
-    let live_gh = join(&["gh", "p_", "9a8B7c6D5e4F3g2H1i0J9k8L7m6N5o4P3q2R"]);
+    let live_gh = join(&["gh", "p_", "9a8B7c6D5e4F3g2H1i0J9k8L7m6N5o0HdpIZ"]);
 
     write_relative_file(
         repo.path(),

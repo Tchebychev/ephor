@@ -4,11 +4,31 @@ use std::path::Path;
 use ephor_core::fingerprint::{compute_fingerprint, normalize_path};
 use ephor_core::model::{Finding, Location, Pillar, Remediation, Severity};
 
+use crate::secrets::native::decoders::{
+    extract_base64_decoded_segments, has_percent_escape, percent_decode_ascii, DecoderKind,
+};
 use crate::secrets::native::rules::{CompiledRule, CompiledRulePack, RuleCompileError};
+use crate::secrets::native::validators::validate_secret;
 use crate::secrets::redaction::{redact_secret, scrub_secret, REMEDIATION_SUMMARY};
 
 /// Canonical engine identifier emitted by the native Rust secrets detector.
 pub const NATIVE_SECRETS_ENGINE_NAME: &str = "ephor-secrets";
+
+struct LineContext<'a> {
+    normalized_file: &'a str,
+    line_number: u32,
+    line: &'a str,
+    remaining_buffer: Option<&'a str>,
+    commit: Option<&'a str>,
+    decoded_from: Option<DecoderKind>,
+    encoded_source: Option<&'a str>,
+}
+
+struct RecordedMatch {
+    rule_id: String,
+    raw_secret: String,
+    percent_decoded_secret: String,
+}
 
 /// Synchronous single-buffer secret detector backed by `aho-corasick` + linear-time `regex`.
 ///
@@ -56,38 +76,37 @@ impl NativeSecretsDetector {
             return Vec::new();
         }
 
-        // Fast buffer-level pre-filter: most clean files hit zero candidate rules and exit here.
-        let buffer_candidates = self.collect_candidate_rules(content);
-        if buffer_candidates.is_empty() {
+        // Fast buffer-level pre-filter when no controlled decoders are enabled.
+        if !self.pack.has_decoders() && self.collect_candidate_rules(content).is_empty() {
             return Vec::new();
         }
 
         let mut findings = Vec::new();
         let mut line_candidates = Vec::new();
+        let mut line_start_byte = 0_usize;
 
         for (zero_idx, raw_line) in content.split('\n').enumerate() {
+            let next_start = line_start_byte
+                .saturating_add(raw_line.len())
+                .saturating_add(1);
+            let remaining = content.get(next_start..).unwrap_or("");
+            line_start_byte = next_start;
+
             let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
             if line.is_empty() {
                 continue;
             }
 
-            self.collect_candidate_rules_into(line, &mut line_candidates);
-            if line_candidates.is_empty() {
-                continue;
-            }
-
             let line_number = u32::try_from(zero_idx.saturating_add(1)).unwrap_or(u32::MAX);
-            for &rule_idx in &line_candidates {
-                let rule = &self.pack.rules[rule_idx];
-                self.scan_line_with_rule(
-                    rule,
-                    &normalized_file,
-                    line_number,
-                    line,
-                    commit,
-                    &mut findings,
-                );
-            }
+            self.scan_single_line_full(
+                &normalized_file,
+                line_number,
+                line,
+                Some(remaining),
+                commit,
+                &mut line_candidates,
+                &mut findings,
+            );
         }
 
         findings
@@ -110,24 +129,107 @@ impl NativeSecretsDetector {
             return Vec::new();
         }
 
-        let candidates = self.collect_candidate_rules(line);
-        if candidates.is_empty() {
-            return Vec::new();
+        let mut line_candidates = Vec::new();
+        let mut findings = Vec::new();
+        self.scan_single_line_full(
+            &normalized_file,
+            line_number,
+            line,
+            None,
+            commit,
+            &mut line_candidates,
+            &mut findings,
+        );
+        findings
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scan_single_line_full(
+        &self,
+        normalized_file: &str,
+        line_number: u32,
+        line: &str,
+        remaining_buffer: Option<&str>,
+        commit: Option<&str>,
+        line_candidates: &mut Vec<usize>,
+        findings: &mut Vec<Finding>,
+    ) {
+        let mut recorded: Vec<RecordedMatch> = Vec::new();
+
+        // Pass 1: raw line matching.
+        self.collect_candidate_rules_into(line, line_candidates);
+        let raw_ctx = LineContext {
+            normalized_file,
+            line_number,
+            line,
+            remaining_buffer,
+            commit,
+            decoded_from: None,
+            encoded_source: None,
+        };
+        for &rule_idx in line_candidates.iter() {
+            let rule = &self.pack.rules[rule_idx];
+            self.scan_line_with_rule(rule, &raw_ctx, &mut recorded, findings);
         }
 
-        let mut findings = Vec::new();
-        for rule_idx in candidates {
-            let rule = &self.pack.rules[rule_idx];
-            self.scan_line_with_rule(
-                rule,
-                &normalized_file,
-                line_number,
-                line,
-                commit,
-                &mut findings,
-            );
+        // Pass 2: controlled percent-decoding (deduplicated against raw matches on this line).
+        if self.pack.any_percent_decoder && has_percent_escape(line) {
+            let decoded_line = percent_decode_ascii(line);
+            if decoded_line != line {
+                self.collect_candidate_rules_into(&decoded_line, line_candidates);
+                let pct_ctx = LineContext {
+                    normalized_file,
+                    line_number,
+                    line: &decoded_line,
+                    remaining_buffer,
+                    commit,
+                    decoded_from: Some(DecoderKind::Percent),
+                    encoded_source: Some(line),
+                };
+                for &rule_idx in line_candidates.iter() {
+                    let rule = &self.pack.rules[rule_idx];
+                    if rule.decoders.contains(&DecoderKind::Percent) {
+                        self.scan_line_with_rule(rule, &pct_ctx, &mut recorded, findings);
+                    }
+                }
+            }
         }
-        findings
+
+        // Pass 3: controlled Base64 decoding on standalone segments not already matched raw.
+        if self.pack.any_base64_decoder {
+            for (raw_b64, decoded_text) in extract_base64_decoded_segments(line) {
+                let already_covered = recorded
+                    .iter()
+                    .any(|m| m.raw_secret.contains(&raw_b64) || raw_b64.contains(&m.raw_secret));
+                if already_covered {
+                    continue;
+                }
+                for decoded_subline in decoded_text.split('\n') {
+                    let subline = decoded_subline
+                        .strip_suffix('\r')
+                        .unwrap_or(decoded_subline);
+                    if subline.is_empty() {
+                        continue;
+                    }
+                    self.collect_candidate_rules_into(subline, line_candidates);
+                    let b64_ctx = LineContext {
+                        normalized_file,
+                        line_number,
+                        line: subline,
+                        remaining_buffer: Some(&decoded_text),
+                        commit,
+                        decoded_from: Some(DecoderKind::Base64),
+                        encoded_source: Some(&raw_b64),
+                    };
+                    for &rule_idx in line_candidates.iter() {
+                        let rule = &self.pack.rules[rule_idx];
+                        if rule.decoders.contains(&DecoderKind::Base64) {
+                            self.scan_line_with_rule(rule, &b64_ctx, &mut recorded, findings);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn collect_candidate_rules(&self, haystack: &str) -> Vec<usize> {
@@ -156,13 +258,11 @@ impl NativeSecretsDetector {
     fn scan_line_with_rule(
         &self,
         rule: &CompiledRule,
-        normalized_file: &str,
-        line_number: u32,
-        line: &str,
-        commit: Option<&str>,
+        ctx: &LineContext<'_>,
+        recorded: &mut Vec<RecordedMatch>,
         out: &mut Vec<Finding>,
     ) {
-        for captures in rule.regex.captures_iter(line) {
+        for captures in rule.regex.captures_iter(ctx.line) {
             let Some(full_match) = captures.get(0) else {
                 continue;
             };
@@ -181,24 +281,45 @@ impl NativeSecretsDetector {
                 }
             }
 
-            if self.is_suppressed(rule, normalized_file, full_match.as_str(), line, secret) {
+            if let Some(validator) = rule.validator {
+                if !validate_secret(validator, secret, ctx.line, ctx.remaining_buffer) {
+                    continue;
+                }
+            }
+
+            if self.is_suppressed(
+                rule,
+                ctx.normalized_file,
+                full_match.as_str(),
+                ctx.line,
+                secret,
+            ) {
                 continue;
             }
 
-            let start_col = byte_offset_to_1based_char_col(line, secret_match.start());
-            let end_col = byte_offset_to_1based_char_col(line, secret_match.end())
+            let pct_decoded = percent_decode_ascii(secret);
+            if ctx.decoded_from.is_some()
+                && recorded.iter().any(|prev| {
+                    prev.rule_id == rule.id
+                        && (prev.percent_decoded_secret.contains(&pct_decoded)
+                            || pct_decoded.contains(&prev.percent_decoded_secret))
+                })
+            {
+                continue;
+            }
+
+            let start_col = byte_offset_to_1based_char_col(ctx.line, secret_match.start());
+            let end_col = byte_offset_to_1based_char_col(ctx.line, secret_match.end())
                 .saturating_sub(1)
                 .max(start_col);
 
-            out.push(build_finding(
-                rule,
-                normalized_file,
-                line_number,
-                start_col,
-                end_col,
-                secret,
-                commit,
-            ));
+            recorded.push(RecordedMatch {
+                rule_id: rule.id.clone(),
+                raw_secret: secret.to_string(),
+                percent_decoded_secret: pct_decoded,
+            });
+
+            out.push(build_finding(rule, ctx, start_col, end_col, secret));
         }
     }
 
@@ -226,22 +347,26 @@ impl NativeSecretsDetector {
 
 fn build_finding(
     rule: &CompiledRule,
-    normalized_file: &str,
-    line_number: u32,
+    ctx: &LineContext<'_>,
     start_column: u32,
     end_column: u32,
     secret: &str,
-    commit: Option<&str>,
 ) -> Finding {
     // Match the exact SHA-256 fingerprint input used by GitleaksAdapter so existing
     // .ephor-baseline.json files remain valid across the Strangler Fig cutover.
-    let fingerprint = compute_fingerprint(Pillar::Secrets, &rule.id, normalized_file, secret);
+    let fingerprint = compute_fingerprint(Pillar::Secrets, &rule.id, ctx.normalized_file, secret);
     let redacted = redact_secret(secret);
 
     let mut metadata = BTreeMap::new();
-    if let Some(sha) = commit.filter(|sha| !sha.is_empty()) {
-        let safe_commit = scrub_secret(sha, secret, &redacted);
+    if let Some(sha) = ctx.commit.filter(|sha| !sha.is_empty()) {
+        let mut safe_commit = scrub_secret(sha, secret, &redacted);
+        if let Some(encoded) = ctx.encoded_source {
+            safe_commit = scrub_secret(&safe_commit, encoded, &redacted);
+        }
         metadata.insert("commit".to_string(), safe_commit);
+    }
+    if let Some(decoder) = ctx.decoded_from {
+        metadata.insert("decoded_from".to_string(), decoder.as_str().to_string());
     }
 
     let raw_title = if rule.description.is_empty() {
@@ -249,9 +374,13 @@ fn build_finding(
     } else {
         rule.description.clone()
     };
-    let title = scrub_secret(&raw_title, secret, &redacted);
+    let mut title = scrub_secret(&raw_title, secret, &redacted);
     let raw_message = format!("Potential secret detected (redacted: {redacted})");
-    let message = scrub_secret(&raw_message, secret, &redacted);
+    let mut message = scrub_secret(&raw_message, secret, &redacted);
+    if let Some(encoded) = ctx.encoded_source {
+        title = scrub_secret(&title, encoded, &redacted);
+        message = scrub_secret(&message, encoded, &redacted);
+    }
 
     Finding {
         pillar: Pillar::Secrets,
@@ -260,9 +389,9 @@ fn build_finding(
         message,
         severity: Severity::Critical,
         location: Location {
-            file: normalized_file.to_string(),
-            start_line: line_number,
-            end_line: Some(line_number),
+            file: ctx.normalized_file.to_string(),
+            start_line: ctx.line_number,
+            end_line: Some(ctx.line_number),
             start_column: Some(start_column),
             end_column: Some(end_column),
         },

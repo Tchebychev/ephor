@@ -9,7 +9,7 @@ pub fn vcs_cicd_cases() -> Vec<MatrixCase> {
 }
 
 fn add_vcs_cases(cases: &mut Vec<MatrixCase>) {
-    let ghp = join(&["gh", "p_", "9a8B7c6D5e4F3g2H1i0J9k8L7m6N5o4P3q2R"]);
+    let ghp = join(&["gh", "p_", "9a8B7c6D5e4F3g2H1i0J9k8L7m6N5o0HdpIZ"]);
     cases.push(MatrixCase::new(
         "vcs/git_clone.sh",
         "secrets.github.pat",
@@ -18,10 +18,10 @@ fn add_vcs_cases(cases: &mut Vec<MatrixCase>) {
     ));
 
     for (prefix, body, label) in [
-        ("gho_", "1a2B3c4D5e6F7g8H9i0J1k2L3m4N5o6P7q8R", "GH_OAUTH"),
-        ("ghu_", "2b3C4d5E6f7G8h9I0j1K2l3M4n5O6p7Q8r9S", "GH_USER"),
-        ("ghs_", "3c4D5e6F7g8H9i0J1k2L3m4N5o6P7q8R9s0T", "GH_SERVER"),
-        ("ghr_", "4d5E6f7G8h9I0j1K2l3M4n5O6p7Q8r9S0t1U", "GH_REFRESH"),
+        ("gho_", "1a2B3c4D5e6F7g8H9i0J1k2L3m4N5o2KrpOS", "GH_OAUTH"),
+        ("ghu_", "2b3C4d5E6f7G8h9I0j1K2l3M4n5O6p3a20H3", "GH_USER"),
+        ("ghs_", "3c4D5e6F7g8H9i0J1k2L3m4N5o6P7q28y62q", "GH_SERVER"),
+        ("ghr_", "4d5E6f7G8h9I0j1K2l3M4n5O6p7Q8r11Wgjh", "GH_REFRESH"),
     ] {
         let token = join(&[prefix, body]);
         cases.push(MatrixCase::new(
