@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::{join, write_relative_file};
@@ -85,7 +86,7 @@ fn populate_stopword_placeholders(root: &Path) {
 
     let mut content = String::from("# Documentation placeholders with global stopwords\n");
     for (idx, (label, val)) in stopwords.into_iter().enumerate() {
-        content.push_str(&format!("DOC_{idx}_{label}={val}\n"));
+        let _ = writeln!(content, "DOC_{idx}_{label}={val}");
     }
     write_relative_file(root, "docs/placeholders.env", &content);
 }

@@ -109,6 +109,7 @@ impl MatrixCase {
         }
     }
 
+    #[must_use]
     pub fn with_extra_probe(mut self, probe: &str) -> Self {
         self.extra_leak_probe = Some(probe.to_string());
         self
@@ -197,28 +198,43 @@ fn write_matrix_repo(repo_root: &Path, cases: &[MatrixCase]) {
 
 fn format_file_wrapper(rel: &str, lines: &[&str]) -> String {
     let body = lines.join("\n");
-    if rel.ends_with(".json") {
-        format!("{{\n{body}\n}}\n")
-    } else if rel.ends_with(".tf") {
-        format!("locals {{\n{body}\n}}\n")
-    } else if rel.ends_with(".go") {
-        format!("package payments\n\n{body}\n")
-    } else if rel.ends_with(".java") {
-        format!("public final class BraintreeConfig {{\n{body}\n}}\n")
-    } else if rel.ends_with(".cs") {
-        format!("public static class Providers {{\n{body}\n}}\n")
-    } else if rel.ends_with(".php") {
-        format!("<?php\n{body}\n")
-    } else if rel.ends_with(".xml") {
-        format!("<configuration>\n  {body}\n</configuration>\n")
-    } else if rel.ends_with("docker-compose.yml") {
-        format!("services:\n  app:\n    environment:\n{body}\n")
-    } else if rel.ends_with("k8s-secret.yaml") {
-        format!("apiVersion: v1\nkind: Secret\nstringData:\n{body}\n")
-    } else if rel.ends_with("azure.yaml") || rel.ends_with("pipeline.yaml") {
-        format!("env:\n{body}\n")
-    } else {
-        format!("{body}\n")
+    let path = Path::new(rel);
+    if path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|name| name == "docker-compose.yml")
+    {
+        return format!("services:\n  app:\n    environment:\n{body}\n");
+    }
+    if path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|name| name == "k8s-secret.yaml")
+    {
+        return format!("apiVersion: v1\nkind: Secret\nstringData:\n{body}\n");
+    }
+    if path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|name| name == "azure.yaml" || name == "pipeline.yaml")
+    {
+        return format!("env:\n{body}\n");
+    }
+
+    match path
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("json") => format!("{{\n{body}\n}}\n"),
+        Some("tf") => format!("locals {{\n{body}\n}}\n"),
+        Some("go") => format!("package payments\n\n{body}\n"),
+        Some("java") => format!("public final class BraintreeConfig {{\n{body}\n}}\n"),
+        Some("cs") => format!("public static class Providers {{\n{body}\n}}\n"),
+        Some("php") => format!("<?php\n{body}\n"),
+        Some("xml") => format!("<configuration>\n  {body}\n</configuration>\n"),
+        _ => format!("{body}\n"),
     }
 }
 

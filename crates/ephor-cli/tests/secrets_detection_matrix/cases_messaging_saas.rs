@@ -225,20 +225,20 @@ fn add_observability_cases(cases: &mut Vec<MatrixCase>) {
         format!("SENTRY_USER_TOKEN={sentry_user}"),
     ));
 
-    let dd_api = join(&["9a8b7c6d5e4f3021", "8c7d6e5f4a3b2c1d"]);
+    let datadog_api_key = join(&["9a8b7c6d5e4f3021", "8c7d6e5f4a3b2c1d"]);
     cases.push(MatrixCase::new(
         "saas/observability.env",
         "secrets.datadog.api-key",
-        &dd_api,
-        format!("DD_API_KEY={dd_api}"),
+        &datadog_api_key,
+        format!("DD_API_KEY={datadog_api_key}"),
     ));
 
-    let dd_app = join(&["1f2e3d4c5b6a7980", "7b6c5d4e3f2a1b0c9d8e7f6a"]);
+    let datadog_app_token = join(&["1f2e3d4c5b6a7980", "7b6c5d4e3f2a1b0c9d8e7f6a"]);
     cases.push(MatrixCase::new(
         "saas/observability.env",
         "secrets.datadog.api-key",
-        &dd_app,
-        format!("DATADOG_APP_KEY={dd_app}"),
+        &datadog_app_token,
+        format!("DATADOG_APP_KEY={datadog_app_token}"),
     ));
 
     for (prefix, body, key) in [
@@ -323,7 +323,7 @@ fn add_workspace_saas_cases(cases: &mut Vec<MatrixCase>) {
 }
 
 fn add_data_saas_cases(cases: &mut Vec<MatrixCase>) {
-    let pmak = join(&[
+    let postman_api_key = join(&[
         "PMAK-",
         "9a8b7c6d5e4f30219a8b7c6d",
         "-8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a",
@@ -331,16 +331,16 @@ fn add_data_saas_cases(cases: &mut Vec<MatrixCase>) {
     cases.push(MatrixCase::new(
         "saas/apps.json",
         "secrets.postman.api-key",
-        &pmak,
-        format!("  \"postman_key\": \"{pmak}\","),
+        &postman_api_key,
+        format!("  \"postman_key\": \"{postman_api_key}\","),
     ));
 
-    let pmat = join(&["PMAT-", "01h9k4m7n2p5q8r1s3t6u9v2w4"]);
+    let postman_access_token = join(&["PMAT-", "01h9k4m7n2p5q8r1s3t6u9v2w4"]);
     cases.push(MatrixCase::new(
         "saas/apps.json",
         "secrets.postman.api-key",
-        &pmat,
-        format!("  \"postman_token\": \"{pmat}\","),
+        &postman_access_token,
+        format!("  \"postman_token\": \"{postman_access_token}\","),
     ));
 
     let supa_pat = join(&["sbp_", "9a8b7c6d5e4f30219a8b7c6d5e4f30218c7d6e5f"]);

@@ -321,6 +321,7 @@ fn parse_gitleaks_json_with_target(
 
     let items: Vec<GitleaksItem> =
         serde_json::from_str(trimmed).map_err(|err| EngineError::ParseFailed(err.to_string()))?;
+    let items = collapse_percent_decoded_duplicates(items, target);
 
     let mut findings = Vec::with_capacity(items.len());
     for item in items {
@@ -376,6 +377,82 @@ fn parse_gitleaks_json_with_target(
     }
 
     Ok(findings)
+}
+
+fn collapse_percent_decoded_duplicates(
+    items: Vec<GitleaksItem>,
+    target: Option<&Path>,
+) -> Vec<GitleaksItem> {
+    let mut kept: Vec<GitleaksItem> = Vec::with_capacity(items.len());
+    let mut decoded_secrets: Vec<String> = Vec::with_capacity(items.len());
+    let mut by_line: HashMap<(String, String, u32, String), Vec<usize>> = HashMap::new();
+
+    for item in items {
+        let key = (
+            item.rule_id.clone(),
+            relativize_file_path(&item.file, target),
+            item.start_line,
+            item.commit.clone(),
+        );
+        let decoded = percent_decode_ascii(&item.secret);
+
+        let mut merged_idx = None;
+        if !decoded.is_empty() {
+            if let Some(indices) = by_line.get(&key) {
+                for &idx in indices {
+                    let existing = &kept[idx];
+                    if existing.secret != item.secret
+                        && (decoded_secrets[idx].contains(&decoded)
+                            || decoded.contains(&decoded_secrets[idx]))
+                    {
+                        merged_idx = Some(idx);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(idx) = merged_idx {
+            if item.secret.len() > kept[idx].secret.len() {
+                kept[idx] = item;
+                decoded_secrets[idx] = decoded;
+            }
+        } else {
+            let idx = kept.len();
+            kept.push(item);
+            decoded_secrets.push(decoded);
+            by_line.entry(key).or_default().push(idx);
+        }
+    }
+
+    kept
+}
+
+fn percent_decode_ascii(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%' && idx + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(bytes[idx + 1]), hex_nibble(bytes[idx + 2])) {
+                out.push((hi << 4) | lo);
+                idx += 3;
+                continue;
+            }
+        }
+        out.push(bytes[idx]);
+        idx += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Redacts a secret value so raw credentials never appear in terminal, JSON, or SARIF reports.
@@ -974,6 +1051,57 @@ mod tests {
             assert!(!cleaned.contains(raw));
         }
         assert!(cleaned.contains("clean marker"));
+    }
+
+    #[test]
+    fn collapses_gitleaks_percent_decoded_duplicate_findings() {
+        let raw_db = ["postgres://", "dbuser:K8mN2pQ5%21rT9vW", "@pg.internal:5432/prod"].concat();
+        let dec_db = ["postgres://", "dbuser:K8mN2pQ5!rT9vW", "@pg.internal:5432/prod"].concat();
+        let raw_sas = [
+            "sv=2025-07-01&ss=bfqt&sig=",
+            "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5%3D",
+        ]
+        .concat();
+        let dec_sas = [
+            "sv=2025-07-01&ss=bfqt&sig=",
+            "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5=",
+        ]
+        .concat();
+
+        let payload = serde_json::json!([
+            {
+                "RuleID": "secrets.generic.database-url",
+                "Description": "Database URL",
+                "File": "docker-compose.yml",
+                "StartLine": 4,
+                "Secret": raw_db
+            },
+            {
+                "RuleID": "secrets.generic.database-url",
+                "Description": "Database URL",
+                "File": "docker-compose.yml",
+                "StartLine": 4,
+                "Secret": dec_db
+            },
+            {
+                "RuleID": "secrets.azure.sas-token",
+                "Description": "Azure SAS",
+                "File": "azure.env",
+                "StartLine": 2,
+                "Secret": dec_sas
+            },
+            {
+                "RuleID": "secrets.azure.sas-token",
+                "Description": "Azure SAS",
+                "File": "azure.env",
+                "StartLine": 2,
+                "Secret": raw_sas
+            }
+        ])
+        .to_string();
+
+        let findings = parse_gitleaks_json(&payload).expect("parse payload");
+        assert_eq!(findings.len(), 2);
     }
 
     #[test]

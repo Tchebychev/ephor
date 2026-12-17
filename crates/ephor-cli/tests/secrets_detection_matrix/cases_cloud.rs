@@ -9,36 +9,36 @@ pub fn cloud_cases() -> Vec<MatrixCase> {
 }
 
 fn add_aws_cases(cases: &mut Vec<MatrixCase>) {
-    let akia = join(&["AK", "IA", "M7X4Q9K2P8R3T5V6"]);
+    let iam_key = join(&["AK", "IA", "M7X4Q9K2P8R3T5V6"]);
     cases.push(MatrixCase::new(
         "cloud/aws.env",
         "secrets.aws.access-key-id",
-        &akia,
-        format!("AWS_ACCESS_KEY_ID={akia}"),
+        &iam_key,
+        format!("AWS_ACCESS_KEY_ID={iam_key}"),
     ));
 
-    let asia = join(&["AS", "IA", "W9N2B4C6D8F1G3H5"]);
+    let sts_key = join(&["AS", "IA", "W9N2B4C6D8F1G3H5"]);
     cases.push(MatrixCase::new(
         "cloud/aws.credentials.ini",
         "secrets.aws.access-key-id",
-        &asia,
-        format!("aws_access_key_id = {asia}"),
+        &sts_key,
+        format!("aws_access_key_id = {sts_key}"),
     ));
 
-    let abia = join(&["AB", "IA", "J7K9L2M4N6P8Q1R3"]);
+    let legacy_abia = join(&["AB", "IA", "J7K9L2M4N6P8Q1R3"]);
     cases.push(MatrixCase::new(
         "cloud/aws.tfvars",
         "secrets.aws.access-key-id",
-        &abia,
-        format!("aws_sts_key = \"{abia}\""),
+        &legacy_abia,
+        format!("aws_sts_key = \"{legacy_abia}\""),
     ));
 
-    let acca = join(&["AC", "CA", "S5T7U9V2W4X6Y8Z1"]);
+    let legacy_acca = join(&["AC", "CA", "S5T7U9V2W4X6Y8Z1"]);
     cases.push(MatrixCase::new(
         "cloud/aws.Dockerfile",
         "secrets.aws.access-key-id",
-        &acca,
-        format!("ENV AWS_KEY={acca}"),
+        &legacy_acca,
+        format!("ENV AWS_KEY={legacy_acca}"),
     ));
 
     let secret_env = join(&["wJ", "alrXUtnFEMI/K7MDEN", "bPxRfiCYz9K4m2Q8vN5p"]);
