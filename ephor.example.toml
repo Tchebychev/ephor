@@ -1,0 +1,42 @@
+# ephor project configuration (v1)
+version = 1
+
+[scan]
+# Active pillars: "sast", "sca", "secrets"
+pillars = ["sast", "sca", "secrets"]
+# Exit with code 1 when any active finding has severity >= fail_on:
+# "critical" | "high" | "medium" | "low" | "info"
+fail_on = "high"
+# Fail-closed by default: return exit code 2 if any active engine fails.
+allow_partial = false
+# Optional baseline file containing stable finding fingerprints.
+baseline = ".ephor-baseline.json"
+# Glob patterns excluded from scanning.
+exclude = [
+    "**/node_modules/**",
+    "**/vendor/**",
+    "**/target/**",
+    "**/dist/**",
+    "**/.git/**",
+]
+
+[suppressions]
+# Honor legacy tool comments (nosemgrep, gitleaks:allow) in addition to `ephor:ignore[...]`.
+honor_legacy_ignores = false
+
+[engines.sast]
+provider = "opengrep"
+rules = ["builtin:default"]
+
+[engines.sca]
+provider = "osv"
+
+[engines.secrets]
+provider = "gitleaks"
+config = "builtin:default"
+
+# Level-3 extensibility: external CLI tools emitting SARIF 2.1.0.
+# [[plugins]]
+# name = "custom-sarif-tool"
+# pillar = "sast"
+# command = ["my-scanner", "--format", "sarif", "{target}"]

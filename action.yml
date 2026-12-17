@@ -1,0 +1,44 @@
+name: "ephor AppSec Scan"
+description: "Run offline-first unified SAST, SCA, and Secret scanning with SARIF 2.1.0 output."
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  target:
+    description: "Directory to scan"
+    required: false
+    default: "."
+  diff:
+    description: "Optional Git base ref for PR diff mode (e.g., origin/main)"
+    required: false
+    default: ""
+  fail-on:
+    description: "Minimum severity to fail the build (critical, high, medium, low, info)"
+    required: false
+    default: "high"
+  sarif-output:
+    description: "Path where SARIF 2.1.0 output will be written"
+    required: false
+    default: "ephor.sarif.json"
+  image:
+    description: "ephor all-in-one container image"
+    required: false
+    default: "ghcr.io/tchebychev/ephor:latest"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run ephor scan
+      shell: bash
+      run: |
+        set -euo pipefail
+        ARGS=("scan" "${{ inputs.target }}" "--fail-on" "${{ inputs.fail-on }}" "--format" "sarif" "--output" "${{ inputs.sarif-output }}")
+        if [[ -n "${{ inputs.diff }}" ]]; then
+          ARGS+=("--diff" "${{ inputs.diff }}")
+        fi
+        docker run --rm \
+          -v "${GITHUB_WORKSPACE}:/workspace" \
+          -w /workspace \
+          "${{ inputs.image }}" \
+          "${ARGS[@]}"

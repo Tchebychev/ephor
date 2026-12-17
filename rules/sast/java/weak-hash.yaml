@@ -1,0 +1,9 @@
+rules:
+  - id: sast.java.weak-hash-md5
+    languages: [java]
+    severity: WARNING
+    message: "MD5 is cryptographically broken; use SHA-256 or a password-hashing function (Argon2/bcrypt)."
+    pattern: MessageDigest.getInstance("MD5")
+    metadata:
+      cwe: "CWE-328"
+      confidence: HIGH

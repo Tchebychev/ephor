@@ -1,0 +1,15 @@
+/target
+Cargo.lock
+**/*.rs.bk
+*.pdb
+
+# Local ephor caches and temporary outputs
+.ephor-cache/
+*.sarif.json
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

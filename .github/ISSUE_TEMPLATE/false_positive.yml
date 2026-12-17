@@ -1,0 +1,23 @@
+name: False Positive Report
+description: Report a noisy rule or inaccurate finding so we can refine curated rules.
+labels: ["false-positive", "rules"]
+body:
+  - type: input
+    id: rule_id
+    attributes:
+      label: Rule ID
+      placeholder: sast.py.sql-injection
+    validations:
+      required: true
+  - type: textarea
+    id: snippet
+    attributes:
+      label: Minimal reproducible snippet (do not paste real secrets)
+    validations:
+      required: true
+  - type: textarea
+    id: explanation
+    attributes:
+      label: Why this is safe / a false positive
+    validations:
+      required: true

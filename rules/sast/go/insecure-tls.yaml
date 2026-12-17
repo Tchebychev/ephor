@@ -1,0 +1,14 @@
+rules:
+  - id: sast.go.insecure-tls
+    languages: [go]
+    severity: ERROR
+    message: "TLS certificate verification is disabled (InsecureSkipVerify: true), enabling MITM attacks."
+    pattern: |
+      &tls.Config{
+        ...,
+        InsecureSkipVerify: true,
+        ...,
+      }
+    metadata:
+      cwe: "CWE-295"
+      confidence: HIGH
