@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ephor_core::model::{Pillar, Severity};
 use ephor_reporters::OutputFormat;
+use ephor_toolchain::manifest::ToolId;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -83,6 +84,14 @@ pub struct ScanArgs {
 
 #[derive(Debug, Args)]
 pub struct SetupArgs {
+    /// Install only a specific tool instead of all V1 engines.
+    #[arg(long, value_enum)]
+    pub tool: Option<ToolArg>,
+
+    /// Re-download and reinstall pinned binaries even if already present locally.
+    #[arg(long)]
+    pub force: bool,
+
     /// Skip downloading the offline OSV vulnerability database.
     #[arg(long)]
     pub skip_db: bool,
@@ -93,6 +102,27 @@ pub struct UpdateArgs {
     /// Only refresh the offline OSV vulnerability database.
     #[arg(long)]
     pub db_only: bool,
+
+    /// Optional target directory whose ecosystems should be synced (defaults to all 5 V1 ecosystems).
+    #[arg(long)]
+    pub target: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ToolArg {
+    Opengrep,
+    OsvScanner,
+    Gitleaks,
+}
+
+impl From<ToolArg> for ToolId {
+    fn from(value: ToolArg) -> Self {
+        match value {
+            ToolArg::Opengrep => Self::OpenGrep,
+            ToolArg::OsvScanner => Self::OsvScanner,
+            ToolArg::Gitleaks => Self::Gitleaks,
+        }
+    }
 }
 
 #[derive(Debug, Args)]
