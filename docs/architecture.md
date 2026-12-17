@@ -23,6 +23,6 @@
 
 Because `ephor-core`, `ephor.toml`, fingerprints, baselines, and reporters never depend on third-party tool schemas, each pillar can migrate to a native Rust engine independently:
 
-1. **Secrets** (`gitleaks` -> native Rust regex/entropy + `gix` engine)
+1. **Secrets** (`gitleaks` -> native Rust `aho-corasick` + `regex` + entropy + Git engine; see [ADR 0005](./adr/0005-native-rust-secrets-engine.md))
 2. **SCA** (`osv-scanner` -> native Rust lockfile parsers + embedded offline OSV index)
 3. **SAST** (`opengrep` -> native Rust Tree-sitter AST + dataflow engine)
