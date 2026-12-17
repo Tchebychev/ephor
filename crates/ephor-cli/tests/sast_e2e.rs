@@ -287,7 +287,11 @@ fn assert_sarif_covers_all_languages(sarif: &Value) {
 
     let results_val = &sarif["runs"][0]["results"];
     let results = results_val.as_array().expect("sarif results array");
-    assert_ne!(results.as_slice(), [], "expected SAST findings in SARIF");
+    assert_ne!(
+        results.as_slice(),
+        &[] as &[Value],
+        "expected SAST findings in SARIF"
+    );
 
     let uris: Vec<&str> = results.iter().filter_map(extract_uri).collect();
     let rule_ids: Vec<&str> = results.iter().filter_map(extract_rule_id).collect();
