@@ -511,10 +511,10 @@ mod tests {
             companion_files: Vec::new(),
         };
 
-        let installed = installer
+        let output_path = installer
             .verify_and_install_bytes(&artifact, &gz_bytes)
             .expect("must extract tar.gz");
-        assert_eq!(fs::read(&installed).unwrap(), b"fake-gitleaks-bin");
+        assert_eq!(fs::read(&output_path).unwrap(), b"fake-gitleaks-bin");
         assert!(!dir.join("bin").join("README.md").exists());
 
         let _ = fs::remove_dir_all(&dir);
@@ -553,10 +553,10 @@ mod tests {
             companion_files: vec!["libzstd-1.dll".to_string()],
         };
 
-        let installed = installer
+        let output_path = installer
             .verify_and_install_bytes(&artifact, &zip_bytes)
             .expect("must extract zip");
-        assert_eq!(fs::read(&installed).unwrap(), b"fake-opengrep-exe");
+        assert_eq!(fs::read(&output_path).unwrap(), b"fake-opengrep-exe");
         assert_eq!(
             fs::read(dir.join("bin").join("libzstd-1.dll")).unwrap(),
             b"fake-dll"
