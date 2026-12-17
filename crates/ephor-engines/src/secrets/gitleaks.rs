@@ -1055,8 +1055,18 @@ mod tests {
 
     #[test]
     fn collapses_gitleaks_percent_decoded_duplicate_findings() {
-        let raw_db = ["postgres://", "dbuser:K8mN2pQ5%21rT9vW", "@pg.internal:5432/prod"].concat();
-        let dec_db = ["postgres://", "dbuser:K8mN2pQ5!rT9vW", "@pg.internal:5432/prod"].concat();
+        let raw_db = [
+            "postgres://",
+            "dbuser:K8mN2pQ5%21rT9vW",
+            "@pg.internal:5432/prod",
+        ]
+        .concat();
+        let dec_db = [
+            "postgres://",
+            "dbuser:K8mN2pQ5!rT9vW",
+            "@pg.internal:5432/prod",
+        ]
+        .concat();
         let raw_sas = [
             "sv=2025-07-01&ss=bfqt&sig=",
             "K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5%3D",
