@@ -23,5 +23,6 @@
 
 - [ ] PR title follows Conventional Commits (`feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `ci`, `build`, `perf`)
 - [ ] Short-lived branch targeting `main` (Trunk Based Development)
+- [ ] Self-reviewed with `/mattpocock-skills:code-review` before merge
 - [ ] Rule changes include both TP (`ruleid:`) and FP (`ok:`) fixtures (if applicable)
 - [ ] Docs / ADRs updated for public contract changes (if applicable)
