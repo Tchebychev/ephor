@@ -225,7 +225,7 @@ fn assert_json_five_ecosystems(parsed: &Value) -> BTreeSet<String> {
         assert_eq!(finding["engine"], "osv-scanner");
 
         let rule_id = finding["rule_id"].as_str().expect("rule_id");
-        assert!(!rule_id.is_empty());
+        assert_ne!(rule_id, "");
 
         let fp = finding["fingerprint"].as_str().expect("fingerprint");
         assert_eq!(fp.len(), 64);
@@ -245,10 +245,10 @@ fn assert_json_five_ecosystems(parsed: &Value) -> BTreeSet<String> {
             .as_str()
             .expect("fixed version");
 
-        assert!(!pkg.is_empty());
-        assert!(!ver.is_empty());
+        assert_ne!(pkg, "");
+        assert_ne!(ver, "");
         assert!(cve.starts_with("CVE-"));
-        assert!(!fixed.is_empty());
+        assert_ne!(fixed, "");
         ecosystems.insert(eco.to_string());
     }
 
@@ -307,7 +307,7 @@ fn assert_vulnerable_fixture(bin: &str, fixtures_root: &Path, case: &VulnerableC
     assert_eq!(parsed["summary"]["engines_failed"], 0);
 
     let findings = parsed["findings"].as_array().expect("findings array");
-    assert!(!findings.is_empty(), "no findings for {subdir}");
+    assert_ne!(findings.as_slice(), [], "no findings for {subdir}");
 
     let matched = findings.iter().any(|item| {
         let pkg = item["metadata"]["package"].as_str();
@@ -522,5 +522,5 @@ fn real_osv_scanner_offline_e2e_across_all_five_ecosystems() {
     let sarif_results = sarif["runs"][0]["results"]
         .as_array()
         .expect("sarif results");
-    assert!(!sarif_results.is_empty());
+    assert_ne!(sarif_results.as_slice(), []);
 }

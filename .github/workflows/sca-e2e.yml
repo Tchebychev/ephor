@@ -12,8 +12,6 @@ jobs:
   sca-offline-e2e:
     name: Real OSV-Scanner Offline E2E
     runs-on: ubuntu-latest
-    env:
-      EPHOR_CACHE_DIR: ${{ runner.temp }}/ephor-cache
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -21,6 +19,8 @@ jobs:
         run: cargo build --bin ephor
       - name: Install pinned OSV-Scanner and sync offline OSV databases
         run: |
+          echo "EPHOR_CACHE_DIR=$RUNNER_TEMP/ephor-cache" >> "$GITHUB_ENV"
+          export EPHOR_CACHE_DIR="$RUNNER_TEMP/ephor-cache"
           ./target/debug/ephor setup --tool osv-scanner --skip-db
           for dir in npm pypi go maven cargo; do
             ./target/debug/ephor update --db-only --target "tests/fixtures/sca/$dir"
