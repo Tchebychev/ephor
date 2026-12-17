@@ -21,6 +21,28 @@ const SECRET_PREFIXES: &[&str] = &[
     "ASIA",
     "ABIA",
     "ACCA",
+    "FwoGZXIvYXdzE",
+    "amzn.mws.",
+    "ABSK",
+    "AIza",
+    "ya29.",
+    "8Q~",
+    "&sig=",
+    "dop_v1_",
+    "doo_v1_",
+    "dor_v1_",
+    "LTAI",
+    "SCW",
+    "cfut_",
+    "cfat_",
+    "hvs.",
+    "hvb.",
+    "hvr.",
+    "atlasv1.",
+    "pul-",
+    "fo1_",
+    "fm1r_",
+    "fm2_",
     "ghp_",
     "gho_",
     "ghu_",
@@ -28,19 +50,105 @@ const SECRET_PREFIXES: &[&str] = &[
     "ghr_",
     "github_pat_",
     "glpat-",
+    "glptt-",
+    "glrt-",
+    "gldt-",
+    "gloas-",
+    "glimt-",
+    "glcbt-",
+    "glsoat-",
+    "glft-",
+    "glagent-",
+    "ATATT3xFfGF0",
+    "ATCTT3xFfGN0",
+    "ATBB",
+    "npm_",
+    "pypi-AgEI",
+    "pypi-AgEN",
+    "rubygems_",
+    "dckr_pat_",
+    "dckr_oat_",
+    "cmVmdGtuOjAxO",
+    "AKCp",
+    "CCIPAT_",
+    "sqp_",
+    "squ_",
+    "sqa_",
+    "sqb_",
+    "vcp_",
+    "vck_",
+    "vca_",
+    "nfp_",
+    "rnd_",
+    "dp.st.",
+    "dp.pt.",
+    "dp.sa.",
+    "dp.scim.",
+    "dp.audit.",
+    "dp.ct.",
+    "ops_eyJ",
+    "sk_live_",
+    "rk_live_",
+    "whsec_",
+    "shpat_",
+    "shpca_",
+    "shppa_",
+    "shpss_",
+    "sq0atp-",
+    "sq0csp-",
+    "EAAA",
+    "access_token$production$",
+    "FLWSECK-",
+    "sk-proj-",
+    "sk-svcacct-",
+    "sk-admin-",
+    "sk-ant-",
+    "T3BlbkFJ",
+    "hf_",
+    "api_org_",
+    "gsk_",
+    "r8_",
+    "pplx-",
+    "xai-",
+    "sk-or-v1-",
+    "lsv2_pt_",
+    "lsv2_sk_",
+    "pcsk_",
     "xoxb-",
     "xoxa-",
     "xoxp-",
     "xoxr-",
     "xoxs-",
+    "xoxe-",
+    "xoxe.",
     "xapp-",
-    "sk_live_",
-    "rk_live_",
-    "AIza",
-    "sk-proj-",
-    "sk-svcacct-",
-    "sk-admin-",
-    "sk-ant-",
+    "hooks.slack.com/",
+    "discord.com/api/webhooks/",
+    "discordapp.com/api/webhooks/",
+    "webhook.office.com/webhookb2/",
+    "SG.",
+    "sntrys_",
+    "sntryu_",
+    "NRAK-",
+    "NRII-",
+    "NRJS-",
+    "glsa_",
+    "glc_",
+    "lin_api_",
+    "ntn_",
+    "pat-na1-",
+    "pat-eu1-",
+    "PMAK-",
+    "PMAT-",
+    "sbp_",
+    "sb_secret_",
+    "pscale_pw_",
+    "pscale_tkn_",
+    "pscale_oauth_",
+    "sk.eyJ1Ijoi",
+    "PuTTY-User-Key-File-",
+    "AGE-SECRET-KEY-1",
+    "eyJ",
 ];
 
 /// V1 Secrets adapter backed by `Gitleaks` (MIT, 100% offline).
@@ -272,8 +380,9 @@ fn parse_gitleaks_json_with_target(
 
 /// Redacts a secret value so raw credentials never appear in terminal, JSON, or SARIF reports.
 ///
-/// Short tokens (12 characters or fewer), PEM key headers, and credentialed URLs are replaced
-/// entirely with `[REDACTED]`. Longer tokens expose at most 2-4 prefix characters and no suffix.
+/// Short tokens (12 characters or fewer), PEM or `PuTTY` key headers, URLs (credentialed or
+/// webhook), and Azure SAS tokens are replaced entirely with `[REDACTED]`. Longer tokens expose
+/// at most 2-4 prefix characters and no suffix.
 pub fn redact_secret(secret: &str) -> String {
     let trimmed = secret.trim();
     let upper = trimmed.to_ascii_uppercase();
@@ -281,7 +390,9 @@ pub fn redact_secret(secret: &str) -> String {
     if chars.len() <= 12
         || upper.starts_with("-----BEGIN")
         || upper.contains("PRIVATE KEY")
-        || (trimmed.contains("://") && trimmed.contains('@'))
+        || upper.contains("PUTTY-USER-KEY-FILE")
+        || trimmed.contains("://")
+        || (upper.contains("SV=20") && upper.contains("&SIG="))
     {
         return REDACTED_MARKER.to_string();
     }
@@ -309,7 +420,10 @@ fn sanitize_stderr(stderr: &str) -> String {
             continue;
         }
         let upper = trimmed.to_ascii_uppercase();
-        if upper.contains("PRIVATE KEY") || upper.contains("-----BEGIN") {
+        if upper.contains("PRIVATE KEY")
+            || upper.contains("-----BEGIN")
+            || upper.contains("PUTTY-USER-KEY-FILE")
+        {
             sanitized_lines.push(REDACTED_MARKER.to_string());
             continue;
         }
@@ -344,6 +458,7 @@ fn redact_suspicious_token(token: &str) -> &str {
         "apikey=",
         "api_key=",
         "accountkey=",
+        "&sig=",
     ]
     .iter()
     .any(|key| lower.contains(key))
@@ -771,6 +886,94 @@ mod tests {
         };
         let fallback = resolve_diff_git_range("main", Some(&blank_scope));
         assert_eq!(fallback, "main..HEAD");
+    }
+
+    #[test]
+    fn redact_secret_and_stderr_handle_putty_webhooks_sas_and_new_prefixes() {
+        let putty = ["PuTTY-User-", "Key-File-3: ", "ssh-ed25519"].concat();
+        let slack_hook = [
+            "https://hooks.",
+            "slack.com/services/",
+            "T1A2B3C4D5/",
+            "B9Z8Y7X6W5/",
+            "q1W2e3R4t5Y6u7I8o9P0a1S2",
+        ]
+        .concat();
+        let discord_hook = [
+            "https://discord",
+            ".com/api/webhooks/",
+            "123456789012345678/",
+            "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V2w3X4y5Z6a7B8c9D0",
+        ]
+        .concat();
+        let teams_hook = [
+            "https://contoso.",
+            "webhook.office.com/webhookb2/",
+            "11111111-2222-3333-4444-555555555555@",
+            "66666666-7777-8888-9999-aaaaaaaaaaaa/",
+            "IncomingWebhook/0123456789abcdef0123456789abcdef/",
+            "bbbbbbbb-cccc-dddd-eeee-ffffffffffff",
+        ]
+        .concat();
+        let sas_token = [
+            "sv=2025-07-01&ss=bfqt&srt=sco&sp=rwdl",
+            "&se=2027-01-01T00:00:00Z&spr=https",
+            "&sig=K8mN2pQ5rT9vW3xZ7aB4cD6eF1gH0jL5kM9nP2qR8sT%3D",
+        ]
+        .concat();
+        let do_token = [
+            "dop_",
+            "v1_",
+            "0123456789abcdef0123456789abcdef",
+            "fedcba9876543210fedcba9876543210",
+        ]
+        .concat();
+        let vault_token = ["hvs", ".", "K9mN2pQ5rT8vW3xZ7aB4cD6eF1gH"].concat();
+        let age_key = [
+            "AGE-SECRET-",
+            "KEY-1",
+            "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L",
+            "QPZRY9X8GF2TVDW0S3JN54KHCE",
+        ]
+        .concat();
+        let jwt_token = [
+            "eyJ",
+            "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.",
+            "eyJ",
+            "zdWIiOiJ1c2VyXzkxODI3MyIsInJvbGUiOiJhZG1pbiJ9.",
+            "K9mN2pQ5rT8vW3xZ7aB4cD6eF1gH0jL5",
+        ]
+        .concat();
+
+        for full_redact in [&putty, &slack_hook, &discord_hook, &teams_hook, &sas_token] {
+            assert_eq!(redact_secret(full_redact), REDACTED_MARKER);
+        }
+        assert_eq!(redact_secret(&do_token), "dop_***REDACTED***");
+        assert_eq!(redact_secret(&vault_token), "hvs.***REDACTED***");
+        assert_eq!(redact_secret(&age_key), "AGE-***REDACTED***");
+        assert_eq!(redact_secret(&jwt_token), "eyJh***REDACTED***");
+
+        let noisy = format!(
+            "err {slack_hook} {discord_hook} {teams_hook} {sas_token}\n\
+             {putty}\n\
+             tok {do_token} {vault_token} {age_key} {jwt_token}\n\
+             clean marker"
+        );
+        let cleaned = sanitize_stderr(&noisy);
+        for raw in [
+            &putty,
+            &slack_hook,
+            &discord_hook,
+            &teams_hook,
+            &sas_token,
+            &do_token,
+            &vault_token,
+            &age_key,
+            &jwt_token,
+        ] {
+            assert!(!cleaned.contains(raw));
+        }
+        assert!(cleaned.contains("clean marker"));
     }
 
     #[test]
