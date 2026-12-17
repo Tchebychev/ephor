@@ -43,7 +43,13 @@ jobs:
           RELEASES_JSON: ${{ steps.release.outputs.releases }}
         run: |
           set -euo pipefail
-          TAG=$(python3 -c 'import json, os; data = json.loads(os.environ["RELEASES_JSON"]); print(data[0]["tag_name"] if data else "")')
+          TAG=$(python3 -c '
+          import json, os
+          data = json.loads(os.environ["RELEASES_JSON"])
+          cli = [r for r in data if r.get("package_name") == "ephor-cli"]
+          target = cli[0] if cli else (data[0] if data else {})
+          print(target.get("tag") or target.get("tag_name") or "")
+          ')
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
 
   publish-release-artifacts:
