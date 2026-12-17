@@ -59,7 +59,7 @@ struct LineReadingSastScanner {
 }
 
 impl Scanner for LineReadingSastScanner {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "line-reading-sast"
     }
 
