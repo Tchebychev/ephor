@@ -4,15 +4,50 @@ on:
   push:
     tags:
       - "[0-9]*.[0-9]*.[0-9]*"
+  workflow_call:
+    inputs:
+      tag:
+        description: "Bare SemVer release tag (e.g. 0.2.0)"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Bare SemVer release tag to build and publish (e.g. 0.2.0)"
+        required: true
+        type: string
 
 permissions:
   contents: write
   packages: write
   id-token: write
+  attestations: write
 
 jobs:
+  resolve-tag:
+    name: Resolve Release Tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - name: Determine bare SemVer tag
+        id: resolve
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-${REF_NAME}}"
+          if [[ ! "${TAG}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "error: release tag '${TAG}' must be bare SemVer without a leading 'v' prefix (e.g. 0.1.0)" >&2
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+
   build-binaries:
     name: Build (${{ matrix.target }})
+    needs: resolve-tag
     strategy:
       fail-fast: false
       matrix:
@@ -20,43 +55,159 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             bin: ephor
+            archive: tar.gz
+            use_zigbuild: true
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            bin: ephor
+            archive: tar.gz
+            use_zigbuild: true
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            bin: ephor
+            archive: tar.gz
+            use_zigbuild: false
           - os: macos-latest
             target: aarch64-apple-darwin
             bin: ephor
+            archive: tar.gz
+            use_zigbuild: false
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             bin: ephor.exe
+            archive: zip
+            use_zigbuild: false
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag }}
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - name: Install musl tools (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --target ${{ matrix.target }} --bin ephor
-      - name: Package & generate SHA-256 checksum
+
+      - name: Install Zig and cargo-zigbuild (Linux static musl)
+        if: matrix.use_zigbuild
+        uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: "0.13.0"
+
+      - name: Install cargo-zigbuild
+        if: matrix.use_zigbuild
+        run: cargo install --locked cargo-zigbuild
+
+      - name: Build static Linux musl release binary
+        if: matrix.use_zigbuild
+        run: cargo zigbuild --release --target ${{ matrix.target }} --bin ephor
+
+      - name: Build native release binary
+        if: ${{ !matrix.use_zigbuild }}
+        run: cargo build --release --target ${{ matrix.target }} --bin ephor
+
+      - name: Package release archive
         shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.resolve-tag.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin }}
+          ARCHIVE_FMT: ${{ matrix.archive }}
         run: |
-          mkdir -p dist
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/ephor-${{ matrix.target }}${EXT:-}"
-          if [[ "${{ runner.os }}" == "Windows" ]]; then
-            mv "dist/ephor-${{ matrix.target }}" "dist/ephor-${{ matrix.target }}.exe"
+          set -euo pipefail
+          STAGE="ephor-${RELEASE_TAG}-${TARGET}"
+          mkdir -p "${STAGE}" dist
+          cp "target/${TARGET}/release/${BIN_NAME}" "${STAGE}/${BIN_NAME}"
+          cp LICENSE README.md ephor.example.toml "${STAGE}/"
+          if [[ "${ARCHIVE_FMT}" == "zip" ]]; then
+            7z a "dist/${STAGE}.zip" "${STAGE}" >/dev/null
+          else
+            tar -czf "dist/${STAGE}.tar.gz" "${STAGE}"
           fi
-          (cd dist && sha256sum * > "SHA256SUMS-${{ matrix.target }}.txt")
+
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
-          path: dist/
+          path: dist/*
+
+  publish-release:
+    name: Attest & Publish GitHub Release
+    needs: [resolve-tag, build-binaries]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Generate consolidated SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd dist
+          LC_ALL=C sha256sum ephor-* | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Attest build provenance for release archives
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/ephor-*"
+
+      - name: Attest build provenance for SHA256SUMS.txt
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/SHA256SUMS.txt"
+
+      - name: Publish GitHub Release (${{ needs.resolve-tag.outputs.tag }})
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.resolve-tag.outputs.tag }}
+          name: ${{ needs.resolve-tag.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/ephor-*
+            dist/SHA256SUMS.txt
 
   docker:
-    name: Build All-in-One Container
+    name: Build, Push & Attest All-in-One Container
+    needs: resolve-tag
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag }}
+
       - uses: docker/setup-buildx-action@v3
-      - name: Build OCI image
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute lowercase OCI image name
+        id: meta
+        shell: bash
         run: |
           IMAGE_REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          docker build -f packaging/docker/Dockerfile -t "ghcr.io/${IMAGE_REPO}:${{ github.ref_name }}" .
+          echo "image=ghcr.io/${IMAGE_REPO}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build and push all-in-one OCI image
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: packaging/docker/Dockerfile
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:${{ needs.resolve-tag.outputs.tag }}
+            ${{ steps.meta.outputs.image }}:latest
+
+      - name: Attest OCI container image provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.meta.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
