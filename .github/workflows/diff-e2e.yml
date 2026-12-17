@@ -1,0 +1,32 @@
+name: Diff & Staged E2E
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  diff-staged-e2e:
+    name: Pillar-Aware Diff & Staged E2E (All 3 Engines)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build ephor CLI
+        run: cargo build --bin ephor
+
+      - name: Install pinned engines and sync offline npm OSV database
+        run: |
+          echo "EPHOR_CACHE_DIR=$RUNNER_TEMP/ephor-cache" >> "$GITHUB_ENV"
+          export EPHOR_CACHE_DIR="$RUNNER_TEMP/ephor-cache"
+          ./target/debug/ephor setup --skip-db
+          ./target/debug/ephor update --db-only --target tests/fixtures/sca/npm
+
+      - name: Run real-engine diff & staged E2E tests across all 3 pillars
+        env:
+          EPHOR_RUN_REAL_ENGINES: "1"
+        run: cargo test -p ephor-cli --test diff_staged_e2e
