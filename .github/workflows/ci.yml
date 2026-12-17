@@ -3,15 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "docs/**"
-      - "**.md"
-      - "LICENSE"
   pull_request:
-    paths-ignore:
-      - "docs/**"
-      - "**.md"
-      - "LICENSE"
 
 permissions:
   contents: read
@@ -21,8 +13,68 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  detect-changes:
+    name: Detect Code Changes
+    runs-on: ubuntu-latest
+    outputs:
+      code_changed: ${{ steps.filter.outputs.code_changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Classify changed files (docs-only vs code)
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          CURRENT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          ZERO_SHA="0000000000000000000000000000000000000000"
+          DIFF_ARGS=()
+          REASON=""
+
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            if git rev-parse --verify -q HEAD^1 >/dev/null && git rev-parse --verify -q HEAD^2 >/dev/null; then
+              DIFF_ARGS=(HEAD^1 HEAD)
+            else
+              REASON="merge parents unavailable on pull_request"
+            fi
+          elif [[ -n "${BEFORE_SHA}" && "${BEFORE_SHA}" != "${ZERO_SHA}" ]] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            DIFF_ARGS=("${BEFORE_SHA}" "${CURRENT_SHA}")
+          else
+            REASON="base commit unavailable on push"
+          fi
+
+          CODE_CHANGED="true"
+          if [[ ${#DIFF_ARGS[@]} -gt 0 ]]; then
+            FILE_COUNT=0
+            CODE_CHANGED="false"
+            while IFS= read -r -d '' file; do
+              FILE_COUNT=$((FILE_COUNT + 1))
+              if [[ "${file}" != docs/* && "${file}" != *.md && "${file}" != "LICENSE" ]]; then
+                CODE_CHANGED="true"
+                REASON="non-doc file changed: ${file}"
+                break
+              fi
+            done < <(git diff --no-renames --name-only -z "${DIFF_ARGS[@]}")
+
+            if [[ ${FILE_COUNT} -eq 0 ]]; then
+              CODE_CHANGED="true"
+              REASON="empty diff fallback"
+            elif [[ "${CODE_CHANGED}" == "false" ]]; then
+              REASON="all ${FILE_COUNT} changed file(s) are docs-only"
+            fi
+          fi
+
+          echo "code_changed=${CODE_CHANGED}" >> "${GITHUB_OUTPUT}"
+          echo "Classified code_changed=${CODE_CHANGED} (${REASON})"
+
   rust:
     name: Format, Clippy & Tests
+    needs: detect-changes
+    if: needs.detect-changes.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -38,6 +90,8 @@ jobs:
 
   cross-check:
     name: Build Check (${{ matrix.os }})
+    needs: detect-changes
+    if: needs.detect-changes.outputs.code_changed == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -50,3 +104,34 @@ jobs:
         with:
           key: cross-${{ matrix.os }}-${{ hashFiles('Cargo.toml') }}
       - run: cargo test --workspace
+
+  ci-gate:
+    name: CI Gate
+    needs: [detect-changes, rust, cross-check]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Evaluate required CI results
+        shell: bash
+        env:
+          DETECT_RESULT: ${{ needs.detect-changes.result }}
+          CODE_CHANGED: ${{ needs.detect-changes.outputs.code_changed }}
+          RUST_RESULT: ${{ needs.rust.result }}
+          CROSS_RESULT: ${{ needs.cross-check.result }}
+        run: |
+          set -euo pipefail
+          echo "detect-changes=${DETECT_RESULT}, code_changed=${CODE_CHANGED}, rust=${RUST_RESULT}, cross-check=${CROSS_RESULT}"
+          if [[ "${DETECT_RESULT}" != "success" ]]; then
+            echo "ERROR: detect-changes did not succeed (${DETECT_RESULT})." >&2
+            exit 1
+          fi
+          if [[ "${CODE_CHANGED}" == "false" ]]; then
+            echo "Docs-only change detected: skipping Rust & cross-OS checks."
+            exit 0
+          fi
+          if [[ "${RUST_RESULT}" != "success" || "${CROSS_RESULT}" != "success" ]]; then
+            echo "ERROR: Required CI job failed or was cancelled." >&2
+            exit 1
+          fi
+          echo "All required CI checks passed."
