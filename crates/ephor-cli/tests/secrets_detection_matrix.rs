@@ -1165,8 +1165,7 @@ fn curated_gitleaks_toml_declares_all_ten_required_rules_and_allowlist() {
 
     let expected_ids: BTreeSet<&str> = REQUIRED_RULE_IDS.iter().copied().collect();
     assert_eq!(
-        seen_ids,
-        expected_ids,
+        seen_ids, expected_ids,
         "curated gitleaks.toml rule IDs drifted from required contract"
     );
 }
@@ -1390,8 +1389,7 @@ fn verify_provider_matrix_json(target: &Path, cases: &[MatrixCase], probes: &[&s
         *expected_pairs.entry(key).or_insert(0) += 1;
     }
     assert_eq!(
-        actual_pairs,
-        expected_pairs,
+        actual_pairs, expected_pairs,
         "detected (file, rule_id) counts drifted from planted matrix"
     );
 }
@@ -1566,7 +1564,10 @@ fn real_gitleaks_suppresses_lockfiles_vendored_placeholders_and_near_misses() {
     populate_false_positive_lockfiles_and_vendored(repo.path());
     populate_false_positive_placeholders_and_near_misses(repo.path());
     run_git(repo.path(), &["add", "."]);
-    run_git(repo.path(), &["commit", "-m", "add allowlisted and near-miss inputs"]);
+    run_git(
+        repo.path(),
+        &["commit", "-m", "add allowlisted and near-miss inputs"],
+    );
 
     let output = run_ephor_secrets_scan(repo.path(), "json");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1719,7 +1720,10 @@ fn real_gitleaks_multi_commit_history_catches_introduced_replaced_and_deleted_se
         &format!("AWS_ACCESS_KEY_ID={initial_aws}\nGITLAB_TOKEN={initial_gitlab}\n"),
     );
     run_git(repo.path(), &["add", "deploy/rotated.env"]);
-    run_git(repo.path(), &["commit", "-m", "commit 1: introduce secrets"]);
+    run_git(
+        repo.path(),
+        &["commit", "-m", "commit 1: introduce secrets"],
+    );
     let sha_one = run_git(repo.path(), &["rev-parse", "HEAD"]);
 
     write_relative_file(
