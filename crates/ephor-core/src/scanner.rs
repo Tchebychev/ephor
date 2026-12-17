@@ -31,13 +31,20 @@ pub struct ScanRequest {
     pub offline: bool,
 }
 
+/// Distinguishes V1 external CLI adapters from future native Rust engines (Strangler Fig).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineKind {
+    ExternalAdapter,
+    Native,
+}
+
 /// Declares what a `Scanner` supports so the runner can schedule it accurately.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
     pub supports_offline: bool,
     pub supports_diff: bool,
     pub supports_staged: bool,
-    pub is_native: bool,
+    pub kind: EngineKind,
 }
 
 /// Errors returned by a `Scanner` adapter or native engine.

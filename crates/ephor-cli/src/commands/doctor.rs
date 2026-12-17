@@ -43,7 +43,10 @@ pub fn run(args: &DoctorArgs) -> ExitCode {
                     status.version.as_deref().unwrap_or("version unknown")
                 );
             } else {
-                println!("  [MISSING] {} — install on PATH or run `ephor setup`", status.tool);
+                println!(
+                    "  [MISSING] {} — install on PATH or run `ephor setup`",
+                    status.tool
+                );
             }
         }
     }

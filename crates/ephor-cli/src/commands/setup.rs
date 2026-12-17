@@ -13,17 +13,17 @@ pub fn run(args: &SetupArgs) -> ExitCode {
     let mut had_error = false;
     for tool in ToolId::all() {
         if let Some(existing) = resolver.resolve_binary(tool) {
-            println!("[OK] {} already available at {}", tool.display_name(), existing.display());
+            println!(
+                "[OK] {} already available at {}",
+                tool.display_name(),
+                existing.display()
+            );
             continue;
         }
 
         match installer.install_tool(tool) {
             Ok(path) => {
-                println!(
-                    "[INSTALLED] {} -> {}",
-                    tool.display_name(),
-                    path.display()
-                );
+                println!("[INSTALLED] {} -> {}", tool.display_name(), path.display());
             }
             Err(err) => {
                 eprintln!("[ERROR] {}: {err}", tool.display_name());

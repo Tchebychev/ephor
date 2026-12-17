@@ -80,14 +80,23 @@ mod tests {
     #[test]
     fn fail_closed_takes_precedence_unless_allow_partial() {
         let report = sample_report(&[], 1);
-        assert_eq!(evaluate_exit_code(&report, Severity::High, false), ExitCode::Error);
-        assert_eq!(evaluate_exit_code(&report, Severity::High, true), ExitCode::Clean);
+        assert_eq!(
+            evaluate_exit_code(&report, Severity::High, false),
+            ExitCode::Error
+        );
+        assert_eq!(
+            evaluate_exit_code(&report, Severity::High, true),
+            ExitCode::Clean
+        );
     }
 
     #[test]
     fn respects_severity_threshold() {
         let report = sample_report(&[Severity::Medium], 0);
-        assert_eq!(evaluate_exit_code(&report, Severity::High, false), ExitCode::Clean);
+        assert_eq!(
+            evaluate_exit_code(&report, Severity::High, false),
+            ExitCode::Clean
+        );
         assert_eq!(
             evaluate_exit_code(&report, Severity::Medium, false),
             ExitCode::FindingsDetected

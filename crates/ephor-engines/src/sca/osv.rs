@@ -4,7 +4,7 @@ use std::process::Command;
 
 use ephor_core::fingerprint::{compute_fingerprint, normalize_path};
 use ephor_core::model::{Finding, Location, Pillar, Remediation, Severity};
-use ephor_core::scanner::{Capabilities, EngineError, ScanMode, ScanRequest, Scanner};
+use ephor_core::scanner::{Capabilities, EngineError, EngineKind, ScanMode, ScanRequest, Scanner};
 use serde::Deserialize;
 
 /// V1 SCA adapter backed by `OSV-Scanner` (Apache 2.0, offline DB mode).
@@ -24,7 +24,7 @@ impl OsvAdapter {
 }
 
 impl Scanner for OsvAdapter {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "osv-scanner"
     }
 
@@ -37,7 +37,7 @@ impl Scanner for OsvAdapter {
             supports_offline: true,
             supports_diff: true,
             supports_staged: true,
-            is_native: false,
+            kind: EngineKind::ExternalAdapter,
         }
     }
 

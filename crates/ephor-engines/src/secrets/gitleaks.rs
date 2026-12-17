@@ -4,7 +4,7 @@ use std::process::Command;
 
 use ephor_core::fingerprint::{compute_fingerprint, normalize_path};
 use ephor_core::model::{Finding, Location, Pillar, Remediation, Severity};
-use ephor_core::scanner::{Capabilities, EngineError, ScanMode, ScanRequest, Scanner};
+use ephor_core::scanner::{Capabilities, EngineError, EngineKind, ScanMode, ScanRequest, Scanner};
 use serde::Deserialize;
 
 /// V1 Secrets adapter backed by `Gitleaks` (MIT, 100% offline).
@@ -25,7 +25,7 @@ impl GitleaksAdapter {
 }
 
 impl Scanner for GitleaksAdapter {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "gitleaks"
     }
 
@@ -38,7 +38,7 @@ impl Scanner for GitleaksAdapter {
             supports_offline: true,
             supports_diff: true,
             supports_staged: true,
-            is_native: false,
+            kind: EngineKind::ExternalAdapter,
         }
     }
 
@@ -134,8 +134,7 @@ pub fn parse_gitleaks_json(raw: &str) -> Result<Vec<Finding>, EngineError> {
         let file = normalize_path(&item.file);
         // Hash raw secret into the stable fingerprint so identical leaks deduplicate,
         // while keeping the plaintext secret completely out of emitted Finding fields.
-        let fingerprint =
-            compute_fingerprint(Pillar::Secrets, &item.rule_id, &file, &item.secret);
+        let fingerprint = compute_fingerprint(Pillar::Secrets, &item.rule_id, &file, &item.secret);
         let redacted = redact_secret(&item.secret);
 
         let mut metadata = BTreeMap::new();

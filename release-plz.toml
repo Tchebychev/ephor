@@ -1,0 +1,22 @@
+[workspace]
+# Publish to crates.io disabled until v0.1 public open-source launch.
+publish = false
+git_release_enable = false
+git_tag_enable = false
+changelog_update = false
+semver_check = true
+
+[[package]]
+name = "ephor-cli"
+changelog_update = true
+changelog_path = "./CHANGELOG.md"
+changelog_include = [
+    "ephor-core",
+    "ephor-engines",
+    "ephor-reporters",
+    "ephor-toolchain",
+]
+git_tag_enable = true
+git_tag_name = "v{{ version }}"
+git_release_enable = true
+git_release_name = "ephor v{{ version }}"
