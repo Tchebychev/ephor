@@ -256,7 +256,7 @@ exclude = [
     assert!(active_fps.contains(&"sca-ok"));
     assert!(active_fps.contains(&"sec-ok"));
     assert!(active_fps.contains(&"plug-ok"));
-    assert!(report.suppressed.is_empty());
+    assert_eq!(report.suppressed, Vec::new());
     assert_eq!(report.warnings.len(), 1);
     assert!(report.warnings[0].contains("[invalid-glob"));
 
@@ -420,7 +420,7 @@ fn honor_legacy_ignores_toggles_nosemgrep_and_gitleaks_allow() {
     );
     let strict_report = Runner.run(&scanners, &strict_opts);
     assert_eq!(strict_report.findings.len(), 4);
-    assert!(strict_report.suppressed.is_empty());
+    assert_eq!(strict_report.suppressed, Vec::new());
 
     let legacy_toml = "version = 1\n[suppressions]\nhonor_legacy_ignores = true";
     let legacy_cfg = Config::parse_toml(legacy_toml).expect("parse legacy config");
@@ -488,7 +488,7 @@ fn baseline_survives_line_shifts_and_catches_new_findings() {
         Some(loaded.clone()),
     );
     let shifted_report = Runner.run(&scanners, &shifted_opts);
-    assert!(shifted_report.findings.is_empty());
+    assert_eq!(shifted_report.findings, Vec::new());
     assert_eq!(shifted_report.suppressed.len(), 1);
     let suppressed = &shifted_report.suppressed[0];
     assert_eq!(suppressed.source, SuppressionSource::Baseline);

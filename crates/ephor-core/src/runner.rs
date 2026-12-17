@@ -374,7 +374,7 @@ mod tests {
         assert_eq!(report.findings.len(), 1);
         assert_eq!(report.findings[0].severity, Severity::Critical);
         assert_eq!(report.suppressed.len(), 1);
-        assert!(report.warnings.is_empty());
+        assert_eq!(report.warnings, Vec::<String>::new());
         assert_eq!(report.summary.engines_succeeded, 1);
         assert_eq!(report.summary.engines_failed, 1);
     }

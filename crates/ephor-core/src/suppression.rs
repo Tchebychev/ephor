@@ -123,11 +123,9 @@ pub fn check_finding_suppression(
     if idx < lines.len() {
         indices_to_check.push(idx);
     }
-    if idx > 0 && idx - 1 < lines.len() {
+    if idx > 0 && idx - 1 < lines.len() && is_comment_only_line(lines[idx - 1]) {
         indices_to_check.push(idx - 1);
     }
-
-    let mut expired_match: Option<SuppressionCheck> = None;
 
     for line_idx in indices_to_check {
         let Some(directive) = parse_line_suppression(lines[line_idx], honor_legacy) else {
@@ -137,16 +135,13 @@ pub fn check_finding_suppression(
             continue;
         }
         if directive.is_expired(today_ymd) {
-            if expired_match.is_none() {
-                let line = u32::try_from(line_idx + 1).unwrap_or(finding.location.start_line);
-                expired_match = Some(SuppressionCheck::Expired {
-                    rule_id: finding.rule_id.clone(),
-                    expires: directive.expires.unwrap_or_default(),
-                    file: finding.location.file.clone(),
-                    line,
-                });
-            }
-            continue;
+            let line = u32::try_from(line_idx + 1).unwrap_or(finding.location.start_line);
+            return SuppressionCheck::Expired {
+                rule_id: finding.rule_id.clone(),
+                expires: directive.expires.unwrap_or_default(),
+                file: finding.location.file.clone(),
+                line,
+            };
         }
 
         let source = if directive.legacy {
@@ -160,7 +155,18 @@ pub fn check_finding_suppression(
         return SuppressionCheck::Suppressed { source, reason };
     }
 
-    expired_match.unwrap_or(SuppressionCheck::None)
+    SuppressionCheck::None
+}
+
+fn is_comment_only_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    trimmed.starts_with('#')
+        || trimmed.starts_with("//")
+        || trimmed.starts_with("/*")
+        || trimmed.starts_with('*')
+        || trimmed.starts_with("--")
+        || trimmed.starts_with("<!--")
+        || trimmed.starts_with(';')
 }
 
 /// Returns today's UTC date formatted as `YYYY-MM-DD` without external date dependencies.

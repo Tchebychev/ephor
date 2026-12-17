@@ -92,7 +92,7 @@ mod tests {
             "**/dist/**".to_string(),
         ];
         let (matcher, warnings) = ExcludeMatcher::from_patterns(&patterns);
-        assert!(warnings.is_empty());
+        assert_eq!(warnings, Vec::<String>::new());
         assert!(!matcher.is_empty());
 
         assert!(matcher.is_excluded("vendor/a.go"));
@@ -111,7 +111,7 @@ mod tests {
     fn normalizes_windows_backslashes_and_dot_slash() {
         let patterns = vec!["**/vendor/**".to_string(), "*.min.js".to_string()];
         let (matcher, warnings) = ExcludeMatcher::from_patterns(&patterns);
-        assert!(warnings.is_empty());
+        assert_eq!(warnings, Vec::<String>::new());
 
         assert!(matcher.is_excluded(r"vendor\a.go"));
         assert!(matcher.is_excluded(r".\vendor\a.go"));
@@ -128,7 +128,7 @@ mod tests {
             "generated/**".to_string(),
         ];
         let (matcher, warnings) = ExcludeMatcher::from_patterns(&patterns);
-        assert!(warnings.is_empty());
+        assert_eq!(warnings, Vec::<String>::new());
 
         assert!(matcher.is_excluded("app.min.js"));
         assert!(matcher.is_excluded("web/static/app.min.js"));
@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn empty_matcher_excludes_nothing() {
         let (matcher, warnings) = ExcludeMatcher::from_patterns(&[]);
-        assert!(warnings.is_empty());
+        assert_eq!(warnings, Vec::<String>::new());
         assert!(matcher.is_empty());
         assert!(!matcher.is_excluded("vendor/a.go"));
         assert!(!matcher.is_excluded_under(Path::new("."), "vendor/a.go"));
