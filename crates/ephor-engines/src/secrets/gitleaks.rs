@@ -134,8 +134,7 @@ pub fn parse_gitleaks_json(raw: &str) -> Result<Vec<Finding>, EngineError> {
         let file = normalize_path(&item.file);
         // Hash raw secret into the stable fingerprint so identical leaks deduplicate,
         // while keeping the plaintext secret completely out of emitted Finding fields.
-        let fingerprint =
-            compute_fingerprint(Pillar::Secrets, &item.rule_id, &file, &item.secret);
+        let fingerprint = compute_fingerprint(Pillar::Secrets, &item.rule_id, &file, &item.secret);
         let redacted = redact_secret(&item.secret);
 
         let mut metadata = BTreeMap::new();

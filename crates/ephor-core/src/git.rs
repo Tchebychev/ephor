@@ -46,7 +46,10 @@ pub fn resolve_diff_scope(target: &Path, mode: &ScanMode) -> Result<Option<DiffS
     match mode {
         ScanMode::Full => Ok(None),
         ScanMode::Staged => {
-            let files = run_git_diff_names(target, &["diff", "--cached", "--name-only", "--diff-filter=ACMR"])?;
+            let files = run_git_diff_names(
+                target,
+                &["diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+            )?;
             let lockfiles_changed = files.iter().any(|f| is_sca_manifest_or_lockfile(f));
             Ok(Some(DiffScope {
                 changed_files: files,
@@ -57,7 +60,10 @@ pub fn resolve_diff_scope(target: &Path, mode: &ScanMode) -> Result<Option<DiffS
         }
         ScanMode::Diff { base_ref } => {
             let range = format!("{base_ref}...HEAD");
-            let files = run_git_diff_names(target, &["diff", "--name-only", "--diff-filter=ACMR", &range])?;
+            let files = run_git_diff_names(
+                target,
+                &["diff", "--name-only", "--diff-filter=ACMR", &range],
+            )?;
             let lockfiles_changed = files.iter().any(|f| is_sca_manifest_or_lockfile(f));
             Ok(Some(DiffScope {
                 changed_files: files,
@@ -70,7 +76,10 @@ pub fn resolve_diff_scope(target: &Path, mode: &ScanMode) -> Result<Option<DiffS
 }
 
 fn run_git_diff_names(target: &Path, args: &[&str]) -> Result<Vec<String>, GitError> {
-    let output = Command::new("git").current_dir(target).args(args).output()?;
+    let output = Command::new("git")
+        .current_dir(target)
+        .args(args)
+        .output()?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(GitError::CommandFailed(stderr));
@@ -91,7 +100,9 @@ mod tests {
 
     #[test]
     fn recognizes_v1_sca_lockfiles_and_manifests() {
-        assert!(is_sca_manifest_or_lockfile("services/api/package-lock.json"));
+        assert!(is_sca_manifest_or_lockfile(
+            "services/api/package-lock.json"
+        ));
         assert!(is_sca_manifest_or_lockfile(r"backend\uv.lock"));
         assert!(is_sca_manifest_or_lockfile("Cargo.lock"));
         assert!(is_sca_manifest_or_lockfile("pom.xml"));

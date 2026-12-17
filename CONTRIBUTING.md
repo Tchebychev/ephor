@@ -24,8 +24,18 @@ cargo test --workspace
 - Never log or serialize raw secret values in findings, logs, or test outputs.
 - Significant architectural changes require an ADR in [docs/adr/](./docs/adr/).
 
+## Git Workflow, Versioning & Releases
+
+`ephor` strictly follows four engineering standards (see [ADR 0004](./docs/adr/0004-workflow-semver-semantic-release.md)):
+
+- **Trunk Based Development**: `main` is always releasable. Work on short-lived branches (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`) merged via small PRs (squash merge). No long-lived `develop` or `release` branches.
+- **Conventional Commits**: Every commit on `main` and PR title must follow `<type>[optional scope][!]: <description>` (`feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `ci`, `build`, `perf`), enforced automatically in CI.
+- **SemVer 2.0.0**: Versions follow `MAJOR.MINOR.PATCH` (`feat:` -> minor, `fix:` -> patch, `!` / `BREAKING CHANGE:` -> major).
+- **Semantic Release (`release-plz`)**: Version bumps, `CHANGELOG.md`, `v*` Git tags, and GitHub Releases are automated from Conventional Commits on `main`. Never bump versions or tag releases manually.
+
 ## Pull Request Checklist
 
+- [ ] PR title follows Conventional Commits (`feat:`, `fix:`, `chore:`, etc.).
 - [ ] Formatting (`cargo fmt`) and lints (`cargo clippy`) pass with zero warnings.
 - [ ] New behavior is covered by focused unit or integration tests.
 - [ ] Rule changes include both TP and FP fixtures.
