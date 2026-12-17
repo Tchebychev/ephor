@@ -253,9 +253,9 @@ mod tests {
 
     #[derive(Debug, Default)]
     struct StubGitBackend {
-        full_calls: AtomicUsize,
-        diff_calls: AtomicUsize,
-        staged_calls: AtomicUsize,
+        full: AtomicUsize,
+        diff: AtomicUsize,
+        staged: AtomicUsize,
     }
 
     impl GitHistoryBackend for StubGitBackend {
@@ -269,7 +269,7 @@ mod tests {
             _target: &Path,
             _excludes: &ExcludeMatcher,
         ) -> Result<Vec<Finding>, EngineError> {
-            self.full_calls.fetch_add(1, Ordering::SeqCst);
+            self.full.fetch_add(1, Ordering::SeqCst);
             let aws = ["AK", "IA", "M7X4Q9K2P8R3T5V6"].concat();
             Ok(detector.scan_line("hist.env", 1, &format!("K={aws}"), Some("deadbeef")))
         }
@@ -282,7 +282,7 @@ mod tests {
             _diff_scope: Option<&DiffScope>,
             _excludes: &ExcludeMatcher,
         ) -> Result<Vec<Finding>, EngineError> {
-            self.diff_calls.fetch_add(1, Ordering::SeqCst);
+            self.diff.fetch_add(1, Ordering::SeqCst);
             Ok(Vec::new())
         }
 
@@ -292,7 +292,7 @@ mod tests {
             _target: &Path,
             _excludes: &ExcludeMatcher,
         ) -> Result<Vec<Finding>, EngineError> {
-            self.staged_calls.fetch_add(1, Ordering::SeqCst);
+            self.staged.fetch_add(1, Ordering::SeqCst);
             Ok(Vec::new())
         }
     }
@@ -318,7 +318,7 @@ mod tests {
             })
             .expect("full scan");
         assert_eq!(full.len(), 1);
-        assert_eq!(stub.full_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(stub.full.load(Ordering::SeqCst), 1);
 
         let _ = scanner
             .scan(&ScanRequest {
@@ -331,7 +331,7 @@ mod tests {
                 offline: true,
             })
             .expect("diff scan");
-        assert_eq!(stub.diff_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(stub.diff.load(Ordering::SeqCst), 1);
 
         let _ = scanner
             .scan(&ScanRequest {
@@ -342,7 +342,7 @@ mod tests {
                 offline: true,
             })
             .expect("staged scan");
-        assert_eq!(stub.staged_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(stub.staged.load(Ordering::SeqCst), 1);
 
         let _ = fs::remove_dir_all(&dir);
     }
