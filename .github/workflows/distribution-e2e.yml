@@ -1,0 +1,214 @@
+name: Distribution & Air-Gapped E2E
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-sarif-ci-e2e:
+    name: Air-Gapped Docker, SARIF 2.1.0 Schema & CI Integrations
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build air-gapped all-in-one OCI image
+        run: |
+          docker build -f packaging/docker/Dockerfile -t ephor:e2e .
+
+      - name: Verify offline readiness inside container (--network=none)
+        run: |
+          docker run --rm --network=none ephor:e2e doctor --json > /tmp/doctor.json
+          python3 - <<'PY'
+          import json
+          with open("/tmp/doctor.json", encoding="utf-8") as fh:
+              data = json.load(fh)
+          assert data["osv_db_present"] is True, f"OSV DB missing: {data}"
+          assert len(data["tools"]) == 3 and all(t["available"] for t in data["tools"]), data
+          print("Air-gapped doctor OK:", [t["tool"] for t in data["tools"]])
+          PY
+
+      - name: Prepare vulnerable and clean multi-pillar Git repositories
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, shutil, subprocess
+
+          def init_git(path):
+              subprocess.run(["git", "init", "-b", "main"], cwd=path, check=True)
+              subprocess.run(["git", "config", "user.name", "ephor-e2e"], cwd=path, check=True)
+              subprocess.run(["git", "config", "user.email", "e2e@ephor.local"], cwd=path, check=True)
+
+          vuln = "/tmp/ephor-airgap-vuln"
+          clean = "/tmp/ephor-airgap-clean"
+          for d in (vuln, clean):
+              shutil.rmtree(d, ignore_errors=True)
+              os.makedirs(d, exist_ok=True)
+
+          # Vulnerable fixture covering all 3 pillars (synthetic secret built dynamically)
+          os.makedirs(os.path.join(vuln, "src"), exist_ok=True)
+          with open(os.path.join(vuln, "src", "app.js"), "w", encoding="utf-8") as fh:
+              fh.write("function run(input) { return eval(input); }\n")
+          shutil.copy("tests/fixtures/sca/npm/package-lock.json", os.path.join(vuln, "package-lock.json"))
+          synthetic_key = "AKIA" + "IOSFODNN7" + "EPHOR12"
+          with open(os.path.join(vuln, "config.env"), "w", encoding="utf-8") as fh:
+              fh.write(f"AWS_ACCESS_KEY_ID={synthetic_key}\n")
+          init_git(vuln)
+          subprocess.run(["git", "add", "."], cwd=vuln, check=True)
+          subprocess.run(["git", "commit", "-m", "init vulnerable fixture"], cwd=vuln, check=True)
+
+          # Clean fixture across all 3 pillars
+          os.makedirs(os.path.join(clean, "src"), exist_ok=True)
+          with open(os.path.join(clean, "src", "app.js"), "w", encoding="utf-8") as fh:
+              fh.write("function run(input) { return JSON.parse(input); }\n")
+          shutil.copy("tests/fixtures/sca/clean/package-lock.json", os.path.join(clean, "package-lock.json"))
+          init_git(clean)
+          subprocess.run(["git", "add", "."], cwd=clean, check=True)
+          subprocess.run(["git", "commit", "-m", "init clean fixture"], cwd=clean, check=True)
+          PY
+
+      - name: Run air-gapped multi-pillar scans (--network=none) and verify exit codes
+        run: |
+          set -euo pipefail
+          set +e
+          docker run --rm --network=none \
+            -v /tmp/ephor-airgap-vuln:/workspace \
+            -w /workspace \
+            ephor:e2e \
+            scan . --offline --format sarif --output /workspace/ephor.sarif.json
+          VULN_CODE=$?
+          set -e
+          echo "Vulnerable scan exit code: ${VULN_CODE}"
+          test "${VULN_CODE}" -eq 1
+
+          docker run --rm --network=none \
+            -v /tmp/ephor-airgap-clean:/workspace \
+            -w /workspace \
+            ephor:e2e \
+            scan . --offline --format sarif --output /workspace/clean.sarif.json
+
+      - name: Validate emitted SARIF against official OASIS SARIF 2.1.0 JSON Schema
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet jsonschema pyyaml
+          curl -fsSL "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json" -o /tmp/sarif-2.1.0.schema.json
+          python3 - <<'PY'
+          import json
+          import jsonschema
+
+          with open("/tmp/sarif-2.1.0.schema.json", encoding="utf-8") as fh:
+              schema = json.load(fh)
+
+          for path, expect_findings in [
+              ("/tmp/ephor-airgap-vuln/ephor.sarif.json", True),
+              ("/tmp/ephor-airgap-clean/clean.sarif.json", False),
+          ]:
+              with open(path, encoding="utf-8") as fh:
+                  raw = fh.read()
+              doc = json.loads(raw)
+              jsonschema.validate(instance=doc, schema=schema)
+
+              # Verify GitHub Code Scanning ingestion invariants
+              run = doc["runs"][0]
+              driver = run["tool"]["driver"]
+              rules = driver["rules"]
+              results = run["results"]
+
+              if expect_findings:
+                  assert len(results) >= 3, f"expected >=3 findings across 3 pillars, got {len(results)}"
+                  pillars = {r["properties"]["pillar"] for r in results}
+                  assert pillars == {"sast", "sca", "secrets"}, f"missing pillars: {pillars}"
+                  synthetic_key = "AKIA" + "IOSFODNN7" + "EPHOR12"
+                  assert synthetic_key not in raw, "RAW SECRET LEAKED INTO SARIF!"
+              else:
+                  assert results == [], f"expected 0 findings on clean repo, got {results}"
+
+              rule_ids = [r["id"] for r in rules]
+              assert len(rule_ids) == len(set(rule_ids)), "duplicate SARIF rule IDs"
+              for rule in rules:
+                  assert rule["shortDescription"]["text"].strip()
+                  assert rule["help"]["text"].strip()
+                  score = float(rule["properties"]["security-severity"])
+                  assert 0.0 <= score <= 10.0
+
+              for res in results:
+                  idx = res["ruleIndex"]
+                  assert rules[idx]["id"] == res["ruleId"]
+                  assert res["partialFingerprints"].get("ephor/v1")
+                  phys = res["locations"][0]["physicalLocation"]
+                  uri = phys["artifactLocation"]["uri"]
+                  assert not uri.startswith("/") and "\\" not in uri, f"non-relative URI: {uri}"
+                  reg = phys["region"]
+                  assert reg["startLine"] >= 1
+                  if "endLine" in reg:
+                      assert reg["endLine"] >= reg["startLine"]
+                  if "startColumn" in reg:
+                      assert reg["startColumn"] >= 1
+
+              print(f"SARIF 2.1.0 schema & Code Scanning checks PASSED for {path} ({len(results)} results)")
+          PY
+
+      - name: Verify GitLab CI template and pre-commit hook end-to-end
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import yaml
+
+          with open("packaging/ci/gitlab-ci.yml", encoding="utf-8") as fh:
+              gitlab = yaml.safe_load(fh)
+          job = gitlab[".ephor_scan"]
+          assert job["artifacts"]["when"] == "always"
+          script_body = "\n".join(job["script"])
+          with open("/tmp/gitlab-ephor-script.sh", "w", encoding="utf-8") as out:
+              out.write(script_body + "\n")
+
+          with open(".pre-commit-hooks.yaml", encoding="utf-8") as fh:
+              hooks = yaml.safe_load(fh)
+          hook_ids = {h["id"]: h for h in hooks}
+          assert "ephor-staged" in hook_ids and "--staged" in hook_ids["ephor-staged"]["entry"]
+          assert "ephor-full" in hook_ids and "--offline" in hook_ids["ephor-full"]["entry"]
+          with open("/tmp/precommit-staged.sh", "w", encoding="utf-8") as out:
+              out.write("#!/bin/sh\nset -eu\n" + hook_ids["ephor-staged"]["entry"] + "\n")
+          print("GitLab CI template & pre-commit hook entries extracted OK")
+          PY
+
+          # Execute the exact GitLab CI `.ephor_scan` script inside the air-gapped container
+          docker run --rm --network=none \
+            --entrypoint /bin/sh \
+            -e EPHOR_TARGET=. \
+            -e EPHOR_FAIL_ON=high \
+            -e EPHOR_SARIF_OUTPUT=gitlab-e2e.sarif.json \
+            -v /tmp/ephor-airgap-clean:/workspace \
+            -v /tmp/gitlab-ephor-script.sh:/tmp/gitlab-ephor-script.sh:ro \
+            -w /workspace \
+            ephor:e2e \
+            /tmp/gitlab-ephor-script.sh
+          test -f /tmp/ephor-airgap-clean/gitlab-e2e.sarif.json
+
+          # Execute the exact pre-commit `ephor-staged` entry inside the air-gapped container
+          docker run --rm --network=none \
+            --entrypoint /bin/sh \
+            -v /tmp/ephor-airgap-clean:/workspace \
+            -v /tmp/precommit-staged.sh:/tmp/precommit-staged.sh:ro \
+            -w /workspace \
+            ephor:e2e \
+            /tmp/precommit-staged.sh
+
+      - name: Verify official GitHub Action (action.yml) end-to-end on clean fixture
+        uses: ./
+        with:
+          target: "tests/fixtures/sast/clean"
+          only: "sast"
+          fail-on: "high"
+          sarif-output: "action-test.sarif.json"
+          upload-sarif: "false"
+          network-none: "true"
+          image: "ephor:e2e"
+
+      - name: Assert GitHub Action emitted valid SARIF output
+        run: |
+          test -f action-test.sarif.json
+          python3 -c 'import json; d = json.load(open("action-test.sarif.json")); assert d["version"] == "2.1.0"; assert d["runs"][0]["results"] == []'

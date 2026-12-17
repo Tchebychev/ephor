@@ -4,16 +4,35 @@
     name: ghcr.io/tchebychev/ephor:latest
     entrypoint: [""]
   variables:
+    EPHOR_TARGET: "."
+    EPHOR_ONLY: ""
     EPHOR_FAIL_ON: "high"
+    EPHOR_BASELINE: ""
+    EPHOR_CONFIG: ""
+    EPHOR_ALLOW_PARTIAL: "false"
+    EPHOR_SARIF_OUTPUT: "ephor.sarif.json"
   script:
     - |
-      ARGS="scan . --fail-on ${EPHOR_FAIL_ON} --format sarif --output ephor.sarif.json"
-      if [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ]; then
-        ARGS="${ARGS} --diff ${CI_MERGE_REQUEST_DIFF_BASE_SHA}"
+      set -eu
+      set -- scan "${EPHOR_TARGET}" --offline --fail-on "${EPHOR_FAIL_ON}" --format sarif --output "${EPHOR_SARIF_OUTPUT}"
+      if [ -n "${EPHOR_ONLY:-}" ]; then
+        set -- "$@" --only "${EPHOR_ONLY}"
       fi
-      ephor ${ARGS}
+      if [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ]; then
+        set -- "$@" --diff "${CI_MERGE_REQUEST_DIFF_BASE_SHA}"
+      fi
+      if [ -n "${EPHOR_BASELINE:-}" ]; then
+        set -- "$@" --baseline "${EPHOR_BASELINE}"
+      fi
+      if [ -n "${EPHOR_CONFIG:-}" ]; then
+        set -- "$@" --config "${EPHOR_CONFIG}"
+      fi
+      if [ "${EPHOR_ALLOW_PARTIAL:-false}" = "true" ]; then
+        set -- "$@" --allow-partial
+      fi
+      ephor "$@"
   artifacts:
     when: always
     paths:
-      - ephor.sarif.json
+      - ${EPHOR_SARIF_OUTPUT}
     expire_in: 1 week

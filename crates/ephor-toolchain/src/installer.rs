@@ -134,6 +134,7 @@ impl ToolchainInstaller {
             .args([
                 "scan",
                 "source",
+                "--recursive",
                 "--offline-vulnerabilities",
                 "--download-offline-databases",
             ])
@@ -342,14 +343,23 @@ fn atomic_write_file(
 }
 
 const SEED_PACKAGE_LOCK: &str = concat!(
-    r#"{"name":"ephor-seed","lockfileVersion":3,"#,
-    r#""packages":{"node_modules/a":{"version":"0.0.1"}}}"#
+    r#"{"name":"ephor-seed","lockfileVersion":3,"packages":{"#,
+    r#""":{"name":"ephor-seed","version":"1.0.0"},"#,
+    r#""node_modules/lodash":{"version":"4.17.21"}}}"#
 );
 const SEED_POM_XML: &str = concat!(
     "<project><modelVersion>4.0.0</modelVersion>",
     "<groupId>dev.ephor</groupId><artifactId>seed</artifactId><version>0.0.1</version>",
-    "<dependencies><dependency><groupId>dev.ephor</groupId><artifactId>a</artifactId>",
-    "<version>0.0.1</version></dependency></dependencies></project>"
+    "<dependencies><dependency><groupId>org.apache.logging.log4j</groupId>",
+    "<artifactId>log4j-core</artifactId><version>2.23.1</version></dependency>",
+    "</dependencies></project>"
+);
+const SEED_CARGO_LOCK: &str = concat!(
+    "version = 3\n\n",
+    "[[package]]\nname = \"ephor-seed\"\nversion = \"0.1.0\"\n",
+    "dependencies = [\"regex\"]\n\n",
+    "[[package]]\nname = \"regex\"\nversion = \"1.10.4\"\n",
+    "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
 );
 
 #[derive(Debug)]
@@ -363,19 +373,21 @@ impl TempSeedDir {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let path = std::env::temp_dir().join(format!("ephor-osv-seed-{nonce}"));
-        fs::create_dir_all(&path)?;
+        for sub in ["npm", "pypi", "go", "maven", "cargo"] {
+            fs::create_dir_all(path.join(sub))?;
+        }
 
-        fs::write(path.join("package-lock.json"), SEED_PACKAGE_LOCK)?;
-        fs::write(path.join("requirements.txt"), "ephor-seed==0.0.1\n")?;
+        fs::write(path.join("npm").join("package-lock.json"), SEED_PACKAGE_LOCK)?;
         fs::write(
-            path.join("go.mod"),
-            "module example.com/ephor-seed\n\ngo 1.22\n\nrequire example.com/a v0.0.1\n",
+            path.join("pypi").join("requirements.txt"),
+            "urllib3==2.2.0\n",
         )?;
-        fs::write(path.join("pom.xml"), SEED_POM_XML)?;
         fs::write(
-            path.join("Cargo.lock"),
-            "version = 3\n\n[[package]]\nname = \"ephor-seed\"\nversion = \"0.0.1\"\n",
+            path.join("go").join("go.mod"),
+            "module example.com/ephor-seed\n\ngo 1.22\n\nrequire golang.org/x/text v0.14.0\n",
         )?;
+        fs::write(path.join("maven").join("pom.xml"), SEED_POM_XML)?;
+        fs::write(path.join("cargo").join("Cargo.lock"), SEED_CARGO_LOCK)?;
 
         Ok(Self { path })
     }
