@@ -128,7 +128,10 @@ mod tests {
         assert!(report.all_tools_available());
         assert!(report.osv_db_present);
         assert!(report.is_ready());
-        assert!(report.tools.iter().all(|t| t.source.as_deref() == Some("cache")));
+        assert!(report
+            .tools
+            .iter()
+            .all(|t| t.source.as_deref() == Some("cache")));
 
         let _ = fs::remove_dir_all(&dir);
     }

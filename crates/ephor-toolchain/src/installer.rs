@@ -460,10 +460,8 @@ mod tests {
     #[test]
     fn refuses_invalid_manifest_checksum_before_network() {
         let dir = temp_cache_dir("invalid-sum");
-        let installer = ToolchainInstaller::new(
-            ToolchainResolver::new(dir),
-            ToolchainManifest::default_v1(),
-        );
+        let installer =
+            ToolchainInstaller::new(ToolchainResolver::new(dir), ToolchainManifest::default_v1());
         let artifact = PinnedArtifact {
             tool: ToolId::OpenGrep,
             version: "2.2.0".to_string(),
