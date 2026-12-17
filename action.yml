@@ -6,9 +6,13 @@ branding:
 
 inputs:
   target:
-    description: "Directory to scan"
+    description: "Directory to scan relative to workspace root"
     required: false
     default: "."
+  only:
+    description: "Optional comma-separated pillar filter (sast,sca,secrets)"
+    required: false
+    default: ""
   diff:
     description: "Optional Git base ref for PR diff mode (e.g., origin/main)"
     required: false
@@ -17,28 +21,111 @@ inputs:
     description: "Minimum severity to fail the build (critical, high, medium, low, info)"
     required: false
     default: "high"
+  baseline:
+    description: "Optional path to a baseline JSON file"
+    required: false
+    default: ""
+  config:
+    description: "Optional path to ephor.toml"
+    required: false
+    default: ""
+  allow-partial:
+    description: "Allow partial scan results when an engine fails (default: false, fail-closed)"
+    required: false
+    default: "false"
   sarif-output:
     description: "Path where SARIF 2.1.0 output will be written"
     required: false
     default: "ephor.sarif.json"
+  upload-sarif:
+    description: "Upload generated SARIF report to GitHub Code Scanning (requires security-events: write)"
+    required: false
+    default: "true"
+  network-none:
+    description: "Run the container strictly air-gapped with --network=none (default: true)"
+    required: false
+    default: "true"
   image:
     description: "ephor all-in-one container image"
     required: false
     default: "ghcr.io/tchebychev/ephor:latest"
 
+outputs:
+  sarif-file:
+    description: "Path to the emitted SARIF 2.1.0 report"
+    value: ${{ inputs.sarif-output }}
+  exit-code:
+    description: "Exit code returned by ephor (0 = clean, 1 = findings >= fail-on, 2 = error)"
+    value: ${{ steps.scan.outputs.exit_code }}
+
 runs:
   using: "composite"
   steps:
     - name: Run ephor scan
+      id: scan
       shell: bash
+      env:
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_ONLY: ${{ inputs.only }}
+        INPUT_DIFF: ${{ inputs.diff }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_ALLOW_PARTIAL: ${{ inputs.allow-partial }}
+        INPUT_SARIF_OUTPUT: ${{ inputs.sarif-output }}
+        INPUT_NETWORK_NONE: ${{ inputs.network-none }}
+        INPUT_IMAGE: ${{ inputs.image }}
       run: |
         set -euo pipefail
-        ARGS=("scan" "${{ inputs.target }}" "--fail-on" "${{ inputs.fail-on }}" "--format" "sarif" "--output" "${{ inputs.sarif-output }}")
-        if [[ -n "${{ inputs.diff }}" ]]; then
-          ARGS+=("--diff" "${{ inputs.diff }}")
+        DOCKER_ARGS=("run" "--rm" "-v" "${GITHUB_WORKSPACE}:/workspace" "-w" "/workspace")
+        if [[ "${INPUT_NETWORK_NONE}" == "true" ]]; then
+          DOCKER_ARGS+=("--network=none")
         fi
-        docker run --rm \
-          -v "${GITHUB_WORKSPACE}:/workspace" \
-          -w /workspace \
-          "${{ inputs.image }}" \
-          "${ARGS[@]}"
+
+        SCAN_ARGS=("scan" "${INPUT_TARGET}" "--offline" "--fail-on" "${INPUT_FAIL_ON}" "--format" "sarif" "--output" "${INPUT_SARIF_OUTPUT}")
+        if [[ -n "${INPUT_ONLY}" ]]; then
+          SCAN_ARGS+=("--only" "${INPUT_ONLY}")
+        fi
+        if [[ -n "${INPUT_DIFF}" ]]; then
+          SCAN_ARGS+=("--diff" "${INPUT_DIFF}")
+        fi
+        if [[ -n "${INPUT_BASELINE}" ]]; then
+          SCAN_ARGS+=("--baseline" "${INPUT_BASELINE}")
+        fi
+        if [[ -n "${INPUT_CONFIG}" ]]; then
+          SCAN_ARGS+=("--config" "${INPUT_CONFIG}")
+        fi
+        if [[ "${INPUT_ALLOW_PARTIAL}" == "true" ]]; then
+          SCAN_ARGS+=("--allow-partial")
+        fi
+
+        set +e
+        docker "${DOCKER_ARGS[@]}" "${INPUT_IMAGE}" "${SCAN_ARGS[@]}"
+        RAW_CODE=$?
+        set -e
+        if [[ "${RAW_CODE}" -eq 0 || "${RAW_CODE}" -eq 1 ]]; then
+          CODE="${RAW_CODE}"
+        else
+          CODE=2
+        fi
+        echo "exit_code=${CODE}" >> "${GITHUB_OUTPUT}"
+        if [[ -f "${INPUT_SARIF_OUTPUT}" ]]; then
+          echo "sarif_exists=true" >> "${GITHUB_OUTPUT}"
+        else
+          echo "sarif_exists=false" >> "${GITHUB_OUTPUT}"
+        fi
+
+    - name: Upload SARIF to GitHub Code Scanning
+      if: ${{ always() && inputs.upload-sarif == 'true' && steps.scan.outputs.sarif_exists == 'true' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.sarif-output }}
+        category: ephor
+
+    - name: Enforce ephor exit code
+      if: always()
+      shell: bash
+      env:
+        EPHOR_EXIT_CODE: ${{ steps.scan.outputs.exit_code }}
+      run: |
+        exit "${EPHOR_EXIT_CODE:-2}"

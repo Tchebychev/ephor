@@ -1,7 +1,7 @@
 - id: ephor-staged
   name: ephor (staged diff)
   description: Run offline SAST, SCA, and secret scanning on staged changes.
-  entry: ephor scan . --staged
+  entry: ephor scan . --staged --offline
   language: system
   pass_filenames: false
   always_run: true
@@ -9,7 +9,7 @@
 - id: ephor-full
   name: ephor (full repository)
   description: Run full offline SAST, SCA, and secret scan across the repository.
-  entry: ephor scan .
+  entry: ephor scan . --offline
   language: system
   pass_filenames: false
   stages: [manual]
