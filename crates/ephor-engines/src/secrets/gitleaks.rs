@@ -11,10 +11,10 @@ use ephor_core::scanner::{
 };
 use serde::Deserialize;
 
-const REDACTED_MARKER: &str = "[REDACTED]";
+pub use crate::secrets::redaction::redact_secret;
+use crate::secrets::redaction::{scrub_secret, REDACTED_MARKER, REMEDIATION_SUMMARY};
+
 const MAX_STDERR_CHARS: usize = 512;
-const REMEDIATION_SUMMARY: &str =
-    "Revoke and rotate the exposed credential, then purge it from source control history.";
 
 const SECRET_PREFIXES: &[&str] = &[
     "AKIA",
@@ -453,39 +453,6 @@ const fn hex_nibble(byte: u8) -> Option<u8> {
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
     }
-}
-
-/// Redacts a secret value so raw credentials never appear in terminal, JSON, or SARIF reports.
-///
-/// Short tokens (12 characters or fewer), PEM or `PuTTY` key headers, URLs (credentialed or
-/// webhook), and Azure SAS tokens are replaced entirely with `[REDACTED]`. Longer tokens expose
-/// at most 2-4 prefix characters and no suffix.
-pub fn redact_secret(secret: &str) -> String {
-    let trimmed = secret.trim();
-    let upper = trimmed.to_ascii_uppercase();
-    let chars: Vec<char> = trimmed.chars().collect();
-    if chars.len() <= 12
-        || upper.starts_with("-----BEGIN")
-        || upper.contains("PRIVATE KEY")
-        || upper.contains("PUTTY-USER-KEY-FILE")
-        || trimmed.contains("://")
-        || (upper.contains("SV=20") && upper.contains("&SIG="))
-    {
-        return REDACTED_MARKER.to_string();
-    }
-
-    let prefix_len = if chars.len() <= 16 { 2 } else { 4 };
-    let prefix: String = chars[..prefix_len].iter().collect();
-    format!("{prefix}***REDACTED***")
-}
-
-fn scrub_secret(text: &str, raw_secret: &str, replacement: &str) -> String {
-    let trimmed = raw_secret.trim();
-    if trimmed.is_empty() {
-        return text.to_string();
-    }
-    text.replace(raw_secret, replacement)
-        .replace(trimmed, replacement)
 }
 
 fn sanitize_stderr(stderr: &str) -> String {
