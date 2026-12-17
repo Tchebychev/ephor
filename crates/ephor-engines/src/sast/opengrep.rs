@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output};
 
 use ephor_core::fingerprint::{compute_fingerprint, normalize_path};
 use ephor_core::model::{Finding, Location, Pillar, Remediation, Severity};
-use ephor_core::scanner::{Capabilities, EngineError, EngineKind, ScanMode, ScanRequest, Scanner};
+use ephor_core::scanner::{
+    Capabilities, DiffScope, EngineError, EngineKind, ScanMode, ScanRequest, Scanner,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -94,17 +97,43 @@ impl Scanner for OpenGrepAdapter {
             }
         })?;
 
-        handle_command_output(&output)
+        let findings = handle_command_output(&output, Some(&request.target))?;
+        match (&request.mode, &request.diff_scope) {
+            (ScanMode::Diff { .. } | ScanMode::Staged, Some(diff_scope)) => {
+                Ok(filter_findings_by_diff_scope(findings, diff_scope))
+            }
+            _ => Ok(findings),
+        }
     }
 }
 
-fn handle_command_output(output: &Output) -> Result<Vec<Finding>, EngineError> {
+/// Filters SAST findings to retain only those overlapping changed hunks in `diff_scope`.
+pub fn filter_findings_by_diff_scope(
+    findings: Vec<Finding>,
+    diff_scope: &DiffScope,
+) -> Vec<Finding> {
+    findings
+        .into_iter()
+        .filter(|finding| {
+            diff_scope.overlaps_changed_lines(
+                &finding.location.file,
+                finding.location.start_line,
+                finding.location.end_line,
+            )
+        })
+        .collect()
+}
+
+fn handle_command_output(
+    output: &Output,
+    target: Option<&Path>,
+) -> Result<Vec<Finding>, EngineError> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let status = output.status;
 
     if status.success() {
-        return parse_opengrep_json(&stdout);
+        return parse_opengrep_json_with_target(&stdout, target);
     }
 
     // OpenGrep exits 0 on normal scans, 1 when findings fail an --error gate, and >= 2 on
@@ -114,7 +143,7 @@ fn handle_command_output(output: &Output) -> Result<Vec<Finding>, EngineError> {
         return Err(EngineError::ExecutionFailed(msg));
     }
 
-    let parsed = parse_opengrep_json(&stdout);
+    let parsed = parse_opengrep_json_with_target(&stdout, target);
     if status.code() == Some(1) {
         return parsed.map_err(|err| wrap_exit_error(status, err));
     }
@@ -244,6 +273,13 @@ struct OpenGrepExtra {
 }
 
 pub fn parse_opengrep_json(raw: &str) -> Result<Vec<Finding>, EngineError> {
+    parse_opengrep_json_with_target(raw, None)
+}
+
+fn parse_opengrep_json_with_target(
+    raw: &str,
+    target: Option<&Path>,
+) -> Result<Vec<Finding>, EngineError> {
     if raw.trim().is_empty() {
         return Ok(Vec::new());
     }
@@ -261,7 +297,7 @@ pub fn parse_opengrep_json(raw: &str) -> Result<Vec<Finding>, EngineError> {
     let mut findings = Vec::with_capacity(parsed.results.len());
     for item in parsed.results {
         let severity = map_severity(&item.extra.severity);
-        let file = normalize_path(&item.path);
+        let file = relativize_file_path(&item.path, target);
         let metadata = extract_metadata(&item.extra.metadata);
         let remediation = extract_remediation(&item.extra);
         let snippet = item.extra.lines.filter(|s| s.trim() != "requires login");
@@ -290,6 +326,60 @@ pub fn parse_opengrep_json(raw: &str) -> Result<Vec<Finding>, EngineError> {
     }
 
     Ok(findings)
+}
+
+fn relativize_file_path(raw_file: &str, target: Option<&Path>) -> String {
+    let normalized_file = normalize_path(raw_file);
+    let Some(target_path) = target else {
+        return normalized_file;
+    };
+
+    if let Some(rel) = strip_normalized_prefix(&normalized_file, target_path) {
+        return rel;
+    }
+
+    if let Some(rel) = canonical_relative_path(raw_file, target_path) {
+        return rel;
+    }
+
+    normalized_file
+}
+
+fn strip_normalized_prefix(normalized_file: &str, target_path: &Path) -> Option<String> {
+    let raw_target = target_path.to_string_lossy();
+    let normalized_target = normalize_path(&raw_target);
+    let trimmed_target = normalized_target.trim_end_matches('/');
+    if trimmed_target.is_empty() || trimmed_target == "." {
+        return None;
+    }
+
+    let prefix = format!("{trimmed_target}/");
+    let stripped = normalized_file.strip_prefix(&prefix);
+    if let Some(rel) = stripped.filter(|rel| !rel.is_empty()) {
+        return Some(rel.to_string());
+    }
+
+    if cfg!(windows) {
+        let matched = normalized_file
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(&prefix));
+        if matched {
+            let rest = &normalized_file[prefix.len()..];
+            if !rest.is_empty() {
+                return Some(rest.to_string());
+            }
+        }
+    }
+
+    None
+}
+
+fn canonical_relative_path(raw_file: &str, target_path: &Path) -> Option<String> {
+    let canon_target = fs::canonicalize(target_path).ok()?;
+    let canon_file = fs::canonicalize(raw_file).ok()?;
+    let rel = canon_file.strip_prefix(&canon_target).ok()?;
+    let rel_str = normalize_path(&rel.to_string_lossy());
+    (!rel_str.is_empty()).then_some(rel_str)
 }
 
 fn collect_fatal_errors(errors: &[OpenGrepError]) -> Vec<String> {
@@ -572,5 +662,78 @@ mod tests {
             .scan(&request)
             .expect_err("missing binary must fail");
         assert!(matches!(err, EngineError::MissingBinary { .. }));
+    }
+
+    #[test]
+    fn filters_findings_by_diff_scope_and_drops_untouched_legacy_lines() {
+        let raw = r#"{
+          "results": [
+            {
+              "check_id": "sast.js.no-eval",
+              "path": "/workspace/repo/src/app.js",
+              "start": { "line": 2, "col": 10 },
+              "end": { "line": 2, "col": 21 },
+              "extra": {
+                "message": "Legacy eval on untouched line.",
+                "severity": "ERROR",
+                "lines": "eval(legacyExpr);"
+              }
+            },
+            {
+              "check_id": "sast.js.xss-innerhtml",
+              "path": "/workspace/repo/src/app.js",
+              "start": { "line": 17, "col": 3 },
+              "end": { "line": 18, "col": 24 },
+              "extra": {
+                "message": "New XSS overlapping changed hunk.",
+                "severity": "ERROR",
+                "lines": "el.innerHTML = html;"
+              }
+            },
+            {
+              "check_id": "sast.js.no-eval",
+              "path": "/workspace/repo/src/untouched.js",
+              "start": { "line": 18, "col": 3 },
+              "end": { "line": 18, "col": 16 },
+              "extra": {
+                "message": "Unmodified file finding.",
+                "severity": "ERROR",
+                "lines": "eval(other);"
+              }
+            }
+          ]
+        }"#;
+
+        let target = Path::new("/workspace/repo");
+        let parsed = parse_opengrep_json_with_target(raw, Some(target)).expect("must parse");
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].location.file, "src/app.js");
+        assert_eq!(parsed[1].location.file, "src/app.js");
+        assert_eq!(parsed[2].location.file, "src/untouched.js");
+
+        let mut changed_lines = BTreeMap::new();
+        changed_lines.insert("src/app.js".to_string(), vec![(18, 20)]);
+        let scope = DiffScope {
+            changed_files: vec!["src/app.js".to_string()],
+            changed_lines,
+            ..DiffScope::default()
+        };
+
+        let filtered = filter_findings_by_diff_scope(parsed, &scope);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].rule_id, "sast.js.xss-innerhtml");
+        assert_eq!(filtered[0].location.file, "src/app.js");
+        assert_eq!(filtered[0].location.start_line, 17);
+    }
+
+    #[test]
+    fn relativizes_windows_and_posix_paths_against_target() {
+        let win_root = Path::new(r"C:\dev\repo");
+        let win_rel = relativize_file_path(r"C:\dev\repo\src\app.js", Some(win_root));
+        assert_eq!(win_rel, "src/app.js");
+
+        let posix_root = Path::new("/srv/repo");
+        let posix_rel = relativize_file_path("/srv/repo/web/view.js", Some(posix_root));
+        assert_eq!(posix_rel, "web/view.js");
     }
 }

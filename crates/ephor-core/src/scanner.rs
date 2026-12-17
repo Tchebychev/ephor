@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use thiserror::Error;
 
+use crate::fingerprint::normalize_path;
 use crate::model::{Finding, Pillar};
 
 /// Scanning mode controlling full repository vs PR diff vs pre-commit staged analysis.
@@ -16,9 +18,35 @@ pub enum ScanMode {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiffScope {
     pub changed_files: Vec<String>,
+    pub changed_lines: BTreeMap<String, Vec<(u32, u32)>>,
+    pub changed_lockfiles: Vec<String>,
     pub lockfiles_changed: bool,
+    pub base_ref: Option<String>,
     pub git_range: Option<String>,
     pub staged: bool,
+}
+
+impl DiffScope {
+    /// Returns `true` when `[start_line, end_line.unwrap_or(start_line)]` overlaps
+    /// any added or modified line range recorded for `file`.
+    pub fn overlaps_changed_lines(
+        &self,
+        file: &str,
+        start_line: u32,
+        end_line: Option<u32>,
+    ) -> bool {
+        let normalized = normalize_path(file);
+        let Some(ranges) = self.changed_lines.get(&normalized) else {
+            return false;
+        };
+        let finding_end = end_line.unwrap_or(start_line).max(start_line);
+        for &(hunk_start, hunk_end) in ranges {
+            if start_line <= hunk_end && finding_end >= hunk_start {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// Input context passed to every `Scanner` implementation.

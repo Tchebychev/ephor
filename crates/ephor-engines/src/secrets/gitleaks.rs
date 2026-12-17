@@ -1,11 +1,14 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ephor_core::fingerprint::{compute_fingerprint, normalize_path};
 use ephor_core::model::{Finding, Location, Pillar, Remediation, Severity};
-use ephor_core::scanner::{Capabilities, EngineError, EngineKind, ScanMode, ScanRequest, Scanner};
+use ephor_core::scanner::{
+    Capabilities, DiffScope, EngineError, EngineKind, ScanMode, ScanRequest, Scanner,
+};
 use serde::Deserialize;
 
 const REDACTED_MARKER: &str = "[REDACTED]";
@@ -110,16 +113,29 @@ impl GitleaksAdapter {
         log_opts: Option<&str>,
         staged: bool,
     ) -> Result<Vec<Finding>, EngineError> {
-        let mut args = vec![OsString::from("git"), OsString::from(target)];
-        if staged {
-            args.push(OsString::from("--staged"));
-        }
-        if let Some(range) = log_opts {
-            args.push(OsString::from("--log-opts"));
-            args.push(OsString::from(range));
-        }
+        let args = build_git_args(target, log_opts, staged);
         self.execute_gitleaks(&args, target)
     }
+}
+
+fn build_git_args(target: &Path, log_opts: Option<&str>, staged: bool) -> Vec<OsString> {
+    let mut args = vec![OsString::from("git"), OsString::from(target)];
+    if staged {
+        args.push(OsString::from("--staged"));
+    }
+    if let Some(range) = log_opts {
+        args.push(OsString::from("--log-opts"));
+        args.push(OsString::from(range));
+    }
+    args
+}
+
+fn resolve_diff_git_range(base_ref: &str, diff_scope: Option<&DiffScope>) -> String {
+    diff_scope
+        .and_then(|scope| scope.git_range.as_deref())
+        .map(str::trim)
+        .filter(|range| !range.is_empty())
+        .map_or_else(|| format!("{base_ref}..HEAD"), ToString::to_string)
 }
 
 impl Scanner for GitleaksAdapter {
@@ -153,11 +169,7 @@ impl Scanner for GitleaksAdapter {
             }
             ScanMode::Staged => self.scan_git(&request.target, None, true),
             ScanMode::Diff { base_ref } => {
-                let range = request
-                    .diff_scope
-                    .as_ref()
-                    .and_then(|s| s.git_range.clone())
-                    .unwrap_or_else(|| format!("{base_ref}..HEAD"));
+                let range = resolve_diff_git_range(base_ref, request.diff_scope.as_ref());
                 self.scan_git(&request.target, Some(&range), false)
             }
         }
@@ -195,7 +207,7 @@ fn parse_gitleaks_json_with_target(
     target: Option<&Path>,
 ) -> Result<Vec<Finding>, EngineError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed == "null" {
+    if trimmed.is_empty() || trimmed == "null" || trimmed == "[]" {
         return Ok(Vec::new());
     }
 
@@ -399,20 +411,52 @@ fn relativize_file_path(raw_file: &str, target: Option<&Path>) -> String {
         return normalized_file;
     };
 
+    if let Some(rel) = strip_normalized_prefix(&normalized_file, target_path) {
+        return rel;
+    }
+
+    if let Some(rel) = canonical_relative_path(raw_file, target_path) {
+        return rel;
+    }
+
+    normalized_file
+}
+
+fn strip_normalized_prefix(normalized_file: &str, target_path: &Path) -> Option<String> {
     let raw_target = target_path.to_string_lossy();
     let normalized_target = normalize_path(&raw_target);
     let trimmed_target = normalized_target.trim_end_matches('/');
     if trimmed_target.is_empty() || trimmed_target == "." {
-        return normalized_file;
+        return None;
     }
 
     let prefix = format!("{trimmed_target}/");
     let stripped = normalized_file.strip_prefix(&prefix);
-    if let Some(relative) = stripped.filter(|rel| !rel.is_empty()) {
-        return relative.to_string();
+    if let Some(rel) = stripped.filter(|rel| !rel.is_empty()) {
+        return Some(rel.to_string());
     }
 
-    normalized_file
+    if cfg!(windows) {
+        let matched = normalized_file
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(&prefix));
+        if matched {
+            let rest = &normalized_file[prefix.len()..];
+            if !rest.is_empty() {
+                return Some(rest.to_string());
+            }
+        }
+    }
+
+    None
+}
+
+fn canonical_relative_path(raw_file: &str, target_path: &Path) -> Option<String> {
+    let canon_target = fs::canonicalize(target_path).ok()?;
+    let canon_file = fs::canonicalize(raw_file).ok()?;
+    let rel = canon_file.strip_prefix(&canon_target).ok()?;
+    let rel_str = normalize_path(&rel.to_string_lossy());
+    (!rel_str.is_empty()).then_some(rel_str)
 }
 
 fn merge_findings(dir_findings: Vec<Finding>, history_findings: Vec<Finding>) -> Vec<Finding> {
@@ -686,5 +730,54 @@ mod tests {
         assert!(!cleaned.contains("S3cr3tValu3"));
         assert!(!cleaned.contains("\x1b["));
         assert!(cleaned.contains("plain ok"));
+    }
+
+    #[test]
+    fn builds_git_args_for_diff_range_and_staged_modes() {
+        let target = Path::new("/tmp/repo");
+
+        let diff_args = build_git_args(target, Some("main..HEAD"), false);
+        assert_eq!(
+            diff_args,
+            vec![
+                OsString::from("git"),
+                OsString::from("/tmp/repo"),
+                OsString::from("--log-opts"),
+                OsString::from("main..HEAD"),
+            ]
+        );
+
+        let staged_args = build_git_args(target, None, true);
+        assert_eq!(
+            staged_args,
+            vec![
+                OsString::from("git"),
+                OsString::from("/tmp/repo"),
+                OsString::from("--staged"),
+            ]
+        );
+
+        let scope = DiffScope {
+            git_range: Some("origin/main..HEAD".to_string()),
+            ..DiffScope::default()
+        };
+        let explicit = resolve_diff_git_range("main", Some(&scope));
+        assert_eq!(explicit, "origin/main..HEAD");
+        assert_eq!(resolve_diff_git_range("main", None), "main..HEAD");
+
+        let blank_scope = DiffScope {
+            git_range: Some("   ".to_string()),
+            ..DiffScope::default()
+        };
+        let fallback = resolve_diff_git_range("main", Some(&blank_scope));
+        assert_eq!(fallback, "main..HEAD");
+    }
+
+    #[test]
+    fn handles_empty_diff_and_staged_outputs_cleanly() {
+        for raw in ["", "   \n", "null", "[]", " [] \n"] {
+            let parsed = parse_gitleaks_json(raw).expect("empty output must succeed");
+            assert_eq!(parsed, Vec::<Finding>::new());
+        }
     }
 }
