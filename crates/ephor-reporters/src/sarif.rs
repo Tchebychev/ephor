@@ -218,6 +218,7 @@ mod tests {
             }],
             suppressed: Vec::new(),
             outcomes: Vec::new(),
+            warnings: Vec::new(),
             summary: ScanSummary {
                 total_active: 1,
                 ..ScanSummary::default()

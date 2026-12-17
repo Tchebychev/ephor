@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Core canonical model, policy engine, baselines, suppressions, and runner for ephor."
 
 [dependencies]
+globset.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
