@@ -4,7 +4,7 @@ use std::process::Command;
 
 use ephor_core::fingerprint::{compute_fingerprint, normalize_path};
 use ephor_core::model::{Finding, Location, Pillar, Severity};
-use ephor_core::scanner::{Capabilities, EngineError, ScanMode, ScanRequest, Scanner};
+use ephor_core::scanner::{Capabilities, EngineError, EngineKind, ScanMode, ScanRequest, Scanner};
 use serde::Deserialize;
 
 /// V1 SAST adapter backed by `OpenGrep` (LGPL-2.1, offline-capable).
@@ -34,7 +34,7 @@ impl Scanner for OpenGrepAdapter {
             supports_offline: true,
             supports_diff: true,
             supports_staged: true,
-            is_native: false,
+            kind: EngineKind::ExternalAdapter,
         }
     }
 

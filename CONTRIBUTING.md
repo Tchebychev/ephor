@@ -32,6 +32,7 @@ cargo test --workspace
 - **Conventional Commits**: Every commit on `main` and PR title must follow `<type>[optional scope][!]: <description>` (`feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `ci`, `build`, `perf`), enforced automatically in CI.
 - **SemVer 2.0.0**: Versions follow `MAJOR.MINOR.PATCH` (`feat:` -> minor, `fix:` -> patch, `!` / `BREAKING CHANGE:` -> major).
 - **Semantic Release (`release-plz`)**: Version bumps, `CHANGELOG.md`, `v*` Git tags, and GitHub Releases are automated from Conventional Commits on `main`. Never bump versions or tag releases manually.
+- **Standardized PR Format**: Follow [.github/PULL_REQUEST_TEMPLATE.md](./.github/PULL_REQUEST_TEMPLATE.md) on every PR: Conventional Commit title (≤ 72 chars), **Context & Motivation** (linking `Closes #N` / `Refs #N`), behavioral **Changes**, concrete **Verification**, and **Risk & Compatibility** (breaking changes + offline/security impact). Keep PRs focused on a single vertical slice.
 
 ## Pull Request Checklist
 

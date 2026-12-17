@@ -30,6 +30,7 @@ pub enum Commands {
 }
 
 #[derive(Debug, Args)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct ScanArgs {
     /// Target directory to scan.
     #[arg(default_value = ".")]

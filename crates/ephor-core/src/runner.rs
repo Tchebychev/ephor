@@ -201,7 +201,7 @@ mod tests {
 
     use super::*;
     use crate::model::{Location, Severity};
-    use crate::scanner::{Capabilities, ScanMode};
+    use crate::scanner::{Capabilities, EngineKind, ScanMode};
 
     struct FakeScanner {
         name: &'static str,
@@ -224,7 +224,7 @@ mod tests {
                 supports_offline: true,
                 supports_diff: true,
                 supports_staged: true,
-                is_native: true,
+                kind: EngineKind::Native,
             }
         }
 

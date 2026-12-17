@@ -3,7 +3,7 @@ use std::process::Command;
 
 use ephor_core::fingerprint::{compute_fingerprint, normalize_path};
 use ephor_core::model::{Finding, Location, Pillar, Severity};
-use ephor_core::scanner::{Capabilities, EngineError, ScanRequest, Scanner};
+use ephor_core::scanner::{Capabilities, EngineError, EngineKind, ScanRequest, Scanner};
 use serde::Deserialize;
 
 /// Level-3 extensibility adapter: runs any external CLI command emitting SARIF 2.1.0 on stdout.
@@ -38,7 +38,7 @@ impl Scanner for SarifCliPlugin {
             supports_offline: true,
             supports_diff: false,
             supports_staged: false,
-            is_native: false,
+            kind: EngineKind::ExternalAdapter,
         }
     }
 

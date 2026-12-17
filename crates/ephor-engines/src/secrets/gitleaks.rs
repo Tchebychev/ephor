@@ -4,7 +4,7 @@ use std::process::Command;
 
 use ephor_core::fingerprint::{compute_fingerprint, normalize_path};
 use ephor_core::model::{Finding, Location, Pillar, Remediation, Severity};
-use ephor_core::scanner::{Capabilities, EngineError, ScanMode, ScanRequest, Scanner};
+use ephor_core::scanner::{Capabilities, EngineError, EngineKind, ScanMode, ScanRequest, Scanner};
 use serde::Deserialize;
 
 /// V1 Secrets adapter backed by `Gitleaks` (MIT, 100% offline).
@@ -38,7 +38,7 @@ impl Scanner for GitleaksAdapter {
             supports_offline: true,
             supports_diff: true,
             supports_staged: true,
-            is_native: false,
+            kind: EngineKind::ExternalAdapter,
         }
     }
 
