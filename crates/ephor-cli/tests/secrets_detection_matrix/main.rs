@@ -4,6 +4,7 @@ mod cases_false_positives;
 mod cases_messaging_saas;
 mod cases_payments_ai;
 mod cases_vcs_cicd;
+mod native_parity;
 mod toml_contract;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,10 +31,10 @@ use toml_contract::{assert_curated_gitleaks_toml_contract, REQUIRED_RULE_IDS};
 static MATRIX_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug)]
-struct TempDirGuard(PathBuf);
+pub(crate) struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
-    fn new(prefix: &str) -> Self {
+    pub(crate) fn new(prefix: &str) -> Self {
         let seq = MATRIX_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
         let nonce = SystemTime::now()
@@ -45,7 +46,7 @@ impl TempDirGuard {
         Self(path)
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -57,8 +58,8 @@ impl Drop for TempDirGuard {
 }
 
 #[derive(Debug)]
-struct StaticSecretsScanner {
-    findings: Vec<Finding>,
+pub(crate) struct StaticSecretsScanner {
+    pub(crate) findings: Vec<Finding>,
 }
 
 impl Scanner for StaticSecretsScanner {
@@ -120,13 +121,13 @@ pub fn join(parts: &[&str]) -> String {
     parts.concat()
 }
 
-fn workspace_root() -> PathBuf {
+pub(crate) fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
 }
 
-fn workspace_rules_dir() -> PathBuf {
+pub(crate) fn workspace_rules_dir() -> PathBuf {
     workspace_root().join("rules")
 }
 
@@ -149,7 +150,7 @@ fn run_git(repo: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-fn init_temp_git_repo(prefix: &str) -> TempDirGuard {
+pub(crate) fn init_temp_git_repo(prefix: &str) -> TempDirGuard {
     let repo = TempDirGuard::new(prefix);
     run_git(repo.path(), &["init"]);
     run_git(repo.path(), &["config", "user.name", "Ephor Matrix"]);
@@ -158,7 +159,7 @@ fn init_temp_git_repo(prefix: &str) -> TempDirGuard {
     repo
 }
 
-fn run_ephor_secrets_scan(target: &Path, format: &str, extra_args: &[&str]) -> Output {
+pub(crate) fn run_ephor_secrets_scan(target: &Path, format: &str, extra_args: &[&str]) -> Output {
     let bin = env!("CARGO_BIN_EXE_ephor");
     let rules_dir = workspace_rules_dir();
     Command::new(bin)
@@ -171,7 +172,7 @@ fn run_ephor_secrets_scan(target: &Path, format: &str, extra_args: &[&str]) -> O
         .expect("execute ephor scan --only secrets")
 }
 
-fn build_full_matrix_cases() -> Vec<MatrixCase> {
+pub(crate) fn build_full_matrix_cases() -> Vec<MatrixCase> {
     let mut cases = Vec::new();
     cases.extend(cases_cloud::cloud_cases());
     cases.extend(cases_vcs_cicd::vcs_cicd_cases());
@@ -181,7 +182,7 @@ fn build_full_matrix_cases() -> Vec<MatrixCase> {
     cases
 }
 
-fn write_matrix_repo(repo_root: &Path, cases: &[MatrixCase]) {
+pub(crate) fn write_matrix_repo(repo_root: &Path, cases: &[MatrixCase]) {
     let mut grouped: BTreeMap<&'static str, Vec<&str>> = BTreeMap::new();
     for case in cases {
         grouped
@@ -196,7 +197,7 @@ fn write_matrix_repo(repo_root: &Path, cases: &[MatrixCase]) {
     }
 }
 
-fn format_file_wrapper(rel: &str, lines: &[&str]) -> String {
+pub(crate) fn format_file_wrapper(rel: &str, lines: &[&str]) -> String {
     let body = lines.join("\n");
     let path = Path::new(rel);
     if path
@@ -238,7 +239,7 @@ fn format_file_wrapper(rel: &str, lines: &[&str]) -> String {
     }
 }
 
-fn assert_no_plaintext_leaked(output: &str, cases: &[MatrixCase], format_name: &str) {
+pub(crate) fn assert_no_plaintext_leaked(output: &str, cases: &[MatrixCase], format_name: &str) {
     for case in cases {
         assert!(
             !output.contains(&case.raw_secret),
@@ -255,7 +256,7 @@ fn assert_no_plaintext_leaked(output: &str, cases: &[MatrixCase], format_name: &
     }
 }
 
-fn assert_valid_sha256_hex(fp: &str) {
+pub(crate) fn assert_valid_sha256_hex(fp: &str) {
     assert_eq!(fp.len(), 64, "fingerprint must be 64 hex chars, got '{fp}'");
     assert!(
         fp.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
