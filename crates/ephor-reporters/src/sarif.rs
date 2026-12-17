@@ -359,7 +359,9 @@ mod tests {
                 remediation: Some(Remediation {
                     summary: "Use parameterized SQL queries.".to_string(),
                     fixed_version: None,
-                    reference_url: Some("https://cwe.mitre.org/data/definitions/89.html".to_string()),
+                    reference_url: Some(
+                        "https://cwe.mitre.org/data/definitions/89.html".to_string(),
+                    ),
                 }),
                 metadata,
             }],
@@ -382,8 +384,8 @@ mod tests {
         let first_result = &parsed["runs"][0]["results"][0];
         assert_eq!(first_result["ruleIndex"], 0);
         assert_eq!(first_result["level"], "error");
-        let artifact_uri = &first_result["locations"][0]["physicalLocation"]["artifactLocation"]
-            ["uri"];
+        let artifact_uri =
+            &first_result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"];
         assert_eq!(artifact_uri, "src/app.py");
         assert_eq!(first_result["partialFingerprints"]["ephor/v1"], "deadbeef");
     }

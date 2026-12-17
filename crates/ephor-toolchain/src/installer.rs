@@ -377,7 +377,10 @@ impl TempSeedDir {
             fs::create_dir_all(path.join(sub))?;
         }
 
-        fs::write(path.join("npm").join("package-lock.json"), SEED_PACKAGE_LOCK)?;
+        fs::write(
+            path.join("npm").join("package-lock.json"),
+            SEED_PACKAGE_LOCK,
+        )?;
         fs::write(
             path.join("pypi").join("requirements.txt"),
             "urllib3==2.2.0\n",
