@@ -57,7 +57,7 @@ pub fn run_doctor(resolver: &ToolchainResolver, rules_dir: Option<&Path>) -> Doc
     let osv_db_dir = resolver.osv_db_dir();
     let osv_db_present = osv_db_dir
         .read_dir()
-        .map_or(false, |mut entries| entries.next().is_some());
+        .is_ok_and(|mut entries| entries.next().is_some());
 
     DoctorReport {
         cache_dir: resolver.cache_dir().display().to_string(),

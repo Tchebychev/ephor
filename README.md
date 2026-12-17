@@ -18,7 +18,7 @@
 ## Quick Start
 
 ```bash
-# Build from source (requires Rust 1.80+)
+# Build from source (requires Rust 1.82+)
 cargo build --release
 
 # Verify local engines and offline databases
