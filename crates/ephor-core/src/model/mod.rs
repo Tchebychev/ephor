@@ -41,7 +41,9 @@ impl FromStr for Pillar {
             "sast" => Ok(Self::Sast),
             "sca" => Ok(Self::Sca),
             "secrets" | "secret" => Ok(Self::Secrets),
-            other => Err(format!("unknown pillar: '{other}' (expected sast, sca, or secrets)")),
+            other => Err(format!(
+                "unknown pillar: '{other}' (expected sast, sca, or secrets)"
+            )),
         }
     }
 }

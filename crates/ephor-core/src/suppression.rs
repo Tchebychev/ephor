@@ -176,7 +176,8 @@ mod tests {
 
     #[test]
     fn parses_ephor_ignore_with_reason_and_expiry() {
-        let line = r#"# ephor:ignore[sast.py.sql-injection] reason="Static query" expires="2027-06-01""#;
+        let line =
+            r#"# ephor:ignore[sast.py.sql-injection] reason="Static query" expires="2027-06-01""#;
         let parsed = parse_line_suppression(line, false).expect("must parse");
         assert_eq!(parsed.rule_id, "sast.py.sql-injection");
         assert_eq!(parsed.reason.as_deref(), Some("Static query"));
