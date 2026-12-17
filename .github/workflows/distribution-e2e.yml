@@ -3,10 +3,22 @@ name: Distribution & Air-Gapped E2E
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+      - "LICENSE"
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+      - "LICENSE"
 
 permissions:
   contents: read
+
+concurrency:
+  group: distribution-e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   docker-sarif-ci-e2e:
