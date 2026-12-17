@@ -1,0 +1,14 @@
+rules:
+  - id: sast.java.unsafe-deserialization
+    languages: [java]
+    severity: ERROR
+    message: "Avoid calling ObjectInputStream.readObject() or XMLDecoder.readObject() on untrusted streams; prefer safe structured formats such as JSON."
+    pattern-either:
+      - pattern: new ObjectInputStream($STREAM).readObject()
+      - pattern: (ObjectInputStream $OIS).readObject()
+      - pattern: new XMLDecoder($STREAM).readObject()
+      - pattern: (XMLDecoder $DEC).readObject()
+    metadata:
+      cwe: "CWE-502"
+      confidence: HIGH
+      category: security

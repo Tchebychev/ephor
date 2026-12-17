@@ -1,0 +1,33 @@
+name: SAST E2E
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  sast-e2e:
+    name: Curated SAST Rules & Real OpenGrep E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build ephor CLI
+        run: cargo build --bin ephor
+
+      - name: Install OpenGrep via ephor setup
+        run: |
+          echo "EPHOR_CACHE_DIR=$HOME/.cache/ephor" >> "$GITHUB_ENV"
+          EPHOR_CACHE_DIR="$HOME/.cache/ephor" ./target/debug/ephor setup --tool opengrep --skip-db
+
+      - name: Validate curated SAST rule packs
+        run: "$HOME/.cache/ephor/bin/opengrep" --test rules/sast/
+
+      - name: Run real OpenGrep SAST E2E tests
+        env:
+          EPHOR_RUN_REAL_ENGINES: "1"
+        run: cargo test -p ephor-cli --test sast_e2e

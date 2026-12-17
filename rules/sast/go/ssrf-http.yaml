@@ -1,0 +1,25 @@
+rules:
+  - id: sast.go.ssrf-http
+    languages: [go]
+    severity: ERROR
+    message: "Avoid passing untrusted dynamic URLs to net/http requests without validating against a host allowlist; this enables SSRF."
+    pattern-either:
+      - patterns:
+          - pattern: http.Get($URL)
+          - pattern-not: http.Get("...")
+      - patterns:
+          - pattern: http.Head($URL)
+          - pattern-not: http.Head("...")
+      - patterns:
+          - pattern: http.Post($URL, ...)
+          - pattern-not: http.Post("...", ...)
+      - patterns:
+          - pattern: http.NewRequest($METHOD, $URL, ...)
+          - pattern-not: http.NewRequest($METHOD, "...", ...)
+      - patterns:
+          - pattern: http.NewRequestWithContext($CTX, $METHOD, $URL, ...)
+          - pattern-not: http.NewRequestWithContext($CTX, $METHOD, "...", ...)
+    metadata:
+      cwe: "CWE-918"
+      confidence: HIGH
+      category: security

@@ -10,3 +10,4 @@ rules:
     metadata:
       cwe: "CWE-89"
       confidence: HIGH
+      category: security

@@ -1,0 +1,14 @@
+rules:
+  - id: sast.go.weak-hash
+    languages: [go]
+    severity: WARNING
+    message: "MD5 and SHA-1 are cryptographically weak hash algorithms; use crypto/sha256 or stronger."
+    pattern-either:
+      - pattern: md5.New()
+      - pattern: md5.Sum(...)
+      - pattern: sha1.New()
+      - pattern: sha1.Sum(...)
+    metadata:
+      cwe: "CWE-328"
+      confidence: HIGH
+      category: security
