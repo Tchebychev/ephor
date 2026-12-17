@@ -48,13 +48,13 @@ pub fn run_doctor(resolver: &ToolchainResolver, rules_dir: Option<&Path>) -> Doc
         .map(|tool| {
             let pinned_version = manifest.find(tool, target).map(|a| a.version.clone());
             match resolver.resolve_binary_with_source(tool) {
-                Some(resolved) => {
-                    let version = probe_version(&resolved.path, tool);
+                Some(found) => {
+                    let version = probe_version(&found.path, tool);
                     ToolStatus {
                         tool: tool.display_name().to_string(),
                         available: true,
-                        source: Some(resolved.source.as_str().to_string()),
-                        path: Some(resolved.path.display().to_string()),
+                        source: Some(found.source.as_str().to_string()),
+                        path: Some(found.path.display().to_string()),
                         version,
                         pinned_version,
                     }

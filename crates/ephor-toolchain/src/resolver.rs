@@ -144,11 +144,11 @@ mod tests {
         fs::write(&exe_path, b"stub").expect("write stub binary");
 
         let resolver = ToolchainResolver::new(dir.clone());
-        let resolved = resolver
+        let found = resolver
             .resolve_binary_with_source(ToolId::Gitleaks)
             .expect("must resolve cached binary");
-        assert_eq!(resolved.source, BinarySource::Cache);
-        assert_eq!(resolved.path, exe_path);
+        assert_eq!(found.source, BinarySource::Cache);
+        assert_eq!(found.path, exe_path);
 
         let _ = fs::remove_dir_all(&dir);
     }
