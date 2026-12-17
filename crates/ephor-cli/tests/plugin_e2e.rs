@@ -393,7 +393,9 @@ fn assert_governance_sarif_output(repo: &Path) {
         "Custom SQL Injection"
     );
 
-    let results = sarif["runs"][0]["results"].as_array().expect("sarif results");
+    let results = sarif["runs"][0]["results"]
+        .as_array()
+        .expect("sarif results");
     assert_eq!(results.len(), 1);
     assert_eq!(results[0]["ruleId"], "custom.sqli");
     assert_eq!(results[0]["properties"]["engine"], "mock-gov-plugin");
