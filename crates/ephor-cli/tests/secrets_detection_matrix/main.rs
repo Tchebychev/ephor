@@ -150,7 +150,7 @@ fn run_git(repo: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-fn init_temp_git_repo(prefix: &str) -> TempDirGuard {
+pub(crate) fn init_temp_git_repo(prefix: &str) -> TempDirGuard {
     let repo = TempDirGuard::new(prefix);
     run_git(repo.path(), &["init"]);
     run_git(repo.path(), &["config", "user.name", "Ephor Matrix"]);
@@ -159,7 +159,7 @@ fn init_temp_git_repo(prefix: &str) -> TempDirGuard {
     repo
 }
 
-fn run_ephor_secrets_scan(target: &Path, format: &str, extra_args: &[&str]) -> Output {
+pub(crate) fn run_ephor_secrets_scan(target: &Path, format: &str, extra_args: &[&str]) -> Output {
     let bin = env!("CARGO_BIN_EXE_ephor");
     let rules_dir = workspace_rules_dir();
     Command::new(bin)
@@ -182,7 +182,7 @@ pub(crate) fn build_full_matrix_cases() -> Vec<MatrixCase> {
     cases
 }
 
-fn write_matrix_repo(repo_root: &Path, cases: &[MatrixCase]) {
+pub(crate) fn write_matrix_repo(repo_root: &Path, cases: &[MatrixCase]) {
     let mut grouped: BTreeMap<&'static str, Vec<&str>> = BTreeMap::new();
     for case in cases {
         grouped

@@ -17,8 +17,8 @@ use crate::cases_false_positives::populate_false_positive_corpus;
 use crate::toml_contract::REQUIRED_RULE_IDS;
 use crate::{
     assert_no_plaintext_leaked, assert_valid_sha256_hex, build_full_matrix_cases,
-    format_file_wrapper, join, workspace_root, workspace_rules_dir, MatrixCase,
-    StaticSecretsScanner, TempDirGuard,
+    format_file_wrapper, init_temp_git_repo, join, run_ephor_secrets_scan, workspace_root,
+    workspace_rules_dir, write_matrix_repo, MatrixCase, StaticSecretsScanner, TempDirGuard,
 };
 
 fn load_native_detector() -> NativeSecretsDetector {
@@ -152,12 +152,27 @@ fn native_detector_matches_gitleaks_sha256_fingerprints_across_all_80_rules() {
         .iter()
         .enumerate()
         .map(|(idx, case)| {
+            // `secrets.generic.database-url` matches up to `@host[:port]` (excluding `/db`).
+            let captured = if case.rule_id == "secrets.generic.database-url" {
+                if let Some(at_pos) = case.raw_secret.find('@') {
+                    let host_part = &case.raw_secret[at_pos..];
+                    host_part
+                        .find('/')
+                        .map_or(case.raw_secret.as_str(), |slash| {
+                            &case.raw_secret[..at_pos + slash]
+                        })
+                } else {
+                    case.raw_secret.as_str()
+                }
+            } else {
+                case.raw_secret.as_str()
+            };
             serde_json::json!({
                 "RuleID": case.rule_id,
                 "Description": "Synthetic parity item",
                 "File": case.file,
                 "StartLine": idx + 1,
-                "Secret": case.raw_secret,
+                "Secret": captured,
             })
         })
         .collect();
@@ -171,6 +186,42 @@ fn native_detector_matches_gitleaks_sha256_fingerprints_across_all_80_rules() {
     assert_eq!(
         native_fps, gitleaks_fps,
         "native detector SHA-256 fingerprints must match Gitleaks 1-to-1 for baseline continuity"
+    );
+}
+
+#[test]
+fn native_detector_matches_real_gitleaks_binary_fingerprints_1_to_1() {
+    if std::env::var("EPHOR_RUN_REAL_ENGINES").as_deref() != Ok("1") {
+        return;
+    }
+
+    let detector = load_native_detector();
+    let cases = build_full_matrix_cases();
+    let files = group_matrix_files(&cases);
+
+    let mut native_fps: BTreeSet<String> = BTreeSet::new();
+    for (rel, content) in &files {
+        for finding in detector.scan_buffer(rel, content, None) {
+            native_fps.insert(finding.fingerprint);
+        }
+    }
+
+    let repo = init_temp_git_repo("ephor-native-vs-gitleaks-parity");
+    write_matrix_repo(repo.path(), &cases);
+    let out = run_ephor_secrets_scan(repo.path(), "json", &[]);
+    assert_eq!(out.status.code(), Some(1));
+
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).expect("parse real JSON");
+    let real_gitleaks_fps: BTreeSet<String> = doc["findings"]
+        .as_array()
+        .expect("findings array")
+        .iter()
+        .map(|f| f["fingerprint"].as_str().expect("fingerprint").to_string())
+        .collect();
+
+    assert_eq!(
+        native_fps, real_gitleaks_fps,
+        "native Rust detector fingerprints drifted from real Gitleaks 8.30.1 binary"
     );
 }
 
