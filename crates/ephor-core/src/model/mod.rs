@@ -185,6 +185,8 @@ pub struct ScanReport {
     pub findings: Vec<Finding>,
     pub suppressed: Vec<SuppressedFinding>,
     pub outcomes: Vec<EngineOutcome>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
     pub summary: ScanSummary,
 }
 

@@ -69,6 +69,7 @@ mod tests {
             findings,
             suppressed: Vec::new(),
             outcomes: Vec::new(),
+            warnings: Vec::new(),
             summary: ScanSummary {
                 total_active: severities.len(),
                 engines_failed: failed_engines,
