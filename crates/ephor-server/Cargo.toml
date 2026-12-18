@@ -31,8 +31,10 @@ ephor-core.workspace = true
 ephor-engines.workspace = true
 flate2.workspace = true
 hex = "0.4"
+http = "1"
 http-body-util = "0.1"
 ipnet = "2.11"
+openidconnect = { version = "4.1", default-features = false }
 regex.workspace = true
 reqwest = { version = "0.13", default-features = false, features = [
     "rustls-no-provider",
@@ -77,7 +79,11 @@ zeroize = "1.8"
 
 [dev-dependencies]
 ephor-server = { path = ".", features = ["test-support"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rand = "0.8"
 rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }
+rsa = { version = "0.9", features = ["pem"] }
 rustls-pki-types = "1"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 

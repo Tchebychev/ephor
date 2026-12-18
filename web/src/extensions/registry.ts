@@ -1,12 +1,14 @@
 import type { ComponentType } from "react";
 import type { LucideIcon } from "lucide-react";
-import { Building2, FolderKanban, KeyRound, ScrollText } from "lucide-react";
+import { Building2, FolderKanban, KeyRound, ScrollText, Shield } from "lucide-react";
 
 import type { AuthMeResponse, AuthModeStatus, Organization, RbacRole } from "../types/domain";
 import { OrganizationsTeamsTab } from "../components/admin/OrganizationsTeamsTab";
 import { ProjectsTab } from "../components/admin/ProjectsTab";
 import { ApiTokensTab } from "../components/admin/ApiTokensTab";
 import { AuditLogTab } from "../components/admin/AuditLogTab";
+import { SsoOidcTab } from "../components/admin/SsoOidcTab";
+import { OidcLoginButtons } from "../components/auth/OidcLoginButtons";
 
 /**
  * Props injected into every Admin tab module registered in `ADMIN_TABS`.
@@ -76,6 +78,21 @@ export const ADMIN_TABS: AdminTabDefinition[] = [
     minRole: "admin",
     component: AuditLogTab,
   },
+  {
+    id: "sso",
+    label: "SSO (OIDC)",
+    shortLabel: "SSO",
+    icon: Shield,
+    minRole: "admin",
+    component: SsoOidcTab,
+  },
 ];
 
-export const AUTH_PROVIDER_EXTENSIONS: AuthProviderExtension[] = [];
+export const AUTH_PROVIDER_EXTENSIONS: AuthProviderExtension[] = [
+  {
+    id: "oidc",
+    label: "SSO (OIDC)",
+    isEnabled: (modes) => modes.oidc_enabled,
+    component: OidcLoginButtons,
+  },
+];

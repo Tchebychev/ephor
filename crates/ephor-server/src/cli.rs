@@ -244,6 +244,26 @@ pub struct ServeArgs {
         default_value_t = DEFAULT_WORKER_LEASE_TIMEOUT_SECS
     )]
     pub worker_lease_timeout_secs: i64,
+
+    /// Active AEAD encryption key (`[key_id:]<base64-32-bytes>`) for integration & SSO secrets.
+    #[arg(long, env = "EPHOR_ENCRYPTION_KEY")]
+    pub encryption_key: Option<String>,
+
+    /// Comma-separated AEAD encryption/decryption keys (`v2:<b64>,v1:<b64>`) for rotation.
+    #[arg(long, env = "EPHOR_ENCRYPTION_KEYS")]
+    pub encryption_keys: Option<String>,
+
+    /// Optional PEM CA certificate bundle path trusted for outbound HTTPS/OIDC requests.
+    #[arg(long, env = "EPHOR_EXTRA_CA_CERTS")]
+    pub extra_ca_certs: Option<PathBuf>,
+
+    /// Comma-separated admin-allowlisted private CIDRs/IPs for outbound HTTP/OIDC requests.
+    #[arg(long, env = "EPHOR_SSRF_ALLOWED_CIDRS", value_delimiter = ',')]
+    pub ssrf_allowed_cidrs: Vec<String>,
+
+    /// Comma-separated admin-allowlisted exact hostnames (`host` or `host:port`) for outbound HTTP/OIDC requests.
+    #[arg(long, env = "EPHOR_SSRF_ALLOWED_HOSTS", value_delimiter = ',')]
+    pub ssrf_allowed_hosts: Vec<String>,
 }
 
 impl fmt::Debug for ServeArgs {
@@ -280,6 +300,17 @@ impl fmt::Debug for ServeArgs {
             .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("worker_poll_interval_ms", &self.worker_poll_interval_ms)
             .field("worker_lease_timeout_secs", &self.worker_lease_timeout_secs)
+            .field(
+                "encryption_key",
+                &self.encryption_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "encryption_keys",
+                &self.encryption_keys.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("extra_ca_certs", &self.extra_ca_certs)
+            .field("ssrf_allowed_cidrs", &self.ssrf_allowed_cidrs)
+            .field("ssrf_allowed_hosts", &self.ssrf_allowed_hosts)
             .finish()
     }
 }
@@ -360,6 +391,34 @@ impl Cli {
     }
 }
 
+fn parse_optional_keyring(args: &ServeArgs) -> ServerResult<Option<KeyRing>> {
+    let has_enc_key = args
+        .encryption_key
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_enc_keys = args
+        .encryption_keys
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_enc_key || has_enc_keys {
+        Ok(Some(KeyRing::from_config(
+            args.encryption_key.as_deref(),
+            args.encryption_keys.as_deref(),
+        )?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn trim_non_empty_list(values: &[String]) -> Vec<String> {
+    values
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+#[allow(clippy::too_many_lines)]
 fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<ServerConfig> {
     let bootstrap_org_slug = args.bootstrap_org_slug.trim().to_string();
     if bootstrap_org_slug.is_empty() {
@@ -438,6 +497,13 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         .map(str::to_string);
 
     let web_dir = args.web_dir.clone().filter(|p| !p.as_os_str().is_empty());
+    let keyring = parse_optional_keyring(args)?;
+    let extra_ca_certs_path = args
+        .extra_ca_certs
+        .clone()
+        .filter(|p| !p.as_os_str().is_empty());
+    let ssrf_allowed_cidrs = trim_non_empty_list(&args.ssrf_allowed_cidrs);
+    let ssrf_allowed_hosts = trim_non_empty_list(&args.ssrf_allowed_hosts);
 
     Ok(ServerConfig {
         role: args.role,
@@ -464,5 +530,9 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         max_ingestion_bytes: args.max_ingestion_bytes,
         worker_poll_interval: Duration::from_millis(args.worker_poll_interval_ms.max(10)),
         worker_lease_timeout_secs: args.worker_lease_timeout_secs,
+        keyring,
+        extra_ca_certs_path,
+        ssrf_allowed_cidrs,
+        ssrf_allowed_hosts,
     })
 }

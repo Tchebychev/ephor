@@ -1,5 +1,6 @@
 //! Pluggable authentication boundary (`AuthProvider`), local Argon2id provider, and identity resolution.
 
+pub mod oidc;
 pub mod password;
 pub mod rate_limit;
 pub mod session;

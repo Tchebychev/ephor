@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 
+use crate::auth::oidc::{OidcCache, DEFAULT_JWKS_MIN_REFRESH_INTERVAL};
 use crate::auth::rate_limit::LoginRateLimiter;
 use crate::auth::{AuthModeStatus, LocalAuthProvider};
 use crate::config::{
@@ -13,7 +14,10 @@ use crate::config::{
     DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_INGESTION_BYTES, DEFAULT_SESSION_ABSOLUTE_TTL_SECS,
     DEFAULT_SESSION_SLIDING_TTL_SECS,
 };
+use crate::crypto::KeyRing;
 use crate::db::Organization;
+use crate::error::{ApiResult, ServerError, ServerResult};
+use crate::net::{OutboundHttpClient, OutboundHttpConfig, ProxyMode, RedirectMode, SsrfPolicy};
 
 /// Shared state cloned across HTTP request handlers.
 #[derive(Debug, Clone)]
@@ -38,18 +42,84 @@ pub struct AppState {
     pub session_sliding_ttl: Duration,
     /// Hard maximum session duration.
     pub session_absolute_ttl: Duration,
-    /// Optional canonical public base URL for CSRF `Origin` checks.
+    /// Optional canonical public base URL for CSRF `Origin` checks and OIDC callback URLs.
     pub public_base_url: Option<String>,
     /// Optional directory containing the built Web Console SPA assets.
     pub web_dir: Option<PathBuf>,
+    /// Optional rotatable AEAD encryption keyring for SSO/integration secrets.
+    pub keyring: Option<Arc<KeyRing>>,
+    /// SSRF-hardened, air-gapped `rustls` outbound HTTP client for OIDC/SCM/webhook calls.
+    pub outbound_http: Arc<OutboundHttpClient>,
+    /// Bounded in-memory OIDC Discovery & JWKS cache with rate-limited unknown-`kid` re-fetch.
+    pub oidc_cache: Arc<OidcCache>,
+}
+
+/// Builds an SSRF-hardened [`OutboundHttpClient`] from [`ServerConfig`].
+pub fn build_outbound_http_client(config: &ServerConfig) -> ServerResult<OutboundHttpClient> {
+    let mut policy = SsrfPolicy::new();
+    for cidr in &config.ssrf_allowed_cidrs {
+        policy = policy.allow_cidr(cidr)?;
+    }
+    for host in &config.ssrf_allowed_hosts {
+        policy = policy.allow_host(host)?;
+    }
+    let mut http_cfg = OutboundHttpConfig::with_ssrf_policy(policy)
+        .with_proxy(ProxyMode::Env)
+        .with_redirect_mode(RedirectMode::None);
+    if let Some(ref ca_path) = config.extra_ca_certs_path {
+        http_cfg = http_cfg.with_extra_ca_certs_path(ca_path.clone());
+    }
+    OutboundHttpClient::new(http_cfg).map_err(|err| ServerError::Config(err.to_string()))
+}
+
+fn default_outbound_http_client() -> Arc<OutboundHttpClient> {
+    Arc::new(
+        OutboundHttpClient::new(OutboundHttpConfig::default())
+            .expect("default SSRF-hardened rustls outbound HTTP client must initialize"),
+    )
 }
 
 impl AppState {
+    /// Constructs [`AppState`] from a [`ServerConfig`], validating outbound CA/SSRF settings.
+    pub fn try_from_config(
+        config: &ServerConfig,
+        pool: PgPool,
+        default_organization: Organization,
+    ) -> ServerResult<Self> {
+        let outbound_http = Arc::new(build_outbound_http_client(config)?);
+        Ok(Self::from_config_with_clients(
+            config,
+            pool,
+            default_organization,
+            outbound_http,
+            Arc::new(OidcCache::new(DEFAULT_JWKS_MIN_REFRESH_INTERVAL)),
+        ))
+    }
+
     /// Constructs [`AppState`] from a [`ServerConfig`], live pool, and bootstrapped default org.
     pub fn from_config(
         config: &ServerConfig,
         pool: PgPool,
         default_organization: Organization,
+    ) -> Self {
+        let outbound_http = build_outbound_http_client(config)
+            .map_or_else(|_| default_outbound_http_client(), Arc::new);
+        Self::from_config_with_clients(
+            config,
+            pool,
+            default_organization,
+            outbound_http,
+            Arc::new(OidcCache::new(DEFAULT_JWKS_MIN_REFRESH_INTERVAL)),
+        )
+    }
+
+    /// Constructs [`AppState`] with explicitly injected [`OutboundHttpClient`] and [`OidcCache`].
+    pub fn from_config_with_clients(
+        config: &ServerConfig,
+        pool: PgPool,
+        default_organization: Organization,
+        outbound_http: Arc<OutboundHttpClient>,
+        oidc_cache: Arc<OidcCache>,
     ) -> Self {
         Self {
             pool,
@@ -70,6 +140,9 @@ impl AppState {
             session_absolute_ttl: config.session_absolute_ttl,
             public_base_url: config.public_base_url.clone(),
             web_dir: config.web_dir.clone(),
+            keyring: config.keyring.clone().map(Arc::new),
+            outbound_http,
+            oidc_cache,
         }
     }
 
@@ -94,10 +167,13 @@ impl AppState {
             session_absolute_ttl: Duration::from_secs(DEFAULT_SESSION_ABSOLUTE_TTL_SECS),
             public_base_url: None,
             web_dir: None,
+            keyring: None,
+            outbound_http: default_outbound_http_client(),
+            oidc_cache: Arc::new(OidcCache::new(DEFAULT_JWKS_MIN_REFRESH_INTERVAL)),
         }
     }
 
-    /// Returns the currently active authentication modes exposed via `/api/v1/auth/modes` & `/me`.
+    /// Returns static synchronous auth mode flags (prefer [`Self::resolve_auth_modes`] for live DB state).
     pub fn auth_modes(&self) -> AuthModeStatus {
         AuthModeStatus {
             local_auth_enabled: self.local_auth.local_auth_enabled,
@@ -105,5 +181,16 @@ impl AppState {
             oidc_enabled: false,
             ldap_enabled: false,
         }
+    }
+
+    /// Resolves currently active authentication modes including enabled PostgreSQL OIDC providers.
+    pub async fn resolve_auth_modes(&self) -> ApiResult<AuthModeStatus> {
+        let oidc_enabled = crate::auth::oidc::has_enabled_oidc_provider(&self.pool).await?;
+        Ok(AuthModeStatus {
+            local_auth_enabled: self.local_auth.local_auth_enabled,
+            break_glass_enabled: self.local_auth.break_glass_enabled,
+            oidc_enabled,
+            ldap_enabled: false,
+        })
     }
 }
