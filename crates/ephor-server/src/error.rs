@@ -148,6 +148,16 @@ impl ApiError {
         }
     }
 
+    /// Returns `502 Bad Gateway` for upstream identity/integration provider failures.
+    pub fn bad_gateway(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            code: "bad_gateway",
+            message: message.into(),
+            retry_after_secs: None,
+        }
+    }
+
     /// Returns `503 Service Unavailable`.
     pub fn service_unavailable(message: impl Into<String>) -> Self {
         Self {
