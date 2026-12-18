@@ -15,6 +15,9 @@ use crate::config::{
 };
 use crate::crypto::KeyRing;
 use crate::db::Organization;
+use crate::error::ServerResult;
+use crate::net::{OutboundHttpClient, OutboundHttpConfig, RedirectMode};
+use crate::webhooks::DEFAULT_WEBHOOK_MAX_ATTEMPTS;
 
 /// Shared state cloned across HTTP request handlers.
 #[derive(Debug, Clone)]
@@ -39,22 +42,28 @@ pub struct AppState {
     pub session_sliding_ttl: Duration,
     /// Hard maximum session duration.
     pub session_absolute_ttl: Duration,
-    /// Optional canonical public base URL for CSRF `Origin` checks.
+    /// Optional canonical public base URL for CSRF `Origin` checks and deep links.
     pub public_base_url: Option<String>,
     /// Optional directory containing the built Web Console SPA assets.
     pub web_dir: Option<PathBuf>,
-    /// Optional AEAD keyring for encrypting/decrypting integration secrets.
+    /// Optional rotatable AEAD encryption keyring for encrypting/signing integration secrets.
     pub keyring: Option<Arc<KeyRing>>,
+    /// SSRF-hardened `rustls` outbound HTTP client (`RedirectMode::None`) used for webhooks.
+    pub webhook_http_client: Arc<OutboundHttpClient>,
+    /// Default maximum delivery attempts for queued outbound webhooks before `dead_letter`.
+    pub webhook_max_attempts: i32,
 }
 
 impl AppState {
-    /// Constructs [`AppState`] from a [`ServerConfig`], live pool, and bootstrapped default org.
-    pub fn from_config(
+    /// Constructs [`AppState`] from a [`ServerConfig`], live pool, and bootstrapped default org,
+    /// returning a configuration error if outbound TLS CA bundles fail to load.
+    pub fn try_from_config(
         config: &ServerConfig,
         pool: PgPool,
         default_organization: Organization,
-    ) -> Self {
-        Self {
+    ) -> ServerResult<Self> {
+        let webhook_http_client = Arc::new(config.build_webhook_http_client()?);
+        Ok(Self {
             pool,
             enable_swagger_ui: config.enable_swagger_ui,
             max_body_bytes: config.max_body_bytes,
@@ -74,11 +83,29 @@ impl AppState {
             public_base_url: config.public_base_url.clone(),
             web_dir: config.web_dir.clone(),
             keyring: config.keyring.clone().map(Arc::new),
-        }
+            webhook_http_client,
+            webhook_max_attempts: config.webhook_max_attempts.max(1),
+        })
+    }
+
+    /// Constructs [`AppState`] from a [`ServerConfig`], live pool, and bootstrapped default org.
+    pub fn from_config(
+        config: &ServerConfig,
+        pool: PgPool,
+        default_organization: Organization,
+    ) -> Self {
+        Self::try_from_config(config, pool, default_organization)
+            .expect("ServerConfig outbound webhook HTTP client must be valid")
     }
 
     /// Constructs [`AppState`] with standard defaults for programmatic callers and tests.
     pub fn new(pool: PgPool, default_organization: Organization, enable_swagger_ui: bool) -> Self {
+        let webhook_http_client = Arc::new(
+            OutboundHttpClient::new(
+                OutboundHttpConfig::default().with_redirect_mode(RedirectMode::None),
+            )
+            .expect("default rustls outbound HTTP client must build"),
+        );
         Self {
             pool,
             enable_swagger_ui,
@@ -99,7 +126,16 @@ impl AppState {
             public_base_url: None,
             web_dir: None,
             keyring: None,
+            webhook_http_client,
+            webhook_max_attempts: DEFAULT_WEBHOOK_MAX_ATTEMPTS,
         }
+    }
+
+    /// Replaces the outbound webhook [`OutboundHttpClient`] (used by tests with custom DNS lookups).
+    #[must_use]
+    pub fn with_webhook_http_client(mut self, client: OutboundHttpClient) -> Self {
+        self.webhook_http_client = Arc::new(client);
+        self
     }
 
     /// Returns the static authentication modes snapshot.

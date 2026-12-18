@@ -153,7 +153,7 @@ impl AllowedHost {
 }
 
 /// Outbound SSRF policy enforcing unconditional IMDS/loopback blocks and deny-by-default private ranges.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SsrfPolicy {
     allowed_cidrs: Vec<IpNet>,
     allowed_hosts: Vec<AllowedHost>,
