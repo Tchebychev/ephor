@@ -7,6 +7,7 @@ import {
   KeyRound,
   ScrollText,
   Server,
+  Shield,
   Webhook,
 } from "lucide-react";
 
@@ -18,6 +19,8 @@ import { AuditLogTab } from "../components/admin/AuditLogTab";
 import { GitLabIntegrationTab } from "../components/admin/GitLabIntegrationTab";
 import { LdapAdminTab } from "../components/admin/LdapAdminTab";
 import { LdapLoginExtension } from "../components/auth/LdapLoginExtension";
+import { SsoOidcTab } from "../components/admin/SsoOidcTab";
+import { OidcLoginButtons } from "../components/auth/OidcLoginButtons";
 import { WebhooksTab } from "../components/admin/WebhooksTab";
 
 /**
@@ -105,6 +108,14 @@ export const ADMIN_TABS: AdminTabDefinition[] = [
     component: AuditLogTab,
   },
   {
+    id: "sso",
+    label: "SSO (OIDC)",
+    shortLabel: "SSO",
+    icon: Shield,
+    minRole: "admin",
+    component: SsoOidcTab,
+  },
+  {
     id: "webhooks",
     label: "Webhooks & DLQ",
     shortLabel: "Webhooks",
@@ -115,6 +126,12 @@ export const ADMIN_TABS: AdminTabDefinition[] = [
 ];
 
 export const AUTH_PROVIDER_EXTENSIONS: AuthProviderExtension[] = [
+  {
+    id: "oidc",
+    label: "SSO (OIDC)",
+    isEnabled: (modes) => modes.oidc_enabled,
+    component: OidcLoginButtons,
+  },
   {
     id: "ldap",
     label: "LDAP / AD",

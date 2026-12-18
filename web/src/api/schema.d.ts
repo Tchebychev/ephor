@@ -191,6 +191,69 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/oidc/{slug}/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Completes the OIDC Authorization Code + PKCE (`S256`) callback for `{slug}`.
+         * @description Atomically consumes the single-use `oidc_auth_states` row, exchanges the code through
+         *     [`crate::net::OutboundHttpClient`], verifies the ID token signature & claims (with bounded JWKS
+         *     caching + rate-limited unknown-`kid` re-fetch OR offline pinned JWKS), anchors identity
+         *     strictly on `(provider_id, sub)` (refusing silent email auto-merge), resyncs declarative
+         *     `Team` & `Organization` role mappings, and issues an opaque `SameSite=Lax` PostgreSQL session.
+         */
+        get: operations["oidc_callback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/oidc/{slug}/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Initiates an OIDC Authorization Code + PKCE (`S256`) login flow for `{slug}`.
+         * @description Persists the encrypted PKCE verifier, SHA-256 hashed `state`, and `nonce` in PostgreSQL
+         *     (`oidc_auth_states`) so multi-replica Kubernetes pods handle `/login` and `/callback`
+         *     across any pod seamlessly.
+         */
+        get: operations["oidc_login"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists all enabled SSO providers publicly for the Login screen (exposes NO secrets or `client_id`). */
+        get: operations["list_public_auth_providers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations": {
         parameters: {
             query?: never;
@@ -336,6 +399,43 @@ export interface paths {
          */
         post: operations["test_ldap_provider"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/auth/oidc": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists all OIDC SSO providers configured on `org` (`Admin` only). */
+        get: operations["list_oidc_providers"];
+        put?: never;
+        /** Creates a new OIDC SSO provider on `org` (`Admin` only; encrypts `client_secret` via AEAD). */
+        post: operations["create_oidc_provider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/auth/oidc/{provider}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Retrieves a single OIDC SSO provider on `org` (`Admin` only). */
+        get: operations["get_oidc_provider"];
+        /** Updates an existing OIDC SSO provider on `org` (`Admin` only). */
+        put: operations["update_oidc_provider"];
+        post?: never;
+        /** Deletes an OIDC SSO provider and its encrypted `client_secret` (`Admin` only). */
+        delete: operations["delete_oidc_provider"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1451,6 +1551,29 @@ export interface components {
             password: string;
             role?: components["schemas"]["RbacRole"] | null;
         };
+        /** @description Request body for `POST /api/v1/organizations/{org}/auth/oidc`. */
+        CreateOidcProviderRequest: {
+            /** @description Registered OAuth2/OIDC `client_id`. */
+            client_id: string;
+            /** @description Optional OAuth2/OIDC `client_secret` (encrypted via AEAD `KeyRing`, never returned). */
+            client_secret?: string | null;
+            /** @description Human-readable provider display name shown on the Login screen. */
+            display_name: string;
+            /** @description Whether this provider is active (defaults to `true`). */
+            enabled?: boolean;
+            /** @description Declarative `IdP` group -> `Team` / `Organization` role mapping rules. */
+            group_mappings?: components["schemas"]["GroupMappingRule"][];
+            /** @description Claim name or dot-path containing `IdP` group memberships (defaults to `"groups"`). */
+            groups_claim?: string | null;
+            /** @description Canonical OIDC issuer URL (validated against `SsrfPolicy`). */
+            issuer_url: string;
+            /** @description Optional pinned public JWKS JSON for air-gapped networks (zero `/jwks` HTTP fetch). */
+            pinned_jwks_json?: unknown;
+            /** @description Requested OIDC scopes (defaults to `["openid", "profile", "email", "groups"]`). */
+            scopes?: string[] | null;
+            /** @description Globally unique URL-safe slug (`/api/v1/auth/oidc/{slug}/login`). */
+            slug: string;
+        };
         /** @description Request body for `POST /api/v1/organizations`. */
         CreateOrganizationRequest: {
             /** @description Optional policy allowing `Developer` users to record `AcceptedRisk` triage decisions. */
@@ -1619,6 +1742,17 @@ export interface components {
             received: boolean;
             /** @description Verification mechanism used (`standard_webhooks` or `x_gitlab_token`). */
             verification_mode: string;
+        };
+        /**
+         * @description Declarative mapping rule translating an `IdP` group claim entry into an `ephor` `Team`
+         *     membership and/or `Organization`-level RBAC role on every SSO login.
+         */
+        GroupMappingRule: {
+            /** @description Exact `IdP` group identifier present in the configured `groups_claim`. */
+            idp_group: string;
+            org_role?: components["schemas"]["RbacRole"] | null;
+            /** @description Optional `Team` slug inside the provider's `Organization`. */
+            team_slug?: string | null;
         };
         /** @description Response body returned by `GET /healthz`. */
         HealthResponse: {
@@ -1808,6 +1942,53 @@ export interface components {
             /** @description Plaintext password verified against the stored `Argon2id` hash. */
             password: string;
         };
+        /** @description Public admin representation of an OIDC provider (NEVER includes `client_secret`). */
+        OidcProviderResponse: {
+            /** @description Relative OIDC redirect callback path to register with the `IdP`. */
+            callback_path: string;
+            /** @description OAuth2/OIDC `client_id`. */
+            client_id: string;
+            /**
+             * Format: date-time
+             * @description Creation timestamp (UTC).
+             */
+            created_at: string;
+            /** @description Human-readable display name. */
+            display_name: string;
+            /** @description Whether this provider is currently enabled. */
+            enabled: boolean;
+            /** @description Declarative `IdP` group -> `Team` / `Organization` role mapping rules. */
+            group_mappings: components["schemas"]["GroupMappingRule"][];
+            /** @description Claim name or dot-path containing `IdP` groups. */
+            groups_claim: string;
+            /** @description Whether an AEAD-encrypted `client_secret` is stored (`false` for public PKCE clients). */
+            has_client_secret: boolean;
+            /**
+             * Format: uuid
+             * @description Unique provider identifier.
+             */
+            id: string;
+            /** @description OIDC issuer URL. */
+            issuer_url: string;
+            /**
+             * Format: uuid
+             * @description Owning organization identifier.
+             */
+            organization_id: string;
+            /** @description Whether offline pinned JWKS mode is active (zero runtime `/jwks` HTTP fetch). */
+            pinned_jwks_enabled: boolean;
+            /** @description Optional pinned public JWKS JSON document. */
+            pinned_jwks_json?: unknown;
+            /** @description Requested OIDC scopes. */
+            scopes: string[];
+            /** @description Globally unique URL-safe slug. */
+            slug: string;
+            /**
+             * Format: date-time
+             * @description Last modification timestamp (UTC).
+             */
+            updated_at: string;
+        };
         /** @description Persistent `Organization` entity (root administrative scope). */
         Organization: {
             /** @description Whether `Developer`-role users may record `AcceptedRisk` triage decisions (default `false`). */
@@ -1977,6 +2158,19 @@ export interface components {
             project_slug: string;
             /** @description Highest effective role from direct `project_members` and N:N `team_project_roles`. */
             role: components["schemas"]["RbacRole"];
+        };
+        /** @description Public unauthenticated SSO provider descriptor returned by `GET /api/v1/auth/providers`. */
+        PublicAuthProvider: {
+            /** @description Human-readable display name shown on the Login button. */
+            display_name: string;
+            /** @description Relative login initiation URL (`/api/v1/auth/oidc/{slug}/login`). */
+            login_url: string;
+            /** @description Owning organization slug. */
+            organization_slug: string;
+            /** @description Authentication method (`oidc`). */
+            provider_type: components["schemas"]["AuthMethod"];
+            /** @description URL-safe provider slug. */
+            slug: string;
         };
         /** @description Public, non-sensitive summary of an enabled LDAP provider exposed on the login screen. */
         PublicLdapProvider: {
@@ -2330,6 +2524,31 @@ export interface components {
             user_base_dn: string;
             /** @description RFC 4515 filter template containing `{username}`. */
             user_filter_template?: string;
+        };
+        /** @description Request body for `PUT /api/v1/organizations/{org}/auth/oidc/{provider}`. */
+        UpdateOidcProviderRequest: {
+            /** @description Set to `true` to remove any stored `client_secret` (public PKCE client). */
+            clear_client_secret?: boolean;
+            /** @description Set to `true` to clear `pinned_jwks_json` and return to dynamic JWKS caching. */
+            clear_pinned_jwks?: boolean;
+            /** @description Updated OAuth2/OIDC `client_id`. */
+            client_id?: string | null;
+            /** @description Non-empty string to set or rotate the AEAD-encrypted `client_secret`; omit to keep unchanged. */
+            client_secret?: string | null;
+            /** @description Updated display name. */
+            display_name?: string | null;
+            /** @description Enable or disable this OIDC provider. */
+            enabled?: boolean | null;
+            /** @description Replacement declarative group mapping rules. */
+            group_mappings?: components["schemas"]["GroupMappingRule"][] | null;
+            /** @description Updated groups claim name or dot-path. */
+            groups_claim?: string | null;
+            /** @description Updated OIDC issuer URL (validated against `SsrfPolicy`). */
+            issuer_url?: string | null;
+            /** @description Updated pinned public JWKS JSON object for air-gapped verification. */
+            pinned_jwks_json?: unknown;
+            /** @description Updated OIDC scopes (`openid` is always ensured). */
+            scopes?: string[] | null;
         };
         /** @description Request body for `PATCH /api/v1/organizations/{org}`. */
         UpdateOrganizationRequest: {
@@ -2969,6 +3188,140 @@ export interface operations {
             };
         };
     };
+    oidc_callback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Enabled OIDC provider slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authenticated via OIDC; sets HttpOnly SameSite=Lax session cookie and redirects */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid, expired, or replayed OIDC state / missing code */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description IdP error, token exchange failure, or ID token verification failure */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description OIDC provider not found or disabled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Email already belongs to a Local or other-provider account (silent auto-merge refused) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Upstream OIDC IdP request failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    oidc_login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Enabled OIDC provider slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redirect to OIDC IdP authorization endpoint with PKCE S256 */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description OIDC provider not found or disabled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Upstream OIDC discovery failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Encryption key ring not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    list_public_auth_providers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Enabled public SSO providers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicAuthProvider"][];
+                };
+            };
+        };
+    };
     list_organizations: {
         parameters: {
             query?: never;
@@ -3589,6 +3942,250 @@ export interface operations {
                 };
             };
             /** @description Organization or LDAP provider not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    list_oidc_providers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configured OIDC providers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OidcProviderResponse"][];
+                };
+            };
+            /** @description Requires Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    create_oidc_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateOidcProviderRequest"];
+            };
+        };
+        responses: {
+            /** @description OIDC provider created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OidcProviderResponse"];
+                };
+            };
+            /** @description Invalid input, blocked issuer URL, or invalid pinned JWKS */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description OIDC provider slug already exists */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Encryption key ring not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    get_oidc_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description OIDC provider slug or UUID */
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OIDC provider details */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OidcProviderResponse"];
+                };
+            };
+            /** @description Requires Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description OIDC provider not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    update_oidc_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description OIDC provider slug or UUID */
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateOidcProviderRequest"];
+            };
+        };
+        responses: {
+            /** @description OIDC provider updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OidcProviderResponse"];
+                };
+            };
+            /** @description Invalid input, blocked issuer URL, or invalid pinned JWKS */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description OIDC provider not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Encryption key ring not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    delete_oidc_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description OIDC provider slug or UUID */
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OIDC provider deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description OIDC provider not found */
             404: {
                 headers: {
                     [name: string]: unknown;

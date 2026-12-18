@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::app;
 use crate::auth;
+use crate::auth::oidc::OidcCache;
 use crate::config::{
     ServerConfig, DEFAULT_BOOTSTRAP_ADMIN_NAME, DEFAULT_BOOTSTRAP_ORG_NAME,
     DEFAULT_BOOTSTRAP_ORG_SLUG, DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
@@ -223,6 +224,10 @@ pub struct TestServerOptions {
     pub run_worker: bool,
     /// Optional AEAD keyring for encrypting/signing integration secrets (defaults to a test key).
     pub keyring: Option<KeyRing>,
+    /// Optional custom [`OutboundHttpClient`] override for OIDC/SSO tests.
+    pub outbound_http: Option<OutboundHttpClient>,
+    /// Optional override for the minimum cooldown between forced OIDC JWKS refreshes.
+    pub oidc_jwks_min_refresh_interval: Option<Duration>,
     /// SSRF policy for outbound webhooks/integrations (defaults to strict production `SsrfPolicy::new()`).
     pub outbound_ssrf_policy: SsrfPolicy,
     /// Optional outbound SSRF policy override for tests talking to local stub servers.
@@ -266,6 +271,11 @@ impl fmt::Debug for TestServerOptions {
             .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("run_worker", &self.run_worker)
             .field("keyring", &self.keyring)
+            .field("outbound_http", &self.outbound_http.is_some())
+            .field(
+                "oidc_jwks_min_refresh_interval",
+                &self.oidc_jwks_min_refresh_interval,
+            )
             .field("outbound_ssrf_policy", &self.outbound_ssrf_policy)
             .field("ssrf_policy", &self.ssrf_policy)
             .field(
@@ -306,6 +316,8 @@ impl Default for TestServerOptions {
             keyring: Some(
                 KeyRing::from_raw_key("test-v1", [0x5Au8; 32]).expect("valid default test keyring"),
             ),
+            outbound_http: None,
+            oidc_jwks_min_refresh_interval: None,
             outbound_ssrf_policy: SsrfPolicy::new(),
             ssrf_policy: None,
             outbound_ca_certs_pem: Vec::new(),
@@ -395,6 +407,12 @@ impl TestServer {
             AppState::from_config(&cfg, db.pool().clone(), default_organization.clone());
         if let Some(custom_http) = options.webhook_http_client {
             state = state.with_webhook_http_client(custom_http);
+        }
+        if let Some(custom_oidc_http) = options.outbound_http {
+            state = state.with_outbound_http_client(custom_oidc_http);
+        }
+        if let Some(min_refresh) = options.oidc_jwks_min_refresh_interval {
+            state = state.with_oidc_cache(OidcCache::new(min_refresh));
         }
         let worker_keyring = state.keyring.clone();
         let worker_http_client = Arc::clone(&state.webhook_http_client);
