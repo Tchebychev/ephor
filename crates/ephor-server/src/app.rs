@@ -21,7 +21,7 @@ use crate::state::AppState;
 /// `OpenAPI` 3.1, optional vendored Swagger UI, security headers, CSRF guard, and `tower-http`.
 pub fn build_router(state: AppState) -> Router {
     let enable_swagger_ui = state.enable_swagger_ui;
-    let max_body_bytes = state.max_body_bytes;
+    let max_body_bytes = state.max_body_bytes.max(state.max_ingestion_bytes);
 
     let mut router = Router::new()
         .route("/healthz", get(routes::healthz))
@@ -133,4 +133,9 @@ fn api_v1_router() -> Router<AppState> {
             "/api/v1/organizations/{org}/audit-logs/export",
             get(routes::audit::export_audit_logs),
         )
+        .route(
+            "/api/v1/projects/{org}/{project}/scans",
+            post(routes::scans::ingest_scan),
+        )
+        .route("/api/v1/scans/{id}", get(routes::scans::get_scan_run))
 }

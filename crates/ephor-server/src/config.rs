@@ -47,6 +47,9 @@ pub const DEFAULT_MAX_DB_CONNECTIONS: u32 = 16;
 /// Default maximum request body size accepted by HTTP routes (50 MiB).
 pub const DEFAULT_MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
 
+/// Default maximum decompressed scan ingestion payload size (50 MiB).
+pub const DEFAULT_MAX_INGESTION_BYTES: usize = 50 * 1024 * 1024;
+
 /// Default worker poll interval when the queue is empty.
 pub const DEFAULT_WORKER_POLL_INTERVAL_MS: u64 = 500;
 
@@ -109,6 +112,8 @@ pub struct ServerConfig {
     pub max_db_connections: u32,
     /// Maximum HTTP request body size in bytes.
     pub max_body_bytes: usize,
+    /// Maximum decompressed scan ingestion payload size in bytes (anti-zip-bomb limit).
+    pub max_ingestion_bytes: usize,
     /// Delay between worker polls when no job is immediately claimable.
     pub worker_poll_interval: Duration,
     /// Seconds after which a `running` job whose worker disappeared may be reclaimed.
@@ -144,6 +149,7 @@ impl fmt::Debug for ServerConfig {
             .field("public_base_url", &self.public_base_url)
             .field("max_db_connections", &self.max_db_connections)
             .field("max_body_bytes", &self.max_body_bytes)
+            .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("worker_poll_interval", &self.worker_poll_interval)
             .field("worker_lease_timeout_secs", &self.worker_lease_timeout_secs)
             .finish()
@@ -174,6 +180,7 @@ impl ServerConfig {
             public_base_url: None,
             max_db_connections: DEFAULT_MAX_DB_CONNECTIONS,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            max_ingestion_bytes: DEFAULT_MAX_INGESTION_BYTES,
             worker_poll_interval: Duration::from_millis(DEFAULT_WORKER_POLL_INTERVAL_MS),
             worker_lease_timeout_secs: DEFAULT_WORKER_LEASE_TIMEOUT_SECS,
         }

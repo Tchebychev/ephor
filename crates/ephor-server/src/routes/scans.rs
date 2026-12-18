@@ -1,0 +1,991 @@
+//! Asynchronous scan ingestion (`POST /api/v1/projects/{org}/{project}/scans`) and
+//! `ScanRun` status polling (`GET /api/v1/scans/{id}`).
+
+use std::collections::BTreeSet;
+use std::error::Error as StdError;
+use std::io::Read;
+use std::str::FromStr;
+
+use axum::body::Body;
+use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::http::header::{AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode};
+use axum::Json;
+use chrono::{DateTime, Utc};
+use flate2::read::GzDecoder;
+use http_body_util::BodyExt;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use utoipa::{IntoParams, ToSchema};
+use uuid::Uuid;
+
+use crate::audit::{self, AuditEvent};
+use crate::auth::session::{sha256_hex, AuthenticatedSession};
+use crate::auth::token::{verify_bearer_token, AuthenticatedApiToken};
+use crate::db;
+use crate::error::{ApiError, ApiErrorBody, ApiResult};
+use crate::ingestion::{
+    QualityGateStatus, ScanFormat, ScanRunMode, ScanRunStatus, INGEST_SCAN_MAX_ATTEMPTS,
+    JOB_TYPE_INGEST_SCAN,
+};
+use crate::rbac::{require_project_role, RbacRole};
+use crate::routes::projects::find_project;
+use crate::state::AppState;
+
+/// Authenticated caller on scan ingestion / status endpoints: either a scoped Bearer API token
+/// or a browser `AuthenticatedSession`.
+#[derive(Debug, Clone)]
+pub enum IngestionPrincipal {
+    /// Machine-to-machine `Organization`- or `Project`-scoped API token.
+    ApiToken(AuthenticatedApiToken),
+    /// Authenticated human browser session.
+    Session(AuthenticatedSession),
+}
+
+impl IngestionPrincipal {
+    async fn authorize_project(
+        &self,
+        pool: &PgPool,
+        organization_id: Uuid,
+        project_id: Uuid,
+        min_session_role: RbacRole,
+    ) -> ApiResult<()> {
+        match self {
+            Self::ApiToken(token) => {
+                if token.authorizes_project(organization_id, project_id) {
+                    Ok(())
+                } else {
+                    Err(ApiError::forbidden(
+                        "API token is not authorized for this project",
+                    ))
+                }
+            }
+            Self::Session(session) => {
+                require_project_role(
+                    pool,
+                    session.user.id,
+                    organization_id,
+                    project_id,
+                    min_session_role,
+                )
+                .await?;
+                Ok(())
+            }
+        }
+    }
+
+    fn actor_user_id(&self) -> Option<Uuid> {
+        match self {
+            Self::ApiToken(_) => None,
+            Self::Session(session) => Some(session.user.id),
+        }
+    }
+
+    fn actor_label(&self) -> String {
+        match self {
+            Self::ApiToken(token) => format!("token:{}:{}", token.name, token.token_prefix),
+            Self::Session(session) => session.user.email.clone(),
+        }
+    }
+}
+
+impl FromRequestParts<AppState> for IngestionPrincipal {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        if let Some(auth_val) = parts
+            .headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+        {
+            let raw_token = auth_val
+                .strip_prefix("Bearer ")
+                .or_else(|| auth_val.strip_prefix("bearer "))
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| ApiError::unauthorized("invalid Authorization header scheme"))?;
+            let verified = verify_bearer_token(&state.pool, raw_token).await?;
+            return Ok(Self::ApiToken(verified));
+        }
+
+        if let Some(session) = parts.extensions.get::<AuthenticatedSession>().cloned() {
+            return Ok(Self::Session(session));
+        }
+
+        Err(ApiError::unauthorized(
+            "authentication required (Bearer API token or active session)",
+        ))
+    }
+}
+
+/// Optional query parameters for `POST /api/v1/projects/{org}/{project}/scans`.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+pub struct IngestScanQuery {
+    /// Explicit report format override (`ephor_json` or `sarif`).
+    #[serde(default)]
+    pub format: Option<String>,
+}
+
+/// Scan execution metadata accepted inside a `{ context, report }` JSON envelope or via
+/// `X-Ephor-*` HTTP headers.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct IngestScanContext {
+    /// Git commit SHA analyzed by the scan (required via header or envelope).
+    #[serde(default)]
+    pub commit_sha: Option<String>,
+    /// Git branch or ref name (normalized from `refs/heads/...`; defaults to project default branch).
+    #[serde(default, alias = "ref")]
+    pub ref_name: Option<String>,
+    /// Scan execution mode (`full`, `diff`, or `staged`; defaults to `full`).
+    #[serde(default)]
+    pub mode: Option<ScanRunMode>,
+    /// Pull Request / Merge Request number for isolated PR-delta evaluation.
+    #[serde(default)]
+    pub pr_number: Option<i32>,
+    /// Target `TrackedBranch` name for PR/MR delta comparison (defaults to project default branch).
+    #[serde(default)]
+    pub pr_base_branch: Option<String>,
+    /// Optional explicit idempotency key (overrides natural composite key).
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    /// Optional CI pipeline / job run identifier.
+    #[serde(default)]
+    pub ci_run_id: Option<String>,
+    /// Optional format override (`ephor_json` or `sarif`).
+    #[serde(default)]
+    pub format: Option<ScanFormat>,
+}
+
+/// Response returned immediately with `202 Accepted` when a `ScanRun` is queued (or replayed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct IngestScanAcceptedResponse {
+    /// Identifier of the newly created or idempotently matched `ScanRun`.
+    pub scan_run_id: Uuid,
+    /// Current `ScanRun` processing status (`queued`, `processing`, `completed`, or `failed`).
+    pub status: ScanRunStatus,
+    /// `true` when this request matched an existing `Idempotency-Key` without enqueuing a duplicate job.
+    pub idempotent_replay: bool,
+}
+
+/// Detailed `ScanRun` status, outcomes, summary, and Quality Gate verdict returned by
+/// `GET /api/v1/scans/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ScanRunResponse {
+    /// Unique `ScanRun` identifier.
+    pub id: Uuid,
+    /// Owning `Project` identifier.
+    pub project_id: Uuid,
+    /// Owning `Organization` slug.
+    pub organization_slug: String,
+    /// Owning `Project` slug.
+    pub project_slug: String,
+    /// Associated `TrackedBranch` identifier (scanned branch, or target branch for PR deltas).
+    pub tracked_branch_id: Option<Uuid>,
+    /// Normalized branch or ref name.
+    pub ref_name: String,
+    /// Git commit SHA.
+    pub commit_sha: String,
+    /// Optional Pull Request / Merge Request number (`None` for branch scans).
+    pub pr_number: Option<i32>,
+    /// Target `TrackedBranch` name for PR/MR delta scans.
+    pub pr_base_branch: Option<String>,
+    /// Execution mode (`full`, `diff`, `staged`).
+    pub mode: ScanRunMode,
+    /// Ingested report format (`ephor_json`, `sarif`).
+    pub format: ScanFormat,
+    /// Resolved idempotency key stored for deduplication.
+    pub idempotency_key: String,
+    /// Optional CI pipeline / job run identifier.
+    pub ci_run_id: Option<String>,
+    /// Current asynchronous worker status.
+    pub status: ScanRunStatus,
+    /// Server-side Quality Gate verdict (`pending`, `pass`, `fail`).
+    pub quality_gate_status: QualityGateStatus,
+    /// Per-pillar engine outcomes recorded from the ingested report.
+    pub outcomes: Value,
+    /// Structured correlation and finding summary counters.
+    pub summary: Value,
+    /// Safe failure description when `status == "failed"`.
+    pub error_message: Option<String>,
+    /// `true` once the raw ingestion payload has been purged from PostgreSQL.
+    pub raw_payload_purged: bool,
+    /// Creation timestamp (UTC).
+    pub created_at: DateTime<Utc>,
+    /// Completion timestamp (UTC), if completed or failed.
+    pub completed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ScanRunDetailRow {
+    id: Uuid,
+    project_id: Uuid,
+    organization_id: Uuid,
+    organization_slug: String,
+    project_slug: String,
+    tracked_branch_id: Option<Uuid>,
+    ref_name: String,
+    commit_sha: String,
+    pr_number: Option<i32>,
+    pr_base_branch: Option<String>,
+    mode: String,
+    format: String,
+    idempotency_key: String,
+    ci_run_id: Option<String>,
+    status: String,
+    quality_gate_status: String,
+    outcomes_json: Value,
+    summary_json: Value,
+    error_message: Option<String>,
+    raw_payload_purged: bool,
+    created_at: DateTime<Utc>,
+    completed_at: Option<DateTime<Utc>>,
+}
+
+/// Ingests an `ephor` native `ScanReport` JSON or `SARIF 2.1.0` report asynchronously (`202 Accepted`).
+///
+/// Supports `Content-Encoding: gzip` with strict bounded decompression (`413 Payload Too Large`
+/// against zip bombs), idempotency via `Idempotency-Key` or natural scan key, and Bearer API token
+/// or authenticated session (`>= Developer`) authorization.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{org}/{project}/scans",
+    tag = "scans",
+    params(
+        ("org" = String, Path, description = "Organization slug or UUID"),
+        ("project" = String, Path, description = "Project slug or UUID"),
+        IngestScanQuery,
+    ),
+    responses(
+        (status = 202, description = "ScanRun accepted and queued (or idempotently replayed)", body = IngestScanAcceptedResponse),
+        (status = 400, description = "Malformed payload, unsupported format, or missing scan context", body = ApiErrorBody),
+        (status = 401, description = "Authentication required", body = ApiErrorBody),
+        (status = 403, description = "Insufficient permissions or token scope mismatch", body = ApiErrorBody),
+        (status = 404, description = "Organization or project not found", body = ApiErrorBody),
+        (status = 413, description = "Decompressed payload exceeds configured max_ingestion_bytes limit", body = ApiErrorBody),
+    )
+)]
+#[allow(clippy::too_many_lines)]
+pub async fn ingest_scan(
+    State(state): State<AppState>,
+    principal: IngestionPrincipal,
+    Path((org_ref, project_ref)): Path<(String, String)>,
+    Query(query): Query<IngestScanQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<(StatusCode, Json<IngestScanAcceptedResponse>)> {
+    let org = db::find_organization(&state.pool, &org_ref).await?;
+    let project = find_project(&state.pool, org.id, &project_ref).await?;
+    principal
+        .authorize_project(&state.pool, org.id, project.id, RbacRole::Developer)
+        .await?;
+
+    let explicit_query_format = query
+        .format
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| ScanFormat::from_str(raw).map_err(ApiError::bad_request))
+        .transpose()?;
+
+    let payload_bytes = read_bounded_body(body, &headers, state.max_ingestion_bytes).await?;
+    if payload_bytes.is_empty() {
+        return Err(ApiError::bad_request("request body must not be empty"));
+    }
+
+    let root_value: Value = serde_json::from_slice(&payload_bytes)
+        .map_err(|err| ApiError::bad_request(format!("invalid JSON payload: {err}")))?;
+
+    let (envelope_ctx, report_value, raw_payload) =
+        extract_envelope_or_report(root_value, payload_bytes, state.max_ingestion_bytes)?;
+
+    let format = resolve_format(
+        explicit_query_format,
+        &headers,
+        envelope_ctx.format,
+        &report_value,
+    )?;
+
+    let commit_sha = resolve_commit_sha(&headers, envelope_ctx.commit_sha.as_deref())?;
+    let mode = resolve_mode(&headers, envelope_ctx.mode)?;
+    let pr_number = resolve_pr_number(&headers, envelope_ctx.pr_number)?;
+    let ref_name = resolve_ref_name(
+        &headers,
+        envelope_ctx.ref_name.as_deref(),
+        pr_number,
+        &project.default_branch,
+    )?;
+    let pr_base_branch = resolve_pr_base_branch(
+        &headers,
+        envelope_ctx.pr_base_branch.as_deref(),
+        pr_number,
+        &project.default_branch,
+    )?;
+    let ci_run_id = resolve_optional_header_or_ctx(
+        &headers,
+        "x-ephor-ci-run-id",
+        envelope_ctx.ci_run_id.as_deref(),
+        256,
+        "ci_run_id",
+    )?;
+
+    let explicit_idempotency_key = resolve_idempotency_header_or_ctx(&headers, &envelope_ctx)?;
+    let idempotency_key = match explicit_idempotency_key {
+        Some(key) => format!("key:{key}"),
+        None => compute_natural_idempotency_key(
+            project.id,
+            &commit_sha,
+            &ref_name,
+            pr_number,
+            mode,
+            format,
+            ci_run_id.as_deref(),
+            &report_value,
+        ),
+    };
+
+    let mut tx = state.pool.begin().await?;
+
+    let tracked_branch_id = if let Some(ref base_branch) = pr_base_branch {
+        find_tracked_branch_or_default(&mut tx, project.id, base_branch).await?
+    } else {
+        Some(ensure_tracked_branch(&mut tx, project.id, &ref_name).await?)
+    };
+
+    let inserted: Option<(Uuid, String)> = sqlx::query_as(
+        "INSERT INTO scan_runs (
+            project_id, tracked_branch_id, ref_name, commit_sha, pr_number, pr_base_branch,
+            mode, format, idempotency_key, ci_run_id, status, quality_gate_status, raw_payload
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued', 'pending', $11)
+         ON CONFLICT (project_id, idempotency_key) DO NOTHING
+         RETURNING id, status",
+    )
+    .bind(project.id)
+    .bind(tracked_branch_id)
+    .bind(&ref_name)
+    .bind(&commit_sha)
+    .bind(pr_number)
+    .bind(&pr_base_branch)
+    .bind(mode.as_str())
+    .bind(format.as_str())
+    .bind(&idempotency_key)
+    .bind(&ci_run_id)
+    .bind(&raw_payload)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let (scan_run_id, status_str, idempotent_replay) = if let Some((id, status)) = inserted {
+        sqlx::query(
+            "INSERT INTO jobs (job_type, payload, max_attempts)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(JOB_TYPE_INGEST_SCAN)
+        .bind(json!({ "scan_run_id": id }))
+        .bind(INGEST_SCAN_MAX_ATTEMPTS)
+        .execute(&mut *tx)
+        .await?;
+        (id, status, false)
+    } else {
+        let (existing_id, existing_status): (Uuid, String) = sqlx::query_as(
+            "SELECT id, status
+             FROM scan_runs
+             WHERE project_id = $1 AND idempotency_key = $2",
+        )
+        .bind(project.id)
+        .bind(&idempotency_key)
+        .fetch_one(&mut *tx)
+        .await?;
+        (existing_id, existing_status, true)
+    };
+
+    tx.commit().await?;
+
+    if !idempotent_replay {
+        let actor_label = principal.actor_label();
+        let target_id = scan_run_id.to_string();
+        let _ = audit::record_event(
+            &state.pool,
+            AuditEvent {
+                organization_id: org.id,
+                actor_user_id: principal.actor_user_id(),
+                actor_label: &actor_label,
+                action: "scan.ingested",
+                target_type: "scan_run",
+                target_id: Some(&target_id),
+                metadata: json!({
+                    "project_slug": project.slug,
+                    "ref_name": ref_name,
+                    "commit_sha": commit_sha,
+                    "pr_number": pr_number,
+                    "mode": mode.as_str(),
+                    "format": format.as_str(),
+                }),
+            },
+        )
+        .await;
+    }
+
+    let status = ScanRunStatus::from_str(&status_str).map_err(ApiError::internal)?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(IngestScanAcceptedResponse {
+            scan_run_id,
+            status,
+            idempotent_replay,
+        }),
+    ))
+}
+
+/// Fetches the current status, summary, Quality Gate verdict, and error details of a `ScanRun`.
+#[utoipa::path(
+    get,
+    path = "/api/v1/scans/{id}",
+    tag = "scans",
+    params(("id" = Uuid, Path, description = "ScanRun UUID")),
+    responses(
+        (status = 200, description = "ScanRun details", body = ScanRunResponse),
+        (status = 401, description = "Authentication required", body = ApiErrorBody),
+        (status = 403, description = "Insufficient permissions or token scope mismatch", body = ApiErrorBody),
+        (status = 404, description = "ScanRun not found", body = ApiErrorBody),
+    )
+)]
+pub async fn get_scan_run(
+    State(state): State<AppState>,
+    principal: IngestionPrincipal,
+    Path(scan_id): Path<Uuid>,
+) -> ApiResult<Json<ScanRunResponse>> {
+    let row: Option<ScanRunDetailRow> = sqlx::query_as(
+        "SELECT sr.id,
+                sr.project_id,
+                p.organization_id,
+                o.slug AS organization_slug,
+                p.slug AS project_slug,
+                sr.tracked_branch_id,
+                sr.ref_name,
+                sr.commit_sha,
+                sr.pr_number,
+                sr.pr_base_branch,
+                sr.mode,
+                sr.format,
+                sr.idempotency_key,
+                sr.ci_run_id,
+                sr.status,
+                sr.quality_gate_status,
+                sr.outcomes_json,
+                sr.summary_json,
+                sr.error_message,
+                (sr.raw_payload IS NULL) AS raw_payload_purged,
+                sr.created_at,
+                sr.completed_at
+         FROM scan_runs sr
+         JOIN projects p ON p.id = sr.project_id
+         JOIN organizations o ON o.id = p.organization_id
+         WHERE sr.id = $1",
+    )
+    .bind(scan_id)
+    .fetch_optional(&state.pool)
+    .await?;
+
+    let row = row.ok_or_else(|| ApiError::not_found(format!("scan_run '{scan_id}' not found")))?;
+
+    principal
+        .authorize_project(
+            &state.pool,
+            row.organization_id,
+            row.project_id,
+            RbacRole::Viewer,
+        )
+        .await?;
+
+    let mode = ScanRunMode::from_str(&row.mode).map_err(ApiError::internal)?;
+    let format = ScanFormat::from_str(&row.format).map_err(ApiError::internal)?;
+    let status = ScanRunStatus::from_str(&row.status).map_err(ApiError::internal)?;
+    let quality_gate_status =
+        QualityGateStatus::from_str(&row.quality_gate_status).map_err(ApiError::internal)?;
+
+    Ok(Json(ScanRunResponse {
+        id: row.id,
+        project_id: row.project_id,
+        organization_slug: row.organization_slug,
+        project_slug: row.project_slug,
+        tracked_branch_id: row.tracked_branch_id,
+        ref_name: row.ref_name,
+        commit_sha: row.commit_sha,
+        pr_number: row.pr_number,
+        pr_base_branch: row.pr_base_branch,
+        mode,
+        format,
+        idempotency_key: row.idempotency_key,
+        ci_run_id: row.ci_run_id,
+        status,
+        quality_gate_status,
+        outcomes: row.outcomes_json,
+        summary: row.summary_json,
+        error_message: row.error_message,
+        raw_payload_purged: row.raw_payload_purged,
+        created_at: row.created_at,
+        completed_at: row.completed_at,
+    }))
+}
+
+async fn read_bounded_body(
+    mut body: Body,
+    headers: &HeaderMap,
+    max_bytes: usize,
+) -> ApiResult<Vec<u8>> {
+    let still_gzipped = headers
+        .get(CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|enc| {
+            enc.split(',')
+                .any(|part| part.trim().eq_ignore_ascii_case("gzip"))
+        });
+
+    if !still_gzipped {
+        if let Some(cl) = headers
+            .get(CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<usize>().ok())
+        {
+            if cl > max_bytes {
+                return Err(ApiError::payload_too_large(format!(
+                    "payload exceeds maximum allowed size of {max_bytes} bytes"
+                )));
+            }
+        }
+    }
+
+    let mut buf = Vec::new();
+    while let Some(frame_res) = body.frame().await {
+        let frame = frame_res.map_err(|err| classify_body_stream_error(&err, max_bytes))?;
+        if let Ok(data) = frame.into_data() {
+            if buf.len().saturating_add(data.len()) > max_bytes {
+                return Err(ApiError::payload_too_large(format!(
+                    "decompressed payload exceeds maximum allowed size of {max_bytes} bytes"
+                )));
+            }
+            buf.extend_from_slice(&data);
+        }
+    }
+
+    if still_gzipped {
+        return decompress_gzip_bounded(&buf, max_bytes);
+    }
+
+    Ok(buf)
+}
+
+fn classify_body_stream_error(err: &axum::Error, max_bytes: usize) -> ApiError {
+    if is_length_limit_error(err) {
+        return ApiError::payload_too_large(format!(
+            "decompressed payload exceeds maximum allowed size of {max_bytes} bytes"
+        ));
+    }
+    ApiError::bad_request(format!("failed to read or decompress request body: {err}"))
+}
+
+fn is_length_limit_error(err: &(dyn StdError + 'static)) -> bool {
+    let mut current: Option<&(dyn StdError + 'static)> = Some(err);
+    while let Some(e) = current {
+        if e.is::<http_body_util::LengthLimitError>()
+            || e.to_string()
+                .to_ascii_lowercase()
+                .contains("length limit exceeded")
+        {
+            return true;
+        }
+        current = e.source();
+    }
+    false
+}
+
+fn decompress_gzip_bounded(compressed: &[u8], max_bytes: usize) -> ApiResult<Vec<u8>> {
+    let decoder = GzDecoder::new(compressed);
+    let cap = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX - 1)
+        .saturating_add(1);
+    let mut out = Vec::new();
+    decoder
+        .take(cap)
+        .read_to_end(&mut out)
+        .map_err(|err| ApiError::bad_request(format!("invalid gzip payload: {err}")))?;
+    if out.len() > max_bytes {
+        return Err(ApiError::payload_too_large(format!(
+            "decompressed payload exceeds maximum allowed size of {max_bytes} bytes"
+        )));
+    }
+    Ok(out)
+}
+
+fn extract_envelope_or_report(
+    root: Value,
+    original_bytes: Vec<u8>,
+    max_bytes: usize,
+) -> ApiResult<(IngestScanContext, Value, Vec<u8>)> {
+    let is_envelope = root.as_object().is_some_and(|obj| {
+        obj.contains_key("report")
+            && (obj.contains_key("context")
+                || (!obj.contains_key("schema_version") && !obj.contains_key("runs")))
+    });
+
+    if !is_envelope {
+        return Ok((IngestScanContext::default(), root, original_bytes));
+    }
+
+    let Value::Object(mut obj) = root else {
+        unreachable!("checked above");
+    };
+
+    let ctx: IngestScanContext = match obj.remove("context") {
+        Some(ctx_val) => serde_json::from_value(ctx_val)
+            .map_err(|err| ApiError::bad_request(format!("invalid envelope context: {err}")))?,
+        None => IngestScanContext::default(),
+    };
+
+    let report_val = obj
+        .remove("report")
+        .ok_or_else(|| ApiError::bad_request("envelope missing 'report' field"))?;
+
+    let report_bytes = serde_json::to_vec(&report_val)
+        .map_err(|err| ApiError::bad_request(format!("failed to serialize report: {err}")))?;
+
+    if report_bytes.len() > max_bytes {
+        return Err(ApiError::payload_too_large(format!(
+            "payload exceeds maximum allowed size of {max_bytes} bytes"
+        )));
+    }
+
+    Ok((ctx, report_val, report_bytes))
+}
+
+fn resolve_format(
+    query_format: Option<ScanFormat>,
+    headers: &HeaderMap,
+    ctx_format: Option<ScanFormat>,
+    report: &Value,
+) -> ApiResult<ScanFormat> {
+    if let Some(fmt) = query_format {
+        return Ok(fmt);
+    }
+
+    if let Some(ct) = headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()) {
+        let media_type = ct
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if media_type == "application/sarif+json" {
+            return Ok(ScanFormat::Sarif);
+        }
+        if !media_type.is_empty()
+            && !matches!(
+                media_type.as_str(),
+                "application/json" | "application/octet-stream"
+            )
+            && !media_type.ends_with("+json")
+        {
+            return Err(ApiError::bad_request(format!(
+                "unsupported Content-Type '{media_type}' (expected application/json or application/sarif+json)"
+            )));
+        }
+    }
+
+    if let Some(fmt) = ctx_format {
+        return Ok(fmt);
+    }
+
+    if let Some(obj) = report.as_object() {
+        let looks_like_sarif = obj.get("runs").is_some_and(Value::is_array)
+            && !obj.contains_key("schema_version")
+            && obj
+                .get("version")
+                .and_then(Value::as_str)
+                .is_some_and(|v| v.starts_with("2.1."));
+        if looks_like_sarif {
+            return Ok(ScanFormat::Sarif);
+        }
+    }
+
+    Ok(ScanFormat::EphorJson)
+}
+
+fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn resolve_commit_sha(headers: &HeaderMap, ctx_sha: Option<&str>) -> ApiResult<String> {
+    let raw = header_str(headers, "x-ephor-commit-sha")
+        .or_else(|| ctx_sha.map(str::trim).filter(|s| !s.is_empty()))
+        .ok_or_else(|| {
+            ApiError::bad_request(
+                "missing commit_sha (provide X-Ephor-Commit-Sha header or context.commit_sha)",
+            )
+        })?;
+    if raw.len() > 128 {
+        return Err(ApiError::bad_request(
+            "commit_sha must be at most 128 characters",
+        ));
+    }
+    Ok(raw.to_string())
+}
+
+fn resolve_mode(headers: &HeaderMap, ctx_mode: Option<ScanRunMode>) -> ApiResult<ScanRunMode> {
+    if let Some(raw) = header_str(headers, "x-ephor-mode") {
+        return ScanRunMode::from_str(raw).map_err(ApiError::bad_request);
+    }
+    Ok(ctx_mode.unwrap_or(ScanRunMode::Full))
+}
+
+fn resolve_pr_number(headers: &HeaderMap, ctx_pr: Option<i32>) -> ApiResult<Option<i32>> {
+    let val = if let Some(raw) = header_str(headers, "x-ephor-pr-number") {
+        let parsed = raw
+            .parse::<i32>()
+            .map_err(|_| ApiError::bad_request("X-Ephor-Pr-Number must be a positive integer"))?;
+        Some(parsed)
+    } else {
+        ctx_pr
+    };
+
+    if let Some(n) = val {
+        if n <= 0 {
+            return Err(ApiError::bad_request(
+                "pr_number must be a positive integer",
+            ));
+        }
+    }
+    Ok(val)
+}
+
+fn normalize_branch_ref(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix("refs/heads/")
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+fn resolve_ref_name(
+    headers: &HeaderMap,
+    ctx_ref: Option<&str>,
+    pr_number: Option<i32>,
+    default_branch: &str,
+) -> ApiResult<String> {
+    let chosen = header_str(headers, "x-ephor-ref")
+        .or_else(|| ctx_ref.map(str::trim).filter(|s| !s.is_empty()))
+        .map(normalize_branch_ref)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| match pr_number {
+            Some(n) => format!("pr/{n}"),
+            None => default_branch.to_string(),
+        });
+
+    if chosen.len() > 255 {
+        return Err(ApiError::bad_request(
+            "ref_name must be at most 255 characters",
+        ));
+    }
+    Ok(chosen)
+}
+
+fn resolve_pr_base_branch(
+    headers: &HeaderMap,
+    ctx_base: Option<&str>,
+    pr_number: Option<i32>,
+    default_branch: &str,
+) -> ApiResult<Option<String>> {
+    let explicit = header_str(headers, "x-ephor-pr-base-branch")
+        .or_else(|| ctx_base.map(str::trim).filter(|s| !s.is_empty()))
+        .map(normalize_branch_ref)
+        .filter(|s| !s.is_empty());
+
+    let resolved = match (pr_number, explicit) {
+        (Some(_), Some(base)) => Some(base),
+        (Some(_), None) => Some(default_branch.to_string()),
+        (None, other) => other,
+    };
+
+    if let Some(ref b) = resolved {
+        if b.len() > 255 {
+            return Err(ApiError::bad_request(
+                "pr_base_branch must be at most 255 characters",
+            ));
+        }
+    }
+    Ok(resolved)
+}
+
+fn resolve_optional_header_or_ctx(
+    headers: &HeaderMap,
+    header_name: &str,
+    ctx_val: Option<&str>,
+    max_len: usize,
+    field_name: &str,
+) -> ApiResult<Option<String>> {
+    let val = header_str(headers, header_name)
+        .or_else(|| ctx_val.map(str::trim).filter(|s| !s.is_empty()))
+        .map(str::to_string);
+    if let Some(ref s) = val {
+        if s.len() > max_len {
+            return Err(ApiError::bad_request(format!(
+                "{field_name} must be at most {max_len} characters"
+            )));
+        }
+    }
+    Ok(val)
+}
+
+fn resolve_idempotency_header_or_ctx(
+    headers: &HeaderMap,
+    ctx: &IngestScanContext,
+) -> ApiResult<Option<String>> {
+    let val = header_str(headers, "idempotency-key")
+        .or_else(|| header_str(headers, "x-idempotency-key"))
+        .or_else(|| {
+            ctx.idempotency_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_string);
+    if let Some(ref s) = val {
+        if s.len() > 256 {
+            return Err(ApiError::bad_request(
+                "idempotency_key must be at most 256 characters",
+            ));
+        }
+    }
+    Ok(val)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_natural_idempotency_key(
+    project_id: Uuid,
+    commit_sha: &str,
+    ref_name: &str,
+    pr_number: Option<i32>,
+    mode: ScanRunMode,
+    format: ScanFormat,
+    ci_run_id: Option<&str>,
+    report: &Value,
+) -> String {
+    let pillars_csv = extract_report_pillars_csv(format, report);
+    let pr_str = pr_number.map_or_else(String::new, |n| n.to_string());
+    let ci_str = ci_run_id.unwrap_or("");
+    let composite = format!(
+        "{project_id}|{commit_sha}|{ref_name}|{pr_str}|{}|{}|{pillars_csv}|{ci_str}",
+        mode.as_str(),
+        format.as_str()
+    );
+    format!("auto:{}", sha256_hex(&composite))
+}
+
+fn extract_report_pillars_csv(format: ScanFormat, report: &Value) -> String {
+    let mut pillars = BTreeSet::new();
+    match format {
+        ScanFormat::EphorJson => {
+            if let Some(outcomes) = report.get("outcomes").and_then(Value::as_array) {
+                for outcome in outcomes {
+                    if let Some(p) = outcome.get("pillar").and_then(Value::as_str) {
+                        pillars.insert(p.trim().to_ascii_lowercase());
+                    }
+                }
+            }
+            if pillars.is_empty() {
+                if let Some(findings) = report.get("findings").and_then(Value::as_array) {
+                    for finding in findings {
+                        if let Some(p) = finding.get("pillar").and_then(Value::as_str) {
+                            pillars.insert(p.trim().to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+        ScanFormat::Sarif => {
+            if let Some(runs) = report.get("runs").and_then(Value::as_array) {
+                for run in runs {
+                    if let Some(name) = run
+                        .pointer("/tool/driver/name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        pillars.insert(format!("tool:{}", name.to_ascii_lowercase()));
+                    }
+                }
+            }
+        }
+    }
+    pillars.into_iter().collect::<Vec<_>>().join(",")
+}
+
+async fn ensure_tracked_branch(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+    branch_name: &str,
+) -> ApiResult<Uuid> {
+    if let Some(existing) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM tracked_branches WHERE project_id = $1 AND name = $2",
+    )
+    .bind(project_id)
+    .bind(branch_name)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        return Ok(existing);
+    }
+
+    sqlx::query(
+        "INSERT INTO tracked_branches (project_id, name, is_default)
+         VALUES ($1, $2, FALSE)
+         ON CONFLICT (project_id, name) DO NOTHING",
+    )
+    .bind(project_id)
+    .bind(branch_name)
+    .execute(&mut **tx)
+    .await?;
+
+    let id: Uuid =
+        sqlx::query_scalar("SELECT id FROM tracked_branches WHERE project_id = $1 AND name = $2")
+            .bind(project_id)
+            .bind(branch_name)
+            .fetch_one(&mut **tx)
+            .await?;
+
+    Ok(id)
+}
+
+async fn find_tracked_branch_or_default(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+    branch_name: &str,
+) -> ApiResult<Option<Uuid>> {
+    if let Some(id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM tracked_branches WHERE project_id = $1 AND name = $2",
+    )
+    .bind(project_id)
+    .bind(branch_name)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        return Ok(Some(id));
+    }
+
+    let default_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM tracked_branches WHERE project_id = $1 AND is_default = TRUE",
+    )
+    .bind(project_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    Ok(default_id)
+}
