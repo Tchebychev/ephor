@@ -7,6 +7,10 @@ use std::time::Duration;
 
 use clap::ValueEnum;
 
+use crate::crypto::KeyRing;
+use crate::error::ServerResult;
+use crate::net::SsrfPolicy;
+
 /// Operational role executed by a running `ephor-server` process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Role {
@@ -124,6 +128,14 @@ pub struct ServerConfig {
     pub worker_poll_interval: Duration,
     /// Seconds after which a `running` job whose worker disappeared may be reclaimed.
     pub worker_lease_timeout_secs: i64,
+    /// Optional AEAD keyring for encrypting/decrypting SCM & webhook secrets (`EPHOR_ENCRYPTION_KEY`).
+    pub encryption_keyring: Option<KeyRing>,
+    /// Optional administrator-allowlisted private CIDRs for outbound SCM/OIDC/webhook calls.
+    pub outbound_allowed_cidrs: Vec<String>,
+    /// Optional administrator-allowlisted exact hostnames (`host` or `host:port`) for outbound calls.
+    pub outbound_allowed_hosts: Vec<String>,
+    /// Optional path to a PEM CA certificate bundle trusted for outbound HTTPS calls.
+    pub outbound_ca_bundle_path: Option<PathBuf>,
 }
 
 impl fmt::Debug for ServerConfig {
@@ -159,6 +171,10 @@ impl fmt::Debug for ServerConfig {
             .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("worker_poll_interval", &self.worker_poll_interval)
             .field("worker_lease_timeout_secs", &self.worker_lease_timeout_secs)
+            .field("encryption_keyring", &self.encryption_keyring)
+            .field("outbound_allowed_cidrs", &self.outbound_allowed_cidrs)
+            .field("outbound_allowed_hosts", &self.outbound_allowed_hosts)
+            .field("outbound_ca_bundle_path", &self.outbound_ca_bundle_path)
             .finish()
     }
 }
@@ -191,6 +207,22 @@ impl ServerConfig {
             max_ingestion_bytes: DEFAULT_MAX_INGESTION_BYTES,
             worker_poll_interval: Duration::from_millis(DEFAULT_WORKER_POLL_INTERVAL_MS),
             worker_lease_timeout_secs: DEFAULT_WORKER_LEASE_TIMEOUT_SECS,
+            encryption_keyring: None,
+            outbound_allowed_cidrs: Vec::new(),
+            outbound_allowed_hosts: Vec::new(),
+            outbound_ca_bundle_path: None,
         }
+    }
+
+    /// Builds an [`SsrfPolicy`] incorporating the configured admin CIDR and host allowlists.
+    pub fn build_ssrf_policy(&self) -> ServerResult<SsrfPolicy> {
+        let mut policy = SsrfPolicy::new();
+        for cidr in &self.outbound_allowed_cidrs {
+            policy = policy.allow_cidr(cidr)?;
+        }
+        for host in &self.outbound_allowed_hosts {
+            policy = policy.allow_host(host)?;
+        }
+        Ok(policy)
     }
 }

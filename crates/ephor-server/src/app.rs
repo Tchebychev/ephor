@@ -170,7 +170,43 @@ fn api_v1_router() -> Router<AppState> {
             post(routes::scans::ingest_scan),
         )
         .route("/api/v1/scans/{id}", get(routes::scans::get_scan_run))
+        .merge(github_router())
         .merge(alerts_router())
+}
+
+fn github_router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/organizations/{org}/integrations/github",
+            get(routes::github::list_github_installations)
+                .post(routes::github::create_github_installation),
+        )
+        .route(
+            "/api/v1/organizations/{org}/integrations/github/{id}",
+            get(routes::github::get_github_installation)
+                .put(routes::github::update_github_installation)
+                .delete(routes::github::delete_github_installation),
+        )
+        .route(
+            "/api/v1/organizations/{org}/integrations/github/{id}/repositories",
+            get(routes::github::list_github_installation_repositories),
+        )
+        .route(
+            "/api/v1/organizations/{org}/integrations/github/{id}/import",
+            post(routes::github::import_github_repositories),
+        )
+        .route(
+            "/api/v1/organizations/{org}/integrations/github/{id}/links",
+            get(routes::github::list_github_installation_links),
+        )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/integrations/github",
+            put(routes::github::update_github_project_link),
+        )
+        .route(
+            "/api/v1/webhooks/github/{installation_uuid}",
+            post(routes::github::receive_github_webhook),
+        )
 }
 
 fn alerts_router() -> Router<AppState> {

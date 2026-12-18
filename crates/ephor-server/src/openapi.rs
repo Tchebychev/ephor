@@ -56,6 +56,16 @@ use utoipa::OpenApi;
         crate::routes::alerts::triage_alert,
         crate::routes::alerts::reopen_alert,
         crate::routes::alerts::create_alert_comment,
+        crate::routes::github::list_github_installations,
+        crate::routes::github::create_github_installation,
+        crate::routes::github::get_github_installation,
+        crate::routes::github::update_github_installation,
+        crate::routes::github::delete_github_installation,
+        crate::routes::github::list_github_installation_repositories,
+        crate::routes::github::import_github_repositories,
+        crate::routes::github::list_github_installation_links,
+        crate::routes::github::update_github_project_link,
+        crate::routes::github::receive_github_webhook,
     ),
     components(schemas(
         crate::routes::HealthResponse,
@@ -116,6 +126,18 @@ use utoipa::OpenApi;
         crate::routes::alerts::TriageAlertRequest,
         crate::routes::alerts::ReopenAlertRequest,
         crate::routes::alerts::CreateAlertCommentRequest,
+        crate::integrations::github::client::GitHubRepoOwner,
+        crate::integrations::github::client::GitHubRepository,
+        crate::routes::github::GitHubInstallationResponse,
+        crate::routes::github::CreateGitHubInstallationRequest,
+        crate::routes::github::UpdateGitHubInstallationRequest,
+        crate::routes::github::GitHubImportableRepoResponse,
+        crate::routes::github::ImportGitHubRepoItem,
+        crate::routes::github::ImportGitHubRepositoriesRequest,
+        crate::routes::github::GitHubProjectLinkResponse,
+        crate::routes::github::ImportGitHubRepositoriesResponse,
+        crate::routes::github::UpdateGitHubProjectLinkRequest,
+        crate::routes::github::GitHubWebhookAckResponse,
     )),
     tags(
         (name = "health", description = "Liveness and readiness probes"),
@@ -127,6 +149,7 @@ use utoipa::OpenApi;
         (name = "audit", description = "Append-only security AuditLog query and export"),
         (name = "scans", description = "Asynchronous ScanReport & SARIF 2.1.0 ingestion and ScanRun status"),
         (name = "alerts", description = "Alert search/filtering, detail timeline, collaborative triage, and comments"),
+        (name = "github", description = "GitHub & GHES App integration, guided repo import, webhooks, and PR feedback"),
     )
 )]
 pub struct ApiDoc;

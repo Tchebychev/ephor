@@ -18,6 +18,7 @@ use crate::config::{
     DEFAULT_WORKER_POLL_INTERVAL_MS,
 };
 use crate::error::{ServerError, ServerResult};
+use crate::integrations::github::oidc::purge_expired_oidc_jtis;
 use crate::triage::expire_accepted_risk_decisions;
 
 /// Maximum exponential backoff cap for retried jobs (1 hour).
@@ -250,6 +251,13 @@ pub async fn run_worker_loop(
                         "failed to sweep expired AcceptedRisk triage decisions"
                     );
                 }
+            }
+            if let Err(err) = purge_expired_oidc_jtis(&pool).await {
+                tracing::debug!(
+                    worker_id = %config.worker_id,
+                    error = %err,
+                    "failed to purge expired OIDC jti replay rows"
+                );
             }
         }
 

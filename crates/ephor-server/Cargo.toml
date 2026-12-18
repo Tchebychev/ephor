@@ -30,9 +30,12 @@ clap = { workspace = true, features = ["env"] }
 ephor-core.workspace = true
 ephor-engines.workspace = true
 flate2.workspace = true
+globset.workspace = true
 hex = "0.4"
+hmac = "0.12"
 http-body-util = "0.1"
 ipnet = "2.11"
+jsonwebtoken = "9"
 regex.workspace = true
 reqwest = { version = "0.13", default-features = false, features = [
     "rustls-no-provider",
@@ -78,6 +81,7 @@ zeroize = "1.8"
 [dev-dependencies]
 ephor-server = { path = ".", features = ["test-support"] }
 rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }
+rsa = { version = "0.9", features = ["pem"] }
 rustls-pki-types = "1"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 
