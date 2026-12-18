@@ -173,6 +173,33 @@ fn api_v1_router() -> Router<AppState> {
         .route("/api/v1/scans/{id}", get(routes::scans::get_scan_run))
         .merge(github_router())
         .merge(alerts_router())
+        .merge(webhooks_router())
+}
+
+fn webhooks_router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/organizations/{org}/webhooks",
+            get(routes::webhooks::list_webhooks).post(routes::webhooks::create_webhook),
+        )
+        .route(
+            "/api/v1/organizations/{org}/webhooks/{id}",
+            get(routes::webhooks::get_webhook)
+                .put(routes::webhooks::update_webhook)
+                .delete(routes::webhooks::delete_webhook),
+        )
+        .route(
+            "/api/v1/organizations/{org}/webhooks/{id}/test",
+            post(routes::webhooks::test_webhook),
+        )
+        .route(
+            "/api/v1/organizations/{org}/webhooks/{id}/deliveries",
+            get(routes::webhooks::list_webhook_deliveries),
+        )
+        .route(
+            "/api/v1/organizations/{org}/webhooks/{id}/deliveries/{delivery_id}/replay",
+            post(routes::webhooks::replay_webhook_delivery),
+        )
 }
 
 fn github_router() -> Router<AppState> {

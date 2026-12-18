@@ -8,8 +8,9 @@ use std::time::Duration;
 use clap::ValueEnum;
 
 use crate::crypto::KeyRing;
-use crate::error::ServerResult;
-use crate::net::SsrfPolicy;
+use crate::error::{ServerError, ServerResult};
+use crate::net::{OutboundHttpClient, OutboundHttpConfig, RedirectMode, SsrfPolicy};
+use crate::webhooks::DEFAULT_WEBHOOK_MAX_ATTEMPTS;
 
 /// Operational role executed by a running `ephor-server` process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -128,14 +129,16 @@ pub struct ServerConfig {
     pub worker_poll_interval: Duration,
     /// Seconds after which a `running` job whose worker disappeared may be reclaimed.
     pub worker_lease_timeout_secs: i64,
-    /// Optional AEAD keyring (`EPHOR_ENCRYPTION_KEY` / `EPHOR_ENCRYPTION_KEYS`) for encrypting integration secrets.
+    /// Optional rotatable AEAD encryption keyring (`EPHOR_ENCRYPTION_KEY` / `EPHOR_ENCRYPTION_KEYS`) for storing & signing integration secrets.
     pub keyring: Option<KeyRing>,
-    /// Optional administrator-allowlisted private CIDRs for outbound SCM/OIDC/webhook calls.
-    pub outbound_allowed_cidrs: Vec<String>,
-    /// Optional administrator-allowlisted exact hostnames (`host` or `host:port`) for outbound calls.
-    pub outbound_allowed_hosts: Vec<String>,
-    /// Optional path to a PEM CA certificate bundle trusted for outbound HTTPS calls.
-    pub outbound_ca_bundle_path: Option<PathBuf>,
+    /// Outbound HTTP SSRF policy applied to webhooks and external integrations.
+    pub outbound_ssrf_policy: SsrfPolicy,
+    /// Optional path to a PEM CA bundle file trusted by outbound TLS clients.
+    pub outbound_ca_cert_path: Option<PathBuf>,
+    /// Additional in-memory PEM CA bundles trusted by outbound TLS clients.
+    pub outbound_ca_certs_pem: Vec<Vec<u8>>,
+    /// Default maximum delivery attempts for queued outbound webhooks before `dead_letter`.
+    pub webhook_max_attempts: i32,
 }
 
 impl fmt::Debug for ServerConfig {
@@ -172,9 +175,13 @@ impl fmt::Debug for ServerConfig {
             .field("worker_poll_interval", &self.worker_poll_interval)
             .field("worker_lease_timeout_secs", &self.worker_lease_timeout_secs)
             .field("keyring", &self.keyring)
-            .field("outbound_allowed_cidrs", &self.outbound_allowed_cidrs)
-            .field("outbound_allowed_hosts", &self.outbound_allowed_hosts)
-            .field("outbound_ca_bundle_path", &self.outbound_ca_bundle_path)
+            .field("outbound_ssrf_policy", &self.outbound_ssrf_policy)
+            .field("outbound_ca_cert_path", &self.outbound_ca_cert_path)
+            .field(
+                "outbound_ca_certs_pem_count",
+                &self.outbound_ca_certs_pem.len(),
+            )
+            .field("webhook_max_attempts", &self.webhook_max_attempts)
             .finish()
     }
 }
@@ -208,21 +215,26 @@ impl ServerConfig {
             worker_poll_interval: Duration::from_millis(DEFAULT_WORKER_POLL_INTERVAL_MS),
             worker_lease_timeout_secs: DEFAULT_WORKER_LEASE_TIMEOUT_SECS,
             keyring: None,
-            outbound_allowed_cidrs: Vec::new(),
-            outbound_allowed_hosts: Vec::new(),
-            outbound_ca_bundle_path: None,
+            outbound_ssrf_policy: SsrfPolicy::new(),
+            outbound_ca_cert_path: None,
+            outbound_ca_certs_pem: Vec::new(),
+            webhook_max_attempts: DEFAULT_WEBHOOK_MAX_ATTEMPTS,
         }
     }
 
-    /// Builds an [`SsrfPolicy`] incorporating the configured admin CIDR and host allowlists.
-    pub fn build_ssrf_policy(&self) -> ServerResult<SsrfPolicy> {
-        let mut policy = SsrfPolicy::new();
-        for cidr in &self.outbound_allowed_cidrs {
-            policy = policy.allow_cidr(cidr)?;
-        }
-        for host in &self.outbound_allowed_hosts {
-            policy = policy.allow_host(host)?;
-        }
-        Ok(policy)
+    /// Builds an SSRF-hardened [`OutboundHttpClient`] configured for outbound webhook delivery
+    /// (`RedirectMode::None` is unconditionally enforced).
+    pub fn build_webhook_http_client(&self) -> ServerResult<OutboundHttpClient> {
+        let mut http_cfg = OutboundHttpConfig::with_ssrf_policy(self.outbound_ssrf_policy.clone())
+            .with_redirect_mode(RedirectMode::None);
+        http_cfg
+            .extra_ca_certs_pem
+            .clone_from(&self.outbound_ca_certs_pem);
+        http_cfg
+            .extra_ca_certs_path
+            .clone_from(&self.outbound_ca_cert_path);
+        OutboundHttpClient::new(http_cfg).map_err(|err| {
+            ServerError::Config(format!("failed to build webhook HTTP client: {err}"))
+        })
     }
 }

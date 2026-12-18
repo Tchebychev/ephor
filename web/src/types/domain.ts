@@ -22,9 +22,11 @@ export type CreateGitHubInstallationRequest =
 export type CreateLdapProviderRequest = components["schemas"]["CreateLdapProviderRequest"];
 export type CreateLocalUserRequest = components["schemas"]["CreateLocalUserRequest"];
 export type CreateOrganizationRequest = components["schemas"]["CreateOrganizationRequest"];
+export type CreateOutboundWebhookRequest = components["schemas"]["CreateOutboundWebhookRequest"];
 export type CreateProjectRequest = components["schemas"]["CreateProjectRequest"];
 export type CreateTeamRequest = components["schemas"]["CreateTeamRequest"];
 export type CreatedApiTokenResponse = components["schemas"]["CreatedApiTokenResponse"];
+export type CreatedOutboundWebhookResponse = components["schemas"]["CreatedOutboundWebhookResponse"];
 export type EffectiveAlertBucket = components["schemas"]["EffectiveAlertBucket"];
 export type GitHubImportableRepoResponse = components["schemas"]["GitHubImportableRepoResponse"];
 export type GitHubInstallationResponse = components["schemas"]["GitHubInstallationResponse"];
@@ -42,6 +44,7 @@ export type LdapTlsMode = components["schemas"]["LdapTlsMode"];
 export type LoginRequest = components["schemas"]["LoginRequest"];
 export type Organization = components["schemas"]["Organization"];
 export type OrganizationMemberResponse = components["schemas"]["OrganizationMemberResponse"];
+export type OutboundWebhookResponse = components["schemas"]["OutboundWebhookResponse"];
 export type ProjectResponse = components["schemas"]["ProjectResponse"];
 export type PublicLdapProvider = components["schemas"]["PublicLdapProvider"];
 export type QualityGateOverview = components["schemas"]["QualityGateOverview"];
@@ -58,8 +61,14 @@ export type UpdateGitHubProjectLinkRequest =
   components["schemas"]["UpdateGitHubProjectLinkRequest"];
 export type UpdateLdapProviderRequest = components["schemas"]["UpdateLdapProviderRequest"];
 export type UpdateOrganizationRequest = components["schemas"]["UpdateOrganizationRequest"];
+export type UpdateOutboundWebhookRequest = components["schemas"]["UpdateOutboundWebhookRequest"];
 export type UpdateProjectRequest = components["schemas"]["UpdateProjectRequest"];
+export type UpdatedOutboundWebhookResponse = components["schemas"]["UpdatedOutboundWebhookResponse"];
 export type UserSummary = components["schemas"]["UserSummary"];
+export type WebhookDeliveryListResponse = components["schemas"]["WebhookDeliveryListResponse"];
+export type WebhookDeliveryResponse = components["schemas"]["WebhookDeliveryResponse"];
+export type WebhookDeliveryStatus = components["schemas"]["WebhookDeliveryStatus"];
+export type WebhookEventType = components["schemas"]["WebhookEventType"];
 
 const ROLE_WEIGHT: Record<RbacRole, number> = {
   viewer: 1,

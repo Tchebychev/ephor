@@ -343,7 +343,8 @@ async fn process_claimed_job(
     Ok(())
 }
 
-fn compute_retry_backoff(base: Duration, attempts: i32) -> Duration {
+/// Computes exponential retry backoff (`base * 2^(attempts - 1)`), capped at 1 hour.
+pub fn compute_retry_backoff(base: Duration, attempts: i32) -> Duration {
     let exponent = u32::try_from(attempts.saturating_sub(1))
         .unwrap_or(0)
         .min(10);

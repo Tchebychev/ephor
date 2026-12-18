@@ -16,6 +16,7 @@ use ephor_core::model::{
 };
 use ephor_server::crypto::KeyRing;
 use ephor_server::integrations::github::webhook::compute_webhook_signature;
+use ephor_server::net::SsrfPolicy;
 use ephor_server::test_harness::{TestServer, TestServerOptions};
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use rcgen::{
@@ -92,6 +93,14 @@ impl GeneratedRsaKey {
 
 fn test_keyring() -> KeyRing {
     KeyRing::from_raw_key("v1", [0x42u8; 32]).expect("valid test keyring")
+}
+
+fn test_loopback_policy(allow_http: bool) -> SsrfPolicy {
+    SsrfPolicy::new()
+        .allow_http(allow_http)
+        .allow_loopback_for_tests()
+        .allow_cidr("127.0.0.1/32")
+        .expect("valid loopback CIDR")
 }
 
 async fn login_as(client: &Client, base_url: &str, email: &str, password: &str) -> AuthedSession {
@@ -592,9 +601,7 @@ async fn github_app_jwt_check_run_pagination_over_50_and_idempotent_pr_comment_u
         public_base_url: Some("https://ephor.corp.example".to_string()),
         run_worker: true,
         keyring: Some(test_keyring()),
-        outbound_allowed_cidrs: vec!["127.0.0.1/32".to_string()],
-        allow_http_outbound: true,
-        allow_loopback_outbound: true,
+        outbound_ssrf_policy: test_loopback_policy(true),
         ..TestServerOptions::default()
     })
     .await
@@ -1113,9 +1120,7 @@ async fn github_actions_oidc_keyless_upload_jti_replay_filters_and_auto_provisio
         public_base_url: Some("https://ephor.corp.example".to_string()),
         run_worker: false,
         keyring: Some(test_keyring()),
-        outbound_allowed_cidrs: vec!["127.0.0.1/32".to_string()],
-        allow_http_outbound: true,
-        allow_loopback_outbound: true,
+        outbound_ssrf_policy: test_loopback_policy(true),
         ..TestServerOptions::default()
     })
     .await
@@ -1501,9 +1506,7 @@ async fn github_webhook_hmac_sha256_verification_and_repo_rename_handling() {
         bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
         bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
         keyring: Some(test_keyring()),
-        outbound_allowed_cidrs: vec!["127.0.0.1/32".to_string()],
-        allow_http_outbound: true,
-        allow_loopback_outbound: true,
+        outbound_ssrf_policy: test_loopback_policy(true),
         ..TestServerOptions::default()
     })
     .await
@@ -1753,9 +1756,7 @@ async fn github_ghes_custom_private_ca_pem_tls_connection() {
         bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
         bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
         keyring: Some(test_keyring()),
-        outbound_allowed_cidrs: vec!["127.0.0.1/32".to_string()],
-        allow_http_outbound: false,
-        allow_loopback_outbound: true,
+        outbound_ssrf_policy: test_loopback_policy(false),
         ..TestServerOptions::default()
     })
     .await

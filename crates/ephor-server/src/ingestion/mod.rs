@@ -328,6 +328,39 @@ impl PostScanHook for NoopPostScanHook {
     }
 }
 
+/// Composes multiple [`PostScanHook`] listeners (e.g. GitHub PR feedback, GitLab MR feedback,
+/// outbound Standard Webhooks) so every hook runs independently after a `ScanRun` completes.
+#[derive(Debug, Default, Clone)]
+pub struct CompositePostScanHook {
+    hooks: Vec<Arc<dyn PostScanHook>>,
+}
+
+impl CompositePostScanHook {
+    /// Creates a [`CompositePostScanHook`] executing `hooks` in order.
+    pub fn new(hooks: Vec<Arc<dyn PostScanHook>>) -> Self {
+        Self { hooks }
+    }
+}
+
+impl PostScanHook for CompositePostScanHook {
+    fn on_scan_completed(&self, pool: PgPool, event: ScanCompletedEvent) -> PostScanHookFuture {
+        let hooks = self.hooks.clone();
+        Box::pin(async move {
+            let mut errors = Vec::new();
+            for hook in hooks {
+                if let Err(err) = hook.on_scan_completed(pool.clone(), event.clone()).await {
+                    errors.push(err);
+                }
+            }
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(errors.join("; "))
+            }
+        })
+    }
+}
+
 /// Registers the built-in `ingest_scan` worker handler using [`NoopPostScanHook`].
 pub fn register_ingestion_handlers(registry: &mut JobRegistry) {
     register_ingestion_handlers_with_hook(registry, Arc::new(NoopPostScanHook));

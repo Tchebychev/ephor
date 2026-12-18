@@ -3,13 +3,16 @@ use std::sync::Arc;
 
 use clap::Parser;
 use ephor_server::cli::{Action, Cli};
-use ephor_server::ingestion::register_ingestion_handlers_with_hook;
+use ephor_server::ingestion::{register_ingestion_handlers_with_hook, CompositePostScanHook};
 use ephor_server::integrations::github::{
     register_github_handlers, GitHubPostScanHook, GitHubRuntime,
 };
 use ephor_server::openapi::ApiDoc;
 use ephor_server::runtime::{run_migrate, run_rotate_keys, run_server, wait_for_shutdown_signal};
-use ephor_server::worker::JobRegistry;
+use ephor_server::webhooks::{
+    register_webhook_handlers, WebhookDeliveryContext, WebhookPostScanHook,
+};
+use ephor_server::worker::{JobRegistry, WorkerConfig};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 use utoipa::OpenApi;
@@ -95,6 +98,13 @@ async fn main() -> ExitCode {
             }
         }
         Action::Serve(config) => {
+            let webhook_http_client = match config.build_webhook_http_client() {
+                Ok(client) => Arc::new(client),
+                Err(err) => {
+                    tracing::error!(error = %err, "failed to configure outbound webhook HTTP client");
+                    return ExitCode::FAILURE;
+                }
+            };
             let github_runtime = match GitHubRuntime::from_server_config(&config) {
                 Ok(rt) => rt,
                 Err(err) => {
@@ -105,7 +115,22 @@ async fn main() -> ExitCode {
             let shutdown = CancellationToken::new();
             let signal_task = tokio::spawn(wait_for_shutdown_signal(shutdown.clone()));
             let mut registry = JobRegistry::new();
-            register_ingestion_handlers_with_hook(&mut registry, Arc::new(GitHubPostScanHook));
+            let post_scan_hook = Arc::new(CompositePostScanHook::new(vec![
+                Arc::new(WebhookPostScanHook::new(
+                    config.public_base_url.clone(),
+                    config.webhook_max_attempts,
+                )),
+                Arc::new(GitHubPostScanHook),
+            ]));
+            register_ingestion_handlers_with_hook(&mut registry, post_scan_hook);
+            register_webhook_handlers(
+                &mut registry,
+                WebhookDeliveryContext {
+                    keyring: config.keyring.clone().map(Arc::new),
+                    http_client: webhook_http_client,
+                    base_retry_backoff: WorkerConfig::default().base_retry_backoff,
+                },
+            );
             register_github_handlers(&mut registry, github_runtime);
             let registry = Arc::new(registry);
 

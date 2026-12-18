@@ -84,6 +84,8 @@ pub struct GitHubRuntime {
     pub ssrf_policy: SsrfPolicy,
     /// Optional global PEM CA bundle path mounted on disk.
     pub extra_ca_certs_path: Option<PathBuf>,
+    /// Optional global in-memory PEM CA bundles.
+    pub extra_ca_certs_pem: Vec<Vec<u8>>,
     /// In-memory Installation Access Token cache with early refresh.
     pub iat_cache: Arc<IatCache>,
     /// In-memory OIDC JWKS cache with TTL and rate-limited `kid` refresh.
@@ -98,6 +100,7 @@ impl Default for GitHubRuntime {
             encryption_keyring: None,
             ssrf_policy: SsrfPolicy::new(),
             extra_ca_certs_path: None,
+            extra_ca_certs_pem: Vec::new(),
             iat_cache: Arc::new(IatCache::new()),
             jwks_cache: Arc::new(JwksCache::new()),
             public_base_url: None,
@@ -108,11 +111,11 @@ impl Default for GitHubRuntime {
 impl GitHubRuntime {
     /// Constructs a [`GitHubRuntime`] from a validated [`ServerConfig`].
     pub fn from_server_config(config: &ServerConfig) -> ServerResult<Self> {
-        let ssrf_policy = config.build_ssrf_policy()?;
         Ok(Self {
             encryption_keyring: config.keyring.clone().map(Arc::new),
-            ssrf_policy,
-            extra_ca_certs_path: config.outbound_ca_bundle_path.clone(),
+            ssrf_policy: config.outbound_ssrf_policy.clone(),
+            extra_ca_certs_path: config.outbound_ca_cert_path.clone(),
+            extra_ca_certs_pem: config.outbound_ca_certs_pem.clone(),
             iat_cache: Arc::new(IatCache::new()),
             jwks_cache: Arc::new(JwksCache::new()),
             public_base_url: config.public_base_url.clone(),
@@ -126,6 +129,7 @@ impl GitHubRuntime {
         custom_ca_pem: Option<&str>,
     ) -> Result<OutboundHttpClient, OutboundHttpError> {
         let mut cfg = OutboundHttpConfig::with_ssrf_policy(self.ssrf_policy.clone());
+        cfg.extra_ca_certs_pem.clone_from(&self.extra_ca_certs_pem);
         if let Some(ref path) = self.extra_ca_certs_path {
             cfg = cfg.with_extra_ca_certs_path(path.clone());
         }

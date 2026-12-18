@@ -147,6 +147,16 @@ impl ApiError {
             retry_after_secs: None,
         }
     }
+
+    /// Returns `503 Service Unavailable`.
+    pub fn service_unavailable(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "service_unavailable",
+            message: message.into(),
+            retry_after_secs: None,
+        }
+    }
 }
 
 impl From<sqlx::Error> for ApiError {
