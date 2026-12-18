@@ -355,6 +355,7 @@ impl TestServer {
             let worker_cfg = WorkerConfig {
                 poll_interval: Duration::from_millis(15),
                 base_retry_backoff: Duration::from_millis(25),
+                triage_expiration_interval: Duration::from_millis(50),
                 ..WorkerConfig::default()
             };
             Some(tokio::spawn(async move {

@@ -13,8 +13,12 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::config::{DEFAULT_WORKER_LEASE_TIMEOUT_SECS, DEFAULT_WORKER_POLL_INTERVAL_MS};
+use crate::config::{
+    DEFAULT_TRIAGE_EXPIRATION_INTERVAL_SECS, DEFAULT_WORKER_LEASE_TIMEOUT_SECS,
+    DEFAULT_WORKER_POLL_INTERVAL_MS,
+};
 use crate::error::{ServerError, ServerResult};
+use crate::triage::expire_accepted_risk_decisions;
 
 /// Maximum exponential backoff cap for retried jobs (1 hour).
 const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(3600);
@@ -104,6 +108,8 @@ pub struct WorkerConfig {
     pub lease_timeout_secs: i64,
     /// Base delay for exponential retry backoff (`base * 2^(attempts - 1)`).
     pub base_retry_backoff: Duration,
+    /// Interval between periodic `AcceptedRisk` expiration sweeps (`pg_advisory_xact_lock`).
+    pub triage_expiration_interval: Duration,
 }
 
 impl Default for WorkerConfig {
@@ -113,6 +119,9 @@ impl Default for WorkerConfig {
             poll_interval: Duration::from_millis(DEFAULT_WORKER_POLL_INTERVAL_MS),
             lease_timeout_secs: DEFAULT_WORKER_LEASE_TIMEOUT_SECS,
             base_retry_backoff: Duration::from_secs(5),
+            triage_expiration_interval: Duration::from_secs(
+                DEFAULT_TRIAGE_EXPIRATION_INTERVAL_SECS,
+            ),
         }
     }
 }
@@ -212,9 +221,36 @@ pub async fn run_worker_loop(
         "starting PostgreSQL SKIP LOCKED worker loop"
     );
 
+    let mut last_triage_sweep: Option<tokio::time::Instant> = None;
+
     loop {
         if shutdown.is_cancelled() {
             break;
+        }
+
+        let due_for_triage_sweep = last_triage_sweep
+            .is_none_or(|prev| prev.elapsed() >= config.triage_expiration_interval);
+        if due_for_triage_sweep {
+            last_triage_sweep = Some(tokio::time::Instant::now());
+            match expire_accepted_risk_decisions(&pool).await {
+                Ok(summary) if summary.expired_decisions > 0 => {
+                    tracing::info!(
+                        worker_id = %config.worker_id,
+                        expired_decisions = summary.expired_decisions,
+                        affected_alerts = summary.affected_alerts,
+                        recalculated_scan_runs = summary.recalculated_scan_runs,
+                        "expired AcceptedRisk triage decisions"
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::error!(
+                        worker_id = %config.worker_id,
+                        error = %err,
+                        "failed to sweep expired AcceptedRisk triage decisions"
+                    );
+                }
+            }
         }
 
         match claim_next_job(&pool, &config.worker_id, config.lease_timeout_secs).await {

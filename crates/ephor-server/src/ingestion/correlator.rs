@@ -1183,7 +1183,7 @@ async fn insert_alert_event(
     Ok(())
 }
 
-async fn count_blocking_alerts_in_scope(
+pub(crate) async fn count_blocking_alerts_in_scope(
     tx: &mut Transaction<'_, Postgres>,
     project_id: Uuid,
     tracked_branch_id: Option<Uuid>,
