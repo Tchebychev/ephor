@@ -15,7 +15,12 @@ path = "src/lib.rs"
 name = "ephor-server"
 path = "src/main.rs"
 
+[features]
+default = []
+test-support = []
+
 [dependencies]
+aes-gcm = "0.10"
 argon2 = { version = "0.5", features = ["std"] }
 axum = "0.8"
 base64 = "0.22"
@@ -24,6 +29,14 @@ clap = { workspace = true, features = ["env"] }
 ephor-core.workspace = true
 ephor-engines.workspace = true
 hex = "0.4"
+ipnet = "2.11"
+reqwest = { version = "0.13", default-features = false, features = [
+    "rustls-no-provider",
+    "json",
+    "charset",
+    "http2",
+] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -51,12 +64,17 @@ tower-http = { version = "0.7", features = [
 ] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
+url = "2.5"
 utoipa = { version = "6.0", features = ["axum_extras", "chrono", "uuid"] }
 utoipa-swagger-ui = { version = "10.0", features = ["axum", "vendored"] }
 uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = "1.8"
 
 [dev-dependencies]
-reqwest = { version = "0.13", default-features = false, features = ["json", "charset", "http2"] }
+ephor-server = { path = ".", features = ["test-support"] }
+rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }
+rustls-pki-types = "1"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 
 [lints]
 workspace = true

@@ -50,6 +50,7 @@ impl TestDb {
     /// Returns `None` to cleanly skip Postgres-dependent tests when `EPHOR_TEST_DATABASE_URL`
     /// is unset, unless `EPHOR_REQUIRE_POSTGRES=1` (or `true`), in which case it panics loudly.
     pub async fn connect_or_skip() -> Option<Self> {
+        crate::net::ensure_rustls_crypto_provider();
         let admin_url = resolve_admin_database_url()?;
         Some(Self::create_with_admin_url(&admin_url).await)
     }
