@@ -204,3 +204,58 @@ fn parses_auth_and_bootstrap_admin_flags_and_redacts_secrets_in_debug() {
         "bootstrap admin email without password must be rejected"
     );
 }
+
+#[test]
+fn parses_web_dir_flag_on_serve_and_defaults_to_none() {
+    let default_cli = Cli::try_parse_from([
+        "ephor-server",
+        "--database-url",
+        "postgres://postgres@127.0.0.1:5432/ephor",
+    ])
+    .expect("default serve parses");
+    match default_cli.into_action().expect("default resolves") {
+        Action::Serve(cfg) => assert!(cfg.web_dir.is_none()),
+        other => panic!("expected Serve, got {other:?}"),
+    }
+
+    let with_web_dir = Cli::try_parse_from([
+        "ephor-server",
+        "serve",
+        "--database-url",
+        "postgres://postgres@127.0.0.1:5432/ephor",
+        "--web-dir",
+        "web/dist",
+    ])
+    .expect("serve --web-dir parses");
+    match with_web_dir.into_action().expect("serve resolves") {
+        Action::Serve(cfg) => {
+            assert_eq!(cfg.web_dir, Some(std::path::PathBuf::from("web/dist")));
+        }
+        other => panic!("expected Serve, got {other:?}"),
+    }
+}
+
+#[test]
+fn parses_openapi_subcommand_without_database_url() {
+    let stdout_cli = Cli::try_parse_from(["ephor-server", "openapi"]).expect("openapi parses");
+    assert!(matches!(stdout_cli.command, Some(Command::Openapi(_))));
+    match stdout_cli
+        .into_action()
+        .expect("openapi resolves without db")
+    {
+        Action::Openapi { output } => assert!(output.is_none()),
+        other => panic!("expected Openapi, got {other:?}"),
+    }
+
+    let file_cli = Cli::try_parse_from(["ephor-server", "openapi", "--output", "web/openapi.json"])
+        .expect("openapi --output parses");
+    match file_cli
+        .into_action()
+        .expect("openapi resolves with output")
+    {
+        Action::Openapi { output } => {
+            assert_eq!(output, Some(std::path::PathBuf::from("web/openapi.json")));
+        }
+        other => panic!("expected Openapi, got {other:?}"),
+    }
+}
