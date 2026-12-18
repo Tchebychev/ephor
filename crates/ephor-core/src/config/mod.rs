@@ -33,6 +33,8 @@ pub struct Config {
     #[serde(default)]
     pub engines: EnginesConfig,
     #[serde(default)]
+    pub server: ServerConfig,
+    #[serde(default)]
     pub plugins: Vec<PluginConfig>,
 }
 
@@ -43,6 +45,7 @@ impl Default for Config {
             scan: ScanConfig::default(),
             suppressions: SuppressionConfig::default(),
             engines: EnginesConfig::default(),
+            server: ServerConfig::default(),
             plugins: Vec::new(),
         }
     }
@@ -164,6 +167,21 @@ impl Default for SecretsEngineConfig {
     }
 }
 
+/// Optional opt-in `ephor-server` upload target settings (`ephor scan --upload` / `ephor push`).
+///
+/// Never read for network requests unless `--upload` or `ephor push` is explicitly invoked.
+/// API tokens are intentionally excluded from `ephor.toml` — pass via `--token`, `EPHOR_API_TOKEN`,
+/// or CI OIDC auto-detection.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerConfig {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub ca_cert: Option<PathBuf>,
+}
+
 /// Level-3 extensibility: external CLI scanner emitting SARIF 2.1.0.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginConfig {
@@ -230,5 +248,38 @@ mod tests {
     fn rejects_unknown_version() {
         let err = Config::parse_toml("version = 99").unwrap_err();
         assert!(matches!(err, ConfigError::UnsupportedVersion(99)));
+    }
+
+    #[test]
+    fn parses_optional_server_section_and_defaults_to_none() {
+        let empty = Config::parse_toml("version = 1\n").expect("minimal config must parse");
+        assert_eq!(empty.server, ServerConfig::default());
+        assert_eq!(empty.server.url, None);
+        assert_eq!(empty.server.project, None);
+        assert_eq!(empty.server.ca_cert, None);
+
+        let with_server = Config::parse_toml(
+            r#"
+version = 1
+
+[server]
+url = "https://ephor.corp.example:8443"
+project = "platform/payments-api"
+ca_cert = "certs/internal-ca.pem"
+"#,
+        )
+        .expect("config with [server] must parse");
+        assert_eq!(
+            with_server.server.url.as_deref(),
+            Some("https://ephor.corp.example:8443")
+        );
+        assert_eq!(
+            with_server.server.project.as_deref(),
+            Some("platform/payments-api")
+        );
+        assert_eq!(
+            with_server.server.ca_cert,
+            Some(PathBuf::from("certs/internal-ca.pem"))
+        );
     }
 }
