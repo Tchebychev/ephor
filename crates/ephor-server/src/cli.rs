@@ -470,23 +470,10 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         .map(str::to_string);
 
     let web_dir = args.web_dir.clone().filter(|p| !p.as_os_str().is_empty());
-
-    let has_enc = args
-        .encryption_key
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
-        || args
-            .encryption_keys
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-    let encryption_keyring = if has_enc {
-        Some(KeyRing::from_config(
-            args.encryption_key.as_deref(),
-            args.encryption_keys.as_deref(),
-        )?)
-    } else {
-        None
-    };
+    let keyring = parse_optional_keyring(
+        args.encryption_key.as_deref(),
+        args.encryption_keys.as_deref(),
+    )?;
 
     let outbound_allowed_cidrs: Vec<String> = args
         .outbound_allowed_cidrs
@@ -530,7 +517,7 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         max_ingestion_bytes: args.max_ingestion_bytes,
         worker_poll_interval: Duration::from_millis(args.worker_poll_interval_ms.max(10)),
         worker_lease_timeout_secs: args.worker_lease_timeout_secs,
-        encryption_keyring,
+        keyring,
         outbound_allowed_cidrs,
         outbound_allowed_hosts,
         outbound_ca_bundle_path,
@@ -540,4 +527,17 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
     let _ = cfg.build_ssrf_policy()?;
 
     Ok(cfg)
+}
+
+fn parse_optional_keyring(
+    encryption_key: Option<&str>,
+    encryption_keys: Option<&str>,
+) -> ServerResult<Option<KeyRing>> {
+    let has_config = encryption_key.is_some_and(|s| !s.trim().is_empty())
+        || encryption_keys.is_some_and(|s| !s.trim().is_empty());
+    if has_config {
+        Ok(Some(KeyRing::from_config(encryption_key, encryption_keys)?))
+    } else {
+        Ok(None)
+    }
 }

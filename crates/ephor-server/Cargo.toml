@@ -36,6 +36,7 @@ hmac = "0.12"
 http-body-util = "0.1"
 ipnet = "2.11"
 jsonwebtoken = "9"
+ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-ring"] }
 regex.workspace = true
 reqwest = { version = "0.13", default-features = false, features = [
     "rustls-no-provider",
@@ -44,6 +45,8 @@ reqwest = { version = "0.13", default-features = false, features = [
     "http2",
 ] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+rustls-pki-types = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -110,7 +110,7 @@ impl GitHubRuntime {
     pub fn from_server_config(config: &ServerConfig) -> ServerResult<Self> {
         let ssrf_policy = config.build_ssrf_policy()?;
         Ok(Self {
-            encryption_keyring: config.encryption_keyring.clone().map(Arc::new),
+            encryption_keyring: config.keyring.clone().map(Arc::new),
             ssrf_policy,
             extra_ca_certs_path: config.outbound_ca_bundle_path.clone(),
             iat_cache: Arc::new(IatCache::new()),
