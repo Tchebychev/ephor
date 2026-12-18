@@ -1,6 +1,14 @@
 import type { ComponentType } from "react";
 import type { LucideIcon } from "lucide-react";
-import { Building2, FolderKanban, KeyRound, ScrollText, Server, Shield } from "lucide-react";
+import {
+  Building2,
+  FolderKanban,
+  KeyRound,
+  ScrollText,
+  Server,
+  Shield,
+  Webhook,
+} from "lucide-react";
 
 import type { AuthMeResponse, AuthModeStatus, Organization, RbacRole } from "../types/domain";
 import { OrganizationsTeamsTab } from "../components/admin/OrganizationsTeamsTab";
@@ -11,6 +19,7 @@ import { LdapAdminTab } from "../components/admin/LdapAdminTab";
 import { LdapLoginExtension } from "../components/auth/LdapLoginExtension";
 import { SsoOidcTab } from "../components/admin/SsoOidcTab";
 import { OidcLoginButtons } from "../components/auth/OidcLoginButtons";
+import { WebhooksTab } from "../components/admin/WebhooksTab";
 
 /**
  * Props injected into every Admin tab module registered in `ADMIN_TABS`.
@@ -95,6 +104,14 @@ export const ADMIN_TABS: AdminTabDefinition[] = [
     icon: Shield,
     minRole: "admin",
     component: SsoOidcTab,
+  },
+  {
+    id: "webhooks",
+    label: "Webhooks & DLQ",
+    shortLabel: "Webhooks",
+    icon: Webhook,
+    minRole: "admin",
+    component: WebhooksTab,
   },
 ];
 

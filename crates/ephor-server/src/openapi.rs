@@ -72,6 +72,14 @@ use utoipa::OpenApi;
         crate::routes::alerts::triage_alert,
         crate::routes::alerts::reopen_alert,
         crate::routes::alerts::create_alert_comment,
+        crate::routes::webhooks::list_webhooks,
+        crate::routes::webhooks::get_webhook,
+        crate::routes::webhooks::create_webhook,
+        crate::routes::webhooks::update_webhook,
+        crate::routes::webhooks::delete_webhook,
+        crate::routes::webhooks::test_webhook,
+        crate::routes::webhooks::list_webhook_deliveries,
+        crate::routes::webhooks::replay_webhook_delivery,
     ),
     components(schemas(
         crate::routes::HealthResponse,
@@ -145,6 +153,15 @@ use utoipa::OpenApi;
         crate::routes::ldap::CreateLdapProviderRequest,
         crate::routes::ldap::UpdateLdapProviderRequest,
         crate::routes::ldap::LdapLoginRequest,
+        crate::webhooks::WebhookEventType,
+        crate::webhooks::WebhookDeliveryStatus,
+        crate::webhooks::OutboundWebhookResponse,
+        crate::webhooks::CreatedOutboundWebhookResponse,
+        crate::webhooks::UpdatedOutboundWebhookResponse,
+        crate::webhooks::WebhookDeliveryResponse,
+        crate::webhooks::WebhookDeliveryListResponse,
+        crate::routes::webhooks::CreateOutboundWebhookRequest,
+        crate::routes::webhooks::UpdateOutboundWebhookRequest,
     )),
     tags(
         (name = "health", description = "Liveness and readiness probes"),
@@ -157,6 +174,7 @@ use utoipa::OpenApi;
         (name = "audit", description = "Append-only security AuditLog query and export"),
         (name = "scans", description = "Asynchronous ScanReport & SARIF 2.1.0 ingestion and ScanRun status"),
         (name = "alerts", description = "Alert search/filtering, detail timeline, collaborative triage, and comments"),
+        (name = "webhooks", description = "Standard Webhooks v1.0.0 outbound endpoints, deliveries, and dead-letter replay"),
     )
 )]
 pub struct ApiDoc;

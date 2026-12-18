@@ -21,4 +21,5 @@ pub mod runtime;
 pub mod state;
 pub mod test_harness;
 pub mod triage;
+pub mod webhooks;
 pub mod worker;
