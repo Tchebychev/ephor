@@ -741,7 +741,8 @@ fn enforce_glob_allowlist(
     )))
 }
 
-fn peek_unverified_issuer(raw_jwt: &str) -> Option<String> {
+/// Extracts the unverified `iss` claim from a compact JWT purely to route to the matching provider.
+pub fn peek_unverified_issuer(raw_jwt: &str) -> Option<String> {
     let payload_b64 = raw_jwt.split('.').nth(1)?;
     let decoded = URL_SAFE_NO_PAD.decode(payload_b64).ok()?;
     let val: Value = serde_json::from_slice(&decoded).ok()?;

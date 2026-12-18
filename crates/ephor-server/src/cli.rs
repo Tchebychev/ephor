@@ -18,7 +18,7 @@ use crate::config::{
 };
 use crate::crypto::{KeyRing, DEFAULT_ROTATION_BATCH_SIZE};
 use crate::error::{ServerError, ServerResult};
-use crate::net::SsrfPolicy;
+use crate::net::{ProxyMode, SsrfPolicy};
 use crate::webhooks::DEFAULT_WEBHOOK_MAX_ATTEMPTS;
 
 /// Top-level CLI parser for the `ephor-server` binary.
@@ -291,6 +291,18 @@ pub struct ServeArgs {
         default_value_t = DEFAULT_WEBHOOK_MAX_ATTEMPTS
     )]
     pub webhook_max_attempts: i32,
+
+    /// Optional comma-separated private CIDRs/IPs allowlisted by the outbound SSRF guard.
+    #[arg(long, env = "EPHOR_SSRF_ALLOW_CIDRS")]
+    pub ssrf_allow_cidrs: Option<String>,
+
+    /// Optional comma-separated exact hosts (`host` or `host:port`) allowlisted by the outbound SSRF guard.
+    #[arg(long, env = "EPHOR_SSRF_ALLOW_HOSTS")]
+    pub ssrf_allow_hosts: Option<String>,
+
+    /// Optional filesystem path to an extra PEM CA bundle trusted for outbound TLS connections.
+    #[arg(long, env = "EPHOR_EXTRA_CA_CERTS")]
+    pub extra_ca_certs: Option<PathBuf>,
 }
 
 impl fmt::Debug for ServeArgs {
@@ -340,6 +352,9 @@ impl fmt::Debug for ServeArgs {
             .field("outbound_allow_http", &self.outbound_allow_http)
             .field("outbound_ca_cert_path", &self.outbound_ca_cert_path)
             .field("webhook_max_attempts", &self.webhook_max_attempts)
+            .field("ssrf_allow_cidrs", &self.ssrf_allow_cidrs)
+            .field("ssrf_allow_hosts", &self.ssrf_allow_hosts)
+            .field("extra_ca_certs", &self.extra_ca_certs)
             .finish()
     }
 }
@@ -503,16 +518,39 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
             outbound_ssrf_policy = outbound_ssrf_policy.allow_cidr(cidr)?;
         }
     }
+    if let Some(raw_cidrs) = args.ssrf_allow_cidrs.as_deref() {
+        for part in raw_cidrs
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            outbound_ssrf_policy = outbound_ssrf_policy.allow_cidr(part)?;
+        }
+    }
     for host in &args.outbound_allowed_hosts {
         if !host.trim().is_empty() {
             outbound_ssrf_policy = outbound_ssrf_policy.allow_host(host)?;
+        }
+    }
+    if let Some(raw_hosts) = args.ssrf_allow_hosts.as_deref() {
+        for part in raw_hosts
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            outbound_ssrf_policy = outbound_ssrf_policy.allow_host(part)?;
         }
     }
 
     let outbound_ca_cert_path = args
         .outbound_ca_cert_path
         .clone()
-        .filter(|p| !p.as_os_str().is_empty());
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| {
+            args.extra_ca_certs
+                .clone()
+                .filter(|p| !p.as_os_str().is_empty())
+        });
 
     let public_base_url = args
         .public_base_url
@@ -556,6 +594,7 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         outbound_ssrf_policy,
         outbound_ca_cert_path,
         outbound_ca_certs_pem: Vec::new(),
+        outbound_proxy: ProxyMode::Env,
         webhook_max_attempts: args.webhook_max_attempts,
     })
 }

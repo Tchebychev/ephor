@@ -174,6 +174,7 @@ fn api_v1_router() -> Router<AppState> {
         .merge(github_router())
         .merge(alerts_router())
         .merge(webhooks_router())
+        .merge(gitlab_router())
 }
 
 fn webhooks_router() -> Router<AppState> {
@@ -234,6 +235,32 @@ fn github_router() -> Router<AppState> {
         .route(
             "/api/v1/webhooks/github/{installation_uuid}",
             post(routes::github::receive_github_webhook),
+        )
+}
+
+fn gitlab_router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/organizations/{org}/integrations/gitlab",
+            get(routes::gitlab::list_gitlab_connections)
+                .post(routes::gitlab::create_gitlab_connection),
+        )
+        .route(
+            "/api/v1/organizations/{org}/integrations/gitlab/{id}",
+            put(routes::gitlab::update_gitlab_connection)
+                .delete(routes::gitlab::delete_gitlab_connection),
+        )
+        .route(
+            "/api/v1/organizations/{org}/integrations/gitlab/{id}/projects",
+            get(routes::gitlab::browse_gitlab_projects),
+        )
+        .route(
+            "/api/v1/organizations/{org}/integrations/gitlab/{id}/import",
+            post(routes::gitlab::import_gitlab_projects),
+        )
+        .route(
+            "/api/v1/webhooks/gitlab/{connection_id}",
+            post(routes::gitlab::receive_gitlab_webhook),
         )
 }
 
