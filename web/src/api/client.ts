@@ -14,15 +14,18 @@ import type {
   CreateLdapProviderRequest,
   CreateLocalUserRequest,
   CreateOrganizationRequest,
+  CreateOutboundWebhookRequest,
   CreateProjectRequest,
   CreateTeamRequest,
   CreatedApiTokenResponse,
+  CreatedOutboundWebhookResponse,
   LdapLoginRequest,
   LdapProviderResponse,
   LdapTestConnectionResponse,
   LoginRequest,
   Organization,
   OrganizationMemberResponse,
+  OutboundWebhookResponse,
   ProjectResponse,
   PublicLdapProvider,
   QualityGateSeverity,
@@ -32,8 +35,13 @@ import type {
   TriageAlertRequest,
   UpdateLdapProviderRequest,
   UpdateOrganizationRequest,
+  UpdateOutboundWebhookRequest,
   UpdateProjectRequest,
+  UpdatedOutboundWebhookResponse,
   UserSummary,
+  WebhookDeliveryListResponse,
+  WebhookDeliveryResponse,
+  WebhookDeliveryStatus,
 } from "../types/domain";
 
 /**
@@ -465,6 +473,75 @@ export const api = {
     });
     return apiRequest<AuditLogEntry[]>(
       `/api/v1/organizations/${encodeURIComponent(org)}/audit-logs/export${query}`,
+    );
+  },
+
+  // Outbound Standard Webhooks & Dead-Letter Queue
+  listWebhooks(org: string, project?: string | null): Promise<OutboundWebhookResponse[]> {
+    const query = buildQuery({ project: project ?? undefined });
+    return apiRequest<OutboundWebhookResponse[]>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/webhooks${query}`,
+    );
+  },
+
+  createWebhook(
+    org: string,
+    payload: CreateOutboundWebhookRequest,
+  ): Promise<CreatedOutboundWebhookResponse> {
+    return apiRequest<CreatedOutboundWebhookResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/webhooks`,
+      { method: "POST", body: payload },
+    );
+  },
+
+  updateWebhook(
+    org: string,
+    webhookId: string,
+    payload: UpdateOutboundWebhookRequest,
+  ): Promise<UpdatedOutboundWebhookResponse> {
+    return apiRequest<UpdatedOutboundWebhookResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/webhooks/${encodeURIComponent(webhookId)}`,
+      { method: "PUT", body: payload },
+    );
+  },
+
+  deleteWebhook(org: string, webhookId: string): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/webhooks/${encodeURIComponent(webhookId)}`,
+      { method: "DELETE", responseType: "void" },
+    );
+  },
+
+  testWebhook(org: string, webhookId: string): Promise<WebhookDeliveryResponse> {
+    return apiRequest<WebhookDeliveryResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/webhooks/${encodeURIComponent(webhookId)}/test`,
+      { method: "POST" },
+    );
+  },
+
+  listWebhookDeliveries(
+    org: string,
+    webhookId: string,
+    params: { status?: WebhookDeliveryStatus | null; limit?: number; offset?: number } = {},
+  ): Promise<WebhookDeliveryListResponse> {
+    const query = buildQuery({
+      status: params.status ?? undefined,
+      limit: params.limit ?? 50,
+      offset: params.offset ?? 0,
+    });
+    return apiRequest<WebhookDeliveryListResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/webhooks/${encodeURIComponent(webhookId)}/deliveries${query}`,
+    );
+  },
+
+  replayWebhookDelivery(
+    org: string,
+    webhookId: string,
+    deliveryId: string,
+  ): Promise<WebhookDeliveryResponse> {
+    return apiRequest<WebhookDeliveryResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/webhooks/${encodeURIComponent(webhookId)}/deliveries/${encodeURIComponent(deliveryId)}/replay`,
+      { method: "POST" },
     );
   },
 };

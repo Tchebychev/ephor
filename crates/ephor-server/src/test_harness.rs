@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::app;
 use crate::auth;
-use crate::auth::oidc::{OidcCache, DEFAULT_JWKS_MIN_REFRESH_INTERVAL};
+use crate::auth::oidc::OidcCache;
 use crate::config::{
     ServerConfig, DEFAULT_BOOTSTRAP_ADMIN_NAME, DEFAULT_BOOTSTRAP_ORG_NAME,
     DEFAULT_BOOTSTRAP_ORG_SLUG, DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
@@ -25,9 +25,13 @@ use crate::config::{
 };
 use crate::crypto::KeyRing;
 use crate::db::{self, Organization};
-use crate::ingestion::register_ingestion_handlers;
-use crate::net::{OutboundHttpClient, OutboundHttpConfig};
+use crate::ingestion::register_ingestion_handlers_with_hook;
+use crate::net::{OutboundHttpClient, SsrfPolicy};
 use crate::state::AppState;
+use crate::webhooks::{
+    register_webhook_handlers, WebhookDeliveryContext, WebhookPostScanHook,
+    DEFAULT_WEBHOOK_MAX_ATTEMPTS,
+};
 use crate::worker::{run_worker_loop, JobRegistry, WorkerConfig};
 
 /// Environment variable pointing to an administrative PostgreSQL connection URL
@@ -210,14 +214,22 @@ pub struct TestServerOptions {
     pub web_dir: Option<PathBuf>,
     /// Maximum decompressed scan ingestion payload size in bytes (defaults to 50 MiB).
     pub max_ingestion_bytes: usize,
-    /// Start an embedded PostgreSQL `SKIP LOCKED` worker running built-in handlers (`ingest_scan`).
+    /// Start an embedded PostgreSQL `SKIP LOCKED` worker running built-in handlers (`ingest_scan`, `deliver_webhook`).
     pub run_worker: bool,
-    /// Optional AEAD encryption keyring injected into [`AppState`].
+    /// Optional AEAD keyring for encrypting/signing integration secrets (defaults to a test key).
     pub keyring: Option<KeyRing>,
-    /// Optional custom [`OutboundHttpClient`] (e.g. with test loopback policy and ephemeral CA).
+    /// Optional custom [`OutboundHttpClient`] override for OIDC/SSO tests.
     pub outbound_http: Option<OutboundHttpClient>,
     /// Optional override for the minimum cooldown between forced OIDC JWKS refreshes.
     pub oidc_jwks_min_refresh_interval: Option<Duration>,
+    /// SSRF policy for outbound webhooks (defaults to strict production `SsrfPolicy::new()`).
+    pub outbound_ssrf_policy: SsrfPolicy,
+    /// Additional private PEM CA bundles trusted by outbound TLS webhook deliveries.
+    pub outbound_ca_certs_pem: Vec<Vec<u8>>,
+    /// Optional pre-built [`OutboundHttpClient`] override (e.g. with custom mock [`crate::net::DnsLookup`]).
+    pub webhook_http_client: Option<OutboundHttpClient>,
+    /// Maximum delivery attempts for outbound webhooks before moving to `dead_letter`.
+    pub webhook_max_attempts: i32,
 }
 
 impl fmt::Debug for TestServerOptions {
@@ -252,6 +264,16 @@ impl fmt::Debug for TestServerOptions {
                 "oidc_jwks_min_refresh_interval",
                 &self.oidc_jwks_min_refresh_interval,
             )
+            .field("outbound_ssrf_policy", &self.outbound_ssrf_policy)
+            .field(
+                "outbound_ca_certs_pem_count",
+                &self.outbound_ca_certs_pem.len(),
+            )
+            .field(
+                "webhook_http_client_override",
+                &self.webhook_http_client.is_some(),
+            )
+            .field("webhook_max_attempts", &self.webhook_max_attempts)
             .finish()
     }
 }
@@ -276,9 +298,15 @@ impl Default for TestServerOptions {
             web_dir: None,
             max_ingestion_bytes: DEFAULT_MAX_INGESTION_BYTES,
             run_worker: false,
-            keyring: None,
+            keyring: Some(
+                KeyRing::from_raw_key("test-v1", [0x5Au8; 32]).expect("valid default test keyring"),
+            ),
             outbound_http: None,
             oidc_jwks_min_refresh_interval: None,
+            outbound_ssrf_policy: SsrfPolicy::new(),
+            outbound_ca_certs_pem: Vec::new(),
+            webhook_http_client: None,
+            webhook_max_attempts: DEFAULT_WEBHOOK_MAX_ATTEMPTS,
         }
     }
 }
@@ -349,24 +377,25 @@ impl TestServer {
         cfg.web_dir = options.web_dir;
         cfg.max_ingestion_bytes = options.max_ingestion_bytes;
         cfg.keyring = options.keyring;
+        cfg.outbound_ssrf_policy = options.outbound_ssrf_policy;
+        cfg.outbound_ca_certs_pem = options.outbound_ca_certs_pem;
+        cfg.webhook_max_attempts = options.webhook_max_attempts.max(1);
 
-        let outbound_http = Arc::new(options.outbound_http.unwrap_or_else(|| {
-            OutboundHttpClient::new(OutboundHttpConfig::default())
-                .expect("default outbound HTTP client must build")
-        }));
-        let oidc_cache = Arc::new(OidcCache::new(
-            options
-                .oidc_jwks_min_refresh_interval
-                .unwrap_or(DEFAULT_JWKS_MIN_REFRESH_INTERVAL),
-        ));
-
-        let state = AppState::from_config_with_clients(
-            &cfg,
-            db.pool().clone(),
-            default_organization.clone(),
-            outbound_http,
-            oidc_cache,
-        );
+        let mut state =
+            AppState::from_config(&cfg, db.pool().clone(), default_organization.clone());
+        if let Some(custom_http) = options.webhook_http_client {
+            state = state.with_webhook_http_client(custom_http);
+        }
+        if let Some(custom_oidc_http) = options.outbound_http {
+            state = state.with_outbound_http_client(custom_oidc_http);
+        }
+        if let Some(min_refresh) = options.oidc_jwks_min_refresh_interval {
+            state = state.with_oidc_cache(OidcCache::new(min_refresh));
+        }
+        let worker_keyring = state.keyring.clone();
+        let worker_http_client = Arc::clone(&state.webhook_http_client);
+        let worker_public_base_url = state.public_base_url.clone();
+        let worker_webhook_max_attempts = state.webhook_max_attempts;
         let router = app::build_router(state);
 
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -391,16 +420,28 @@ impl TestServer {
         });
 
         let worker_task = if options.run_worker {
-            let mut registry = JobRegistry::new();
-            register_ingestion_handlers(&mut registry);
-            let worker_pool = db.pool().clone();
-            let worker_shutdown = shutdown.clone();
             let worker_cfg = WorkerConfig {
                 poll_interval: Duration::from_millis(15),
                 base_retry_backoff: Duration::from_millis(25),
                 triage_expiration_interval: Duration::from_millis(50),
                 ..WorkerConfig::default()
             };
+            let mut registry = JobRegistry::new();
+            let post_scan_hook = Arc::new(WebhookPostScanHook::new(
+                worker_public_base_url,
+                worker_webhook_max_attempts,
+            ));
+            register_ingestion_handlers_with_hook(&mut registry, post_scan_hook);
+            register_webhook_handlers(
+                &mut registry,
+                WebhookDeliveryContext {
+                    keyring: worker_keyring,
+                    http_client: worker_http_client,
+                    base_retry_backoff: worker_cfg.base_retry_backoff,
+                },
+            );
+            let worker_pool = db.pool().clone();
+            let worker_shutdown = shutdown.clone();
             Some(tokio::spawn(async move {
                 let _ =
                     run_worker_loop(worker_pool, Arc::new(registry), worker_cfg, worker_shutdown)

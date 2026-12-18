@@ -16,8 +16,9 @@ use crate::config::{
 };
 use crate::crypto::KeyRing;
 use crate::db::Organization;
-use crate::error::{ServerError, ServerResult};
-use crate::net::{OutboundHttpClient, OutboundHttpConfig, ProxyMode, RedirectMode, SsrfPolicy};
+use crate::error::ServerResult;
+use crate::net::{OutboundHttpClient, OutboundHttpConfig, RedirectMode};
+use crate::webhooks::DEFAULT_WEBHOOK_MAX_ATTEMPTS;
 
 /// Shared state cloned across HTTP request handlers.
 #[derive(Debug, Clone)]
@@ -42,56 +43,36 @@ pub struct AppState {
     pub session_sliding_ttl: Duration,
     /// Hard maximum session duration.
     pub session_absolute_ttl: Duration,
-    /// Optional canonical public base URL for CSRF `Origin` checks and OIDC callback URLs.
+    /// Optional canonical public base URL for CSRF `Origin` checks, OIDC callbacks, and deep links.
     pub public_base_url: Option<String>,
     /// Optional directory containing the built Web Console SPA assets.
     pub web_dir: Option<PathBuf>,
-    /// Optional rotatable AEAD encryption keyring for SSO/LDAP/integration secrets.
+    /// Optional rotatable AEAD encryption keyring for SSO/LDAP/webhook integration secrets.
     pub keyring: Option<Arc<KeyRing>>,
-    /// SSRF-hardened, air-gapped `rustls` outbound HTTP client for OIDC/SCM/webhook calls.
+    /// SSRF-hardened, air-gapped `rustls` outbound HTTP client for OIDC/SCM calls.
     pub outbound_http: Arc<OutboundHttpClient>,
     /// Bounded in-memory OIDC Discovery & JWKS cache with rate-limited unknown-`kid` re-fetch.
     pub oidc_cache: Arc<OidcCache>,
-}
-
-/// Builds an SSRF-hardened [`OutboundHttpClient`] from [`ServerConfig`].
-pub fn build_outbound_http_client(config: &ServerConfig) -> ServerResult<OutboundHttpClient> {
-    let mut policy = SsrfPolicy::new();
-    for cidr in &config.ssrf_allowed_cidrs {
-        policy = policy.allow_cidr(cidr)?;
-    }
-    for host in &config.ssrf_allowed_hosts {
-        policy = policy.allow_host(host)?;
-    }
-    let mut http_cfg = OutboundHttpConfig::with_ssrf_policy(policy)
-        .with_proxy(ProxyMode::Env)
-        .with_redirect_mode(RedirectMode::None);
-    if let Some(ref ca_path) = config.extra_ca_certs_path {
-        http_cfg = http_cfg.with_extra_ca_certs_path(ca_path.clone());
-    }
-    OutboundHttpClient::new(http_cfg).map_err(|err| ServerError::Config(err.to_string()))
-}
-
-fn default_outbound_http_client() -> Arc<OutboundHttpClient> {
-    Arc::new(
-        OutboundHttpClient::new(OutboundHttpConfig::default())
-            .expect("default SSRF-hardened rustls outbound HTTP client must initialize"),
-    )
+    /// SSRF-hardened `rustls` outbound HTTP client (`RedirectMode::None`) used for webhooks.
+    pub webhook_http_client: Arc<OutboundHttpClient>,
+    /// Default maximum delivery attempts for queued outbound webhooks before `dead_letter`.
+    pub webhook_max_attempts: i32,
 }
 
 impl AppState {
-    /// Constructs [`AppState`] from a [`ServerConfig`], validating outbound CA/SSRF settings.
+    /// Constructs [`AppState`] from a [`ServerConfig`], live pool, and bootstrapped default org,
+    /// returning a configuration error if outbound TLS CA bundles fail to load.
     pub fn try_from_config(
         config: &ServerConfig,
         pool: PgPool,
         default_organization: Organization,
     ) -> ServerResult<Self> {
-        let outbound_http = Arc::new(build_outbound_http_client(config)?);
+        let http_client = Arc::new(config.build_webhook_http_client()?);
         Ok(Self::from_config_with_clients(
             config,
             pool,
             default_organization,
-            outbound_http,
+            Arc::clone(&http_client),
             Arc::new(OidcCache::new(DEFAULT_JWKS_MIN_REFRESH_INTERVAL)),
         ))
     }
@@ -102,15 +83,8 @@ impl AppState {
         pool: PgPool,
         default_organization: Organization,
     ) -> Self {
-        let outbound_http = build_outbound_http_client(config)
-            .map_or_else(|_| default_outbound_http_client(), Arc::new);
-        Self::from_config_with_clients(
-            config,
-            pool,
-            default_organization,
-            outbound_http,
-            Arc::new(OidcCache::new(DEFAULT_JWKS_MIN_REFRESH_INTERVAL)),
-        )
+        Self::try_from_config(config, pool, default_organization)
+            .expect("ServerConfig outbound HTTP client must be valid")
     }
 
     /// Constructs [`AppState`] with explicitly injected [`OutboundHttpClient`] and [`OidcCache`].
@@ -141,13 +115,21 @@ impl AppState {
             public_base_url: config.public_base_url.clone(),
             web_dir: config.web_dir.clone(),
             keyring: config.keyring.clone().map(Arc::new),
-            outbound_http,
+            outbound_http: Arc::clone(&outbound_http),
             oidc_cache,
+            webhook_http_client: outbound_http,
+            webhook_max_attempts: config.webhook_max_attempts.max(1),
         }
     }
 
     /// Constructs [`AppState`] with standard defaults for programmatic callers and tests.
     pub fn new(pool: PgPool, default_organization: Organization, enable_swagger_ui: bool) -> Self {
+        let http_client = Arc::new(
+            OutboundHttpClient::new(
+                OutboundHttpConfig::default().with_redirect_mode(RedirectMode::None),
+            )
+            .expect("default rustls outbound HTTP client must build"),
+        );
         Self {
             pool,
             enable_swagger_ui,
@@ -168,9 +150,32 @@ impl AppState {
             public_base_url: None,
             web_dir: None,
             keyring: None,
-            outbound_http: default_outbound_http_client(),
+            outbound_http: Arc::clone(&http_client),
             oidc_cache: Arc::new(OidcCache::new(DEFAULT_JWKS_MIN_REFRESH_INTERVAL)),
+            webhook_http_client: http_client,
+            webhook_max_attempts: DEFAULT_WEBHOOK_MAX_ATTEMPTS,
         }
+    }
+
+    /// Replaces the outbound webhook [`OutboundHttpClient`] (used by tests with custom DNS lookups).
+    #[must_use]
+    pub fn with_webhook_http_client(mut self, client: OutboundHttpClient) -> Self {
+        self.webhook_http_client = Arc::new(client);
+        self
+    }
+
+    /// Replaces the outbound OIDC/integration [`OutboundHttpClient`].
+    #[must_use]
+    pub fn with_outbound_http_client(mut self, client: OutboundHttpClient) -> Self {
+        self.outbound_http = Arc::new(client);
+        self
+    }
+
+    /// Replaces the [`OidcCache`] (e.g. for custom JWKS refresh cooldown intervals in tests).
+    #[must_use]
+    pub fn with_oidc_cache(mut self, cache: OidcCache) -> Self {
+        self.oidc_cache = Arc::new(cache);
+        self
     }
 
     /// Returns static synchronous auth mode flags (prefer [`Self::resolve_auth_modes`] for live DB state).

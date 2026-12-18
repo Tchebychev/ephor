@@ -158,7 +158,7 @@ impl ApiError {
         }
     }
 
-    /// Returns `503 Service Unavailable` when a required runtime capability is not configured.
+    /// Returns `503 Service Unavailable`.
     pub fn service_unavailable(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,

@@ -660,6 +660,100 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{org}/webhooks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists configured outbound webhooks for an `Organization` (`Admin` only). */
+        get: operations["list_webhooks"];
+        put?: never;
+        /**
+         * Creates a new Standard Webhooks v1.0.0 outbound webhook (`Admin` only), encrypting its
+         *     `whsec_` signing secret with rotatable AEAD (`AES-256-GCM`) and returning it once.
+         */
+        post: operations["create_webhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/webhooks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Retrieves a single outbound webhook by ID (`Admin` only). */
+        get: operations["get_webhook"];
+        /** Updates an existing outbound webhook configuration (`Admin` only), with optional secret rotation. */
+        put: operations["update_webhook"];
+        post?: never;
+        /** Deletes an outbound webhook, its delivery history, and its encrypted signing secret (`Admin` only). */
+        delete: operations["delete_webhook"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/webhooks/{id}/deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists delivery history and dead-letter entries for an outbound webhook (`Admin` only). */
+        get: operations["list_webhook_deliveries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/webhooks/{id}/deliveries/{delivery_id}/replay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Manually replays a `dead_letter` (or completed) webhook delivery via the PostgreSQL worker
+         *     (`Admin` only, recorded in `AuditLog`).
+         */
+        post: operations["replay_webhook_delivery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/webhooks/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Immediately dispatches a signed Standard Webhooks v1.0.0 `webhook.test` delivery (`Admin` only). */
+        post: operations["test_webhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{org}/{project}/alerts": {
         parameters: {
             query?: never;
@@ -1369,6 +1463,22 @@ export interface components {
             /** @description Stable URL-safe slug (`[a-z0-9-]`). */
             slug: string;
         };
+        /** @description Request body for `POST /api/v1/organizations/{org}/webhooks`. */
+        CreateOutboundWebhookRequest: {
+            /** @description Whether the webhook starts enabled (defaults to `true`). */
+            enabled?: boolean | null;
+            min_severity?: components["schemas"]["QualityGateSeverity"] | null;
+            /** @description Human-readable webhook display name. */
+            name: string;
+            /** @description Optional project slug or UUID to restrict delivery scope (`None` = organization-wide). */
+            project_slug?: string | null;
+            /** @description Optional custom Standard Webhooks signing secret (`whsec_<base64>`); auto-generated when omitted. */
+            signing_secret?: string | null;
+            /** @description Subscribed V1 event types (at least one required). */
+            subscribed_events: components["schemas"]["WebhookEventType"][];
+            /** @description Destination HTTPS (or allowlisted HTTP) URL validated against the server's SSRF guard. */
+            target_url: string;
+        };
         /** @description Request payload for `POST /api/v1/organizations/{org}/projects`. */
         CreateProjectRequest: {
             /** @description Optional default branch name (defaults to `"main"`). */
@@ -1394,6 +1504,13 @@ export interface components {
             raw_token: string;
             /** @description Persisted token metadata. */
             token: components["schemas"]["ApiTokenSummary"];
+        };
+        /** @description One-time creation response exposing `signing_secret` (`whsec_...`) ONLY at creation time. */
+        CreatedOutboundWebhookResponse: {
+            /** @description Standard Webhooks v1.0.0 signing secret (`whsec_...`), shown ONCE and encrypted AEAD at rest. */
+            signing_secret: string;
+            /** @description Persisted outbound webhook metadata. */
+            webhook: components["schemas"]["OutboundWebhookResponse"];
         };
         /**
          * @description Effective classification bucket shared by the Command Center UI and Quality Gate evaluation.
@@ -1656,6 +1773,55 @@ export interface components {
             organization_slug: string;
             /** @description Granted `Organization`-level RBAC role. */
             role: components["schemas"]["RbacRole"];
+        };
+        /** @description Non-secret metadata for a configured outbound webhook endpoint. */
+        OutboundWebhookResponse: {
+            /**
+             * Format: date-time
+             * @description Creation timestamp (UTC).
+             */
+            created_at: string;
+            /**
+             * Format: int64
+             * @description Number of currently `dead_letter` deliveries for this webhook.
+             */
+            dead_letter_deliveries: number;
+            /** @description Whether automatic deliveries are active. */
+            enabled: boolean;
+            /**
+             * Format: uuid
+             * @description Unique webhook configuration identifier.
+             */
+            id: string;
+            min_severity?: components["schemas"]["QualityGateSeverity"] | null;
+            /** @description Human-readable display name. */
+            name: string;
+            /**
+             * Format: uuid
+             * @description Owning organization identifier.
+             */
+            organization_id: string;
+            /**
+             * Format: int64
+             * @description Number of currently `pending` deliveries for this webhook.
+             */
+            pending_deliveries: number;
+            /**
+             * Format: uuid
+             * @description Optional project scope (`None` means organization-wide).
+             */
+            project_id?: string | null;
+            /** @description Optional scoped project slug when `project_id` is set. */
+            project_slug?: string | null;
+            /** @description Subscribed event types. */
+            subscribed_events: components["schemas"]["WebhookEventType"][];
+            /** @description Destination HTTPS/HTTP endpoint URL. */
+            target_url: string;
+            /**
+             * Format: date-time
+             * @description Last modification timestamp (UTC).
+             */
+            updated_at: string;
         };
         /**
          * @description Persistent presence state of an `Alert` on a `TrackedBranch` or PR delta.
@@ -2086,6 +2252,24 @@ export interface components {
             name?: string | null;
             quality_gate_min_severity?: components["schemas"]["QualityGateSeverity"] | null;
         };
+        /** @description Request body for `PUT /api/v1/organizations/{org}/webhooks/{id}`. */
+        UpdateOutboundWebhookRequest: {
+            /** @description Whether automatic delivery is active. */
+            enabled: boolean;
+            min_severity?: components["schemas"]["QualityGateSeverity"] | null;
+            /** @description Human-readable webhook display name. */
+            name: string;
+            /** @description Optional project slug or UUID (`None` = organization-wide). */
+            project_slug?: string | null;
+            /** @description Set to `true` to auto-generate and rotate to a fresh `whsec_` signing secret. */
+            rotate_secret?: boolean | null;
+            /** @description Optional replacement Standard Webhooks signing secret (`whsec_<base64>`). */
+            signing_secret?: string | null;
+            /** @description Subscribed V1 event types (at least one required). */
+            subscribed_events: components["schemas"]["WebhookEventType"][];
+            /** @description Destination URL re-validated against the server's SSRF guard. */
+            target_url: string;
+        };
         /** @description Request payload for `PATCH /api/v1/organizations/{org}/projects/{project}`. */
         UpdateProjectRequest: {
             /** @description Updated default branch name (automatically promoted in `tracked_branches`). */
@@ -2100,6 +2284,13 @@ export interface components {
         UpdateTeamRequest: {
             /** @description Updated display name. */
             name: string;
+        };
+        /** @description Update response optionally exposing a newly rotated `signing_secret` (`whsec_...`). */
+        UpdatedOutboundWebhookResponse: {
+            /** @description Newly generated or replaced signing secret (`whsec_...`) if rotated; `None` if unchanged. */
+            signing_secret?: string | null;
+            /** @description Updated outbound webhook metadata. */
+            webhook: components["schemas"]["OutboundWebhookResponse"];
         };
         /** @description Request body for `PUT /api/v1/organizations/{org}/members/{user_id}`. */
         UpsertMemberRoleRequest: {
@@ -2122,6 +2313,89 @@ export interface components {
             /** @description Whether the account is a break-glass local administrator. */
             is_break_glass: boolean;
         };
+        /** @description Paginated list of deliveries for an outbound webhook with per-status counters. */
+        WebhookDeliveryListResponse: {
+            /**
+             * Format: int64
+             * @description Total `dead_letter` deliveries across this webhook.
+             */
+            dead_letter_count: number;
+            /**
+             * Format: int64
+             * @description Total `delivered` deliveries across this webhook.
+             */
+            delivered_count: number;
+            /** @description Delivery records ordered newest-first. */
+            items: components["schemas"]["WebhookDeliveryResponse"][];
+            /**
+             * Format: int64
+             * @description Total `pending` deliveries across this webhook.
+             */
+            pending_count: number;
+            /**
+             * Format: int64
+             * @description Total deliveries matching the active status filter.
+             */
+            total: number;
+        };
+        /** @description Persisted outbound webhook delivery record and attempt status. */
+        WebhookDeliveryResponse: {
+            /**
+             * Format: int32
+             * @description Total number of delivery attempts performed so far.
+             */
+            attempt_count: number;
+            /**
+             * Format: date-time
+             * @description Delivery creation timestamp (UTC).
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description Timestamp when the receiver acknowledged delivery with HTTP `2xx`.
+             */
+            delivered_at?: string | null;
+            /** @description Event type (`scan.completed`, `quality_gate.failed`, `alert.opened`, `alert.triaged`, `suppression.added`, or `webhook.test`). */
+            event_type: string;
+            /** @description Standard Webhooks `webhook-id` (`msg_<uuid>`). */
+            id: string;
+            /** @description Last recorded delivery or SSRF error summary, if any. */
+            last_error?: string | null;
+            /**
+             * Format: int32
+             * @description Last HTTP response status code received from the target endpoint, if any.
+             */
+            last_http_status?: number | null;
+            /**
+             * Format: int32
+             * @description Maximum attempts configured before entering `dead_letter`.
+             */
+            max_attempts: number;
+            /**
+             * Format: date-time
+             * @description Next scheduled retry timestamp when `status == pending`.
+             */
+            next_retry_at?: string | null;
+            /** @description Safe summary JSON payload (< 20 KiB, zero snippets or raw secrets). */
+            payload_json: unknown;
+            /** @description Current delivery lifecycle state (`pending`, `delivered`, or `dead_letter`). */
+            status: components["schemas"]["WebhookDeliveryStatus"];
+            /**
+             * Format: uuid
+             * @description Owning outbound webhook identifier.
+             */
+            webhook_id: string;
+        };
+        /**
+         * @description Lifecycle state of an outbound webhook delivery attempt sequence.
+         * @enum {string}
+         */
+        WebhookDeliveryStatus: "pending" | "delivered" | "dead_letter";
+        /**
+         * @description Subscribable outbound webhook event types in V1.
+         * @enum {string}
+         */
+        WebhookEventType: "scan.completed" | "quality_gate.failed" | "alert.opened" | "alert.triaged" | "suppression.added";
     };
     responses: never;
     parameters: never;
@@ -4646,6 +4920,499 @@ export interface operations {
             };
             /** @description Email already exists */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    list_webhooks: {
+        parameters: {
+            query?: {
+                /** @description Optional project slug or UUID filter. */
+                project?: string | null;
+            };
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configured outbound webhooks with delivery counters */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboundWebhookResponse"][];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires organization Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    create_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateOutboundWebhookRequest"];
+            };
+        };
+        responses: {
+            /** @description Outbound webhook created (signing_secret shown once) */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedOutboundWebhookResponse"];
+                };
+            };
+            /** @description Invalid webhook fields or target URL blocked by SSRF guard */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires organization Admin role or CSRF failure */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description AEAD encryption keyring is not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    get_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Outbound webhook UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Outbound webhook metadata */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboundWebhookResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires organization Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or webhook not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    update_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Outbound webhook UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateOutboundWebhookRequest"];
+            };
+        };
+        responses: {
+            /** @description Outbound webhook updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdatedOutboundWebhookResponse"];
+                };
+            };
+            /** @description Invalid webhook fields or target URL blocked by SSRF guard */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires organization Admin role or CSRF failure */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization, project, or webhook not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description AEAD encryption keyring is not configured for secret rotation */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    delete_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Outbound webhook UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Outbound webhook deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires organization Admin role or CSRF failure */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or webhook not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    list_webhook_deliveries: {
+        parameters: {
+            query?: {
+                /** @description Optional delivery status filter (`pending`, `delivered`, or `dead_letter`). */
+                status?: string | null;
+                /** @description Page size (`1..=200`, default `50`). */
+                limit?: number | null;
+                /** @description Pagination offset (default `0`). */
+                offset?: number | null;
+            };
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Outbound webhook UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated delivery history and status counters */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookDeliveryListResponse"];
+                };
+            };
+            /** @description Invalid delivery status filter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires organization Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or webhook not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    replay_webhook_delivery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Outbound webhook UUID */
+                id: string;
+                /** @description Webhook delivery ID (msg_...) */
+                delivery_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delivery re-queued for asynchronous worker replay */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookDeliveryResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires organization Admin role or CSRF failure */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization, webhook, or delivery not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Webhook is disabled or delivery is already pending */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    test_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Outbound webhook UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Test delivery attempted and recorded */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookDeliveryResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires organization Admin role or CSRF failure */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or webhook not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description AEAD encryption keyring is not configured */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
