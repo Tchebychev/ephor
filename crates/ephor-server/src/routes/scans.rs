@@ -30,18 +30,21 @@ use crate::ingestion::{
     QualityGateStatus, ScanFormat, ScanRunMode, ScanRunStatus, INGEST_SCAN_MAX_ATTEMPTS,
     JOB_TYPE_INGEST_SCAN,
 };
+use crate::integrations::gitlab::oidc::{looks_like_jwt, verify_and_authorize_gitlab_oidc};
 use crate::rbac::{require_project_role, RbacRole};
 use crate::routes::projects::find_project;
 use crate::state::AppState;
 
-/// Authenticated caller on scan ingestion / status endpoints: either a scoped Bearer API token
-/// or a browser `AuthenticatedSession`.
+/// Authenticated caller on scan ingestion / status endpoints: scoped Bearer API token,
+/// browser `AuthenticatedSession`, or keyless CI OIDC JWT (`GitLab CI id_tokens`).
 #[derive(Debug, Clone)]
 pub enum IngestionPrincipal {
     /// Machine-to-machine `Organization`- or `Project`-scoped API token.
     ApiToken(AuthenticatedApiToken),
     /// Authenticated human browser session.
     Session(AuthenticatedSession),
+    /// Raw compact OIDC JWT (verified against organization SCM connections during `ingest_scan`).
+    OidcJwt(String),
 }
 
 impl IngestionPrincipal {
@@ -73,12 +76,15 @@ impl IngestionPrincipal {
                 .await?;
                 Ok(())
             }
+            Self::OidcJwt(_) => Err(ApiError::unauthorized(
+                "OIDC upload tokens are single-use for scan ingestion; use an API token or session to query scan status",
+            )),
         }
     }
 
     fn actor_user_id(&self) -> Option<Uuid> {
         match self {
-            Self::ApiToken(_) => None,
+            Self::ApiToken(_) | Self::OidcJwt(_) => None,
             Self::Session(session) => Some(session.user.id),
         }
     }
@@ -87,6 +93,7 @@ impl IngestionPrincipal {
         match self {
             Self::ApiToken(token) => format!("token:{}:{}", token.name, token.token_prefix),
             Self::Session(session) => session.user.email.clone(),
+            Self::OidcJwt(_) => "oidc:ci".to_string(),
         }
     }
 }
@@ -109,6 +116,9 @@ impl FromRequestParts<AppState> for IngestionPrincipal {
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
                 .ok_or_else(|| ApiError::unauthorized("invalid Authorization header scheme"))?;
+            if looks_like_jwt(raw_token) {
+                return Ok(Self::OidcJwt(raw_token.to_string()));
+            }
             let verified = verify_bearer_token(&state.pool, raw_token).await?;
             return Ok(Self::ApiToken(verified));
         }
@@ -118,7 +128,7 @@ impl FromRequestParts<AppState> for IngestionPrincipal {
         }
 
         Err(ApiError::unauthorized(
-            "authentication required (Bearer API token or active session)",
+            "authentication required (Bearer API token, CI OIDC JWT, or active session)",
         ))
     }
 }
@@ -279,10 +289,31 @@ pub async fn ingest_scan(
     body: Body,
 ) -> ApiResult<(StatusCode, Json<IngestScanAcceptedResponse>)> {
     let org = db::find_organization(&state.pool, &org_ref).await?;
-    let project = find_project(&state.pool, org.id, &project_ref).await?;
-    principal
-        .authorize_project(&state.pool, org.id, project.id, RbacRole::Developer)
-        .await?;
+    let (project, oidc_claims, actor_user_id, actor_label) =
+        if let IngestionPrincipal::OidcJwt(raw_jwt) = &principal {
+            let verified = verify_and_authorize_gitlab_oidc(
+                &state.pool,
+                &state.jwks_cache,
+                &state.outbound_http_base,
+                &org,
+                &project_ref,
+                raw_jwt,
+            )
+            .await?;
+            let label = format!("oidc:gitlab:project:{}", verified.claims.project_id);
+            (verified.project, Some(verified.claims), None, label)
+        } else {
+            let project = find_project(&state.pool, org.id, &project_ref).await?;
+            principal
+                .authorize_project(&state.pool, org.id, project.id, RbacRole::Developer)
+                .await?;
+            (
+                project,
+                None,
+                principal.actor_user_id(),
+                principal.actor_label(),
+            )
+        };
 
     let explicit_query_format = query
         .format
@@ -310,12 +341,16 @@ pub async fn ingest_scan(
         &report_value,
     )?;
 
-    let commit_sha = resolve_commit_sha(&headers, envelope_ctx.commit_sha.as_deref())?;
+    let oidc_sha = oidc_claims.as_ref().and_then(|c| c.sha.as_deref());
+    let oidc_ref = oidc_claims.as_ref().and_then(|c| c.ref_name.as_deref());
+    let oidc_pipeline_id = oidc_claims.as_ref().and_then(|c| c.pipeline_id.as_deref());
+
+    let commit_sha = resolve_commit_sha(&headers, envelope_ctx.commit_sha.as_deref().or(oidc_sha))?;
     let mode = resolve_mode(&headers, envelope_ctx.mode)?;
     let pr_number = resolve_pr_number(&headers, envelope_ctx.pr_number)?;
     let ref_name = resolve_ref_name(
         &headers,
-        envelope_ctx.ref_name.as_deref(),
+        envelope_ctx.ref_name.as_deref().or(oidc_ref),
         pr_number,
         &project.default_branch,
     )?;
@@ -328,7 +363,7 @@ pub async fn ingest_scan(
     let ci_run_id = resolve_optional_header_or_ctx(
         &headers,
         "x-ephor-ci-run-id",
-        envelope_ctx.ci_run_id.as_deref(),
+        envelope_ctx.ci_run_id.as_deref().or(oidc_pipeline_id),
         256,
         "ci_run_id",
     )?;
@@ -406,13 +441,12 @@ pub async fn ingest_scan(
     tx.commit().await?;
 
     if !idempotent_replay {
-        let actor_label = principal.actor_label();
         let target_id = scan_run_id.to_string();
         let _ = audit::record_event(
             &state.pool,
             AuditEvent {
                 organization_id: org.id,
-                actor_user_id: principal.actor_user_id(),
+                actor_user_id,
                 actor_label: &actor_label,
                 action: "scan.ingested",
                 target_type: "scan_run",

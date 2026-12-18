@@ -24,8 +24,13 @@ use crate::config::{
 };
 use crate::crypto::KeyRing;
 use crate::db::{self, Organization};
-use crate::ingestion::register_ingestion_handlers_with_hook;
-use crate::net::{OutboundHttpClient, SsrfPolicy};
+use crate::ingestion::{
+    register_ingestion_handlers_with_hook, CompositePostScanHook, PostScanHook,
+};
+use crate::integrations::gitlab::feedback::{
+    register_gitlab_feedback_handler, GitLabPostScanHook, GitLabWorkerContext,
+};
+use crate::net::{OutboundHttpClient, ProxyMode, SsrfPolicy};
 use crate::state::AppState;
 use crate::webhooks::{
     register_webhook_handlers, WebhookDeliveryContext, WebhookPostScanHook,
@@ -213,14 +218,21 @@ pub struct TestServerOptions {
     pub web_dir: Option<PathBuf>,
     /// Maximum decompressed scan ingestion payload size in bytes (defaults to 50 MiB).
     pub max_ingestion_bytes: usize,
-    /// Start an embedded PostgreSQL `SKIP LOCKED` worker running built-in handlers (`ingest_scan`, `deliver_webhook`).
+    /// Start an embedded PostgreSQL `SKIP LOCKED` worker running built-in handlers (`ingest_scan`,
+    /// `deliver_webhook`, `gitlab_mr_feedback`).
     pub run_worker: bool,
     /// Optional AEAD keyring for encrypting/signing integration secrets (defaults to a test key).
     pub keyring: Option<KeyRing>,
-    /// SSRF policy for outbound webhooks (defaults to strict production `SsrfPolicy::new()`).
+    /// SSRF policy for outbound webhooks/integrations (defaults to strict production `SsrfPolicy::new()`).
     pub outbound_ssrf_policy: SsrfPolicy,
+    /// Optional outbound SSRF policy override for tests talking to local stub servers.
+    pub ssrf_policy: Option<SsrfPolicy>,
     /// Additional private PEM CA bundles trusted by outbound TLS webhook deliveries.
     pub outbound_ca_certs_pem: Vec<Vec<u8>>,
+    /// Optional extra PEM CA bundles trusted by outbound HTTP clients in tests.
+    pub extra_ca_certs_pem: Vec<Vec<u8>>,
+    /// Optional proxy routing mode override for tests (defaults to `ProxyMode::Disabled`).
+    pub outbound_proxy: Option<ProxyMode>,
     /// Optional pre-built [`OutboundHttpClient`] override (e.g. with custom mock [`crate::net::DnsLookup`]).
     pub webhook_http_client: Option<OutboundHttpClient>,
     /// Maximum delivery attempts for outbound webhooks before moving to `dead_letter`.
@@ -255,10 +267,13 @@ impl fmt::Debug for TestServerOptions {
             .field("run_worker", &self.run_worker)
             .field("keyring", &self.keyring)
             .field("outbound_ssrf_policy", &self.outbound_ssrf_policy)
+            .field("ssrf_policy", &self.ssrf_policy)
             .field(
                 "outbound_ca_certs_pem_count",
                 &self.outbound_ca_certs_pem.len(),
             )
+            .field("extra_ca_certs_pem_count", &self.extra_ca_certs_pem.len())
+            .field("outbound_proxy", &self.outbound_proxy)
             .field(
                 "webhook_http_client_override",
                 &self.webhook_http_client.is_some(),
@@ -292,7 +307,10 @@ impl Default for TestServerOptions {
                 KeyRing::from_raw_key("test-v1", [0x5Au8; 32]).expect("valid default test keyring"),
             ),
             outbound_ssrf_policy: SsrfPolicy::new(),
+            ssrf_policy: None,
             outbound_ca_certs_pem: Vec::new(),
+            extra_ca_certs_pem: Vec::new(),
+            outbound_proxy: Some(ProxyMode::Disabled),
             webhook_http_client: None,
             webhook_max_attempts: DEFAULT_WEBHOOK_MAX_ATTEMPTS,
         }
@@ -319,8 +337,8 @@ impl TestServer {
         Self::spawn_with_options(TestServerOptions::default()).await
     }
 
-    #[allow(clippy::too_many_lines)]
     /// Spawns a [`TestServer`] with custom [`TestServerOptions`].
+    #[allow(clippy::too_many_lines)]
     pub async fn spawn_with_options(options: TestServerOptions) -> Option<Self> {
         let db = TestDb::with_migrations().await?;
         let default_organization = db::bootstrap_default_organization(
@@ -365,8 +383,12 @@ impl TestServer {
         cfg.web_dir = options.web_dir;
         cfg.max_ingestion_bytes = options.max_ingestion_bytes;
         cfg.keyring = options.keyring;
-        cfg.outbound_ssrf_policy = options.outbound_ssrf_policy;
+        cfg.outbound_ssrf_policy = options.ssrf_policy.unwrap_or(options.outbound_ssrf_policy);
         cfg.outbound_ca_certs_pem = options.outbound_ca_certs_pem;
+        cfg.outbound_ca_certs_pem.extend(options.extra_ca_certs_pem);
+        if let Some(proxy) = options.outbound_proxy {
+            cfg.outbound_proxy = proxy;
+        }
         cfg.webhook_max_attempts = options.webhook_max_attempts.max(1);
 
         let mut state =
@@ -409,19 +431,31 @@ impl TestServer {
                 ..WorkerConfig::default()
             };
             let mut registry = JobRegistry::new();
-            let post_scan_hook = Arc::new(WebhookPostScanHook::new(
-                worker_public_base_url,
-                worker_webhook_max_attempts,
-            ));
+            let post_scan_hook: Arc<dyn PostScanHook> = Arc::new(CompositePostScanHook::new(vec![
+                Arc::new(WebhookPostScanHook::new(
+                    worker_public_base_url,
+                    worker_webhook_max_attempts,
+                )),
+                Arc::new(GitLabPostScanHook),
+            ]));
             register_ingestion_handlers_with_hook(&mut registry, post_scan_hook);
             register_webhook_handlers(
                 &mut registry,
                 WebhookDeliveryContext {
-                    keyring: worker_keyring,
+                    keyring: worker_keyring.clone(),
                     http_client: worker_http_client,
                     base_retry_backoff: worker_cfg.base_retry_backoff,
                 },
             );
+            let mut gitlab_ctx = GitLabWorkerContext::new(
+                worker_keyring,
+                cfg.outbound_http_config(),
+                cfg.public_base_url
+                    .clone()
+                    .or_else(|| Some(base_url.clone())),
+            );
+            gitlab_ctx.conflict_retry_base_delay = Duration::from_millis(15);
+            register_gitlab_feedback_handler(&mut registry, Arc::new(gitlab_ctx));
             let worker_pool = db.pool().clone();
             let worker_shutdown = shutdown.clone();
             Some(tokio::spawn(async move {

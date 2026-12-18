@@ -11,6 +11,7 @@ import type {
   AuthMeResponse,
   AuthModeStatus,
   CreateApiTokenRequest,
+  CreateGitLabConnectionRequest,
   CreateLdapProviderRequest,
   CreateLocalUserRequest,
   CreateOrganizationRequest,
@@ -19,6 +20,10 @@ import type {
   CreateTeamRequest,
   CreatedApiTokenResponse,
   CreatedOutboundWebhookResponse,
+  GitLabBrowseProject,
+  GitLabConnectionResponse,
+  ImportGitLabProjectsRequest,
+  ImportGitLabProjectsResponse,
   LdapLoginRequest,
   LdapProviderResponse,
   LdapTestConnectionResponse,
@@ -33,6 +38,7 @@ import type {
   Team,
   TeamDetailResponse,
   TriageAlertRequest,
+  UpdateGitLabConnectionRequest,
   UpdateLdapProviderRequest,
   UpdateOrganizationRequest,
   UpdateOutboundWebhookRequest,
@@ -542,6 +548,67 @@ export const api = {
     return apiRequest<WebhookDeliveryResponse>(
       `/api/v1/organizations/${encodeURIComponent(org)}/webhooks/${encodeURIComponent(webhookId)}/deliveries/${encodeURIComponent(deliveryId)}/replay`,
       { method: "POST" },
+    );
+  },
+
+  // GitLab & Self-Managed Integration
+  listGitLabConnections(org: string): Promise<GitLabConnectionResponse[]> {
+    return apiRequest<GitLabConnectionResponse[]>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/gitlab`,
+    );
+  },
+
+  createGitLabConnection(
+    org: string,
+    payload: CreateGitLabConnectionRequest,
+  ): Promise<GitLabConnectionResponse> {
+    return apiRequest<GitLabConnectionResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/gitlab`,
+      { method: "POST", body: payload },
+    );
+  },
+
+  updateGitLabConnection(
+    org: string,
+    connectionId: string,
+    payload: UpdateGitLabConnectionRequest,
+  ): Promise<GitLabConnectionResponse> {
+    return apiRequest<GitLabConnectionResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/gitlab/${encodeURIComponent(connectionId)}`,
+      { method: "PUT", body: payload },
+    );
+  },
+
+  deleteGitLabConnection(org: string, connectionId: string): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/gitlab/${encodeURIComponent(connectionId)}`,
+      { method: "DELETE", responseType: "void" },
+    );
+  },
+
+  browseGitLabProjects(
+    org: string,
+    connectionId: string,
+    params: { search?: string; page?: number; per_page?: number } = {},
+  ): Promise<GitLabBrowseProject[]> {
+    const query = buildQuery({
+      search: params.search ?? undefined,
+      page: params.page ?? 1,
+      per_page: params.per_page ?? 50,
+    });
+    return apiRequest<GitLabBrowseProject[]>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/gitlab/${encodeURIComponent(connectionId)}/projects${query}`,
+    );
+  },
+
+  importGitLabProjects(
+    org: string,
+    connectionId: string,
+    payload: ImportGitLabProjectsRequest,
+  ): Promise<ImportGitLabProjectsResponse> {
+    return apiRequest<ImportGitLabProjectsResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/gitlab/${encodeURIComponent(connectionId)}/import`,
+      { method: "POST", body: payload },
     );
   },
 };
