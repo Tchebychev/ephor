@@ -1,0 +1,1121 @@
+<!DOCTYPE html>
+<!--
+  PROTOTYPE (THROWAWAY) — Wayfinder #49: ephor Server Web Console UI
+  Three structurally distinct variants of the ephor Server multi-pillar (SAST/SCA/Secrets)
+  dashboard & triage experience, switchable via ?variant=A|B|C (or #variant= on file://)
+  and Left/Right arrow keys. 100% offline / zero-CDN / in-memory state only.
+-->
+<html lang="fr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ephor Server — UI Prototype (Variants A / B / C)</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+  code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+  button, input, select, textarea { font: inherit; }
+  button { cursor: pointer; }
+
+  /* Shared semantic badges */
+  .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: 0.01em; white-space: nowrap; }
+  .sev-critical { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+  .sev-high     { background: #ffedd5; color: #9a3412; border: 1px solid #fdba74; }
+  .sev-medium   { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+  .sev-low      { background: #e0f2fe; color: #075985; border: 1px solid #7dd3fc; }
+  .dark .sev-critical { background: rgba(239,68,68,.18); color: #fca5a5; border-color: rgba(239,68,68,.4); }
+  .dark .sev-high     { background: rgba(249,115,22,.18); color: #fdba74; border-color: rgba(249,115,22,.4); }
+  .dark .sev-medium   { background: rgba(234,179,8,.16); color: #fde047; border-color: rgba(234,179,8,.35); }
+  .dark .sev-low      { background: rgba(56,189,248,.16); color: #7dd3fc; border-color: rgba(56,189,248,.35); }
+
+  .pil-sast    { background: #ede9fe; color: #5b21b6; border: 1px solid #c4b5fd; }
+  .pil-sca     { background: #dbeafe; color: #1e40af; border: 1px solid #93c5fd; }
+  .pil-secrets { background: #fce7f3; color: #9d174d; border: 1px solid #f9a8d4; }
+  .dark .pil-sast    { background: rgba(139,92,246,.2); color: #c4b5fd; border-color: rgba(139,92,246,.4); }
+  .dark .pil-sca     { background: rgba(59,130,246,.2); color: #93c5fd; border-color: rgba(59,130,246,.4); }
+  .dark .pil-secrets { background: rgba(236,72,153,.2); color: #f9a8d4; border-color: rgba(236,72,153,.4); }
+
+  .st-open        { background: #fee2e2; color: #b91c1c; }
+  .st-suppressed  { background: #e2e8f0; color: #334155; }
+  .st-fp          { background: #f1f5f9; color: #475569; }
+  .st-accepted    { background: #fef3c7; color: #92400e; }
+  .st-mitigated   { background: #dcfce7; color: #166534; }
+  .st-fixed       { background: #d1fae5; color: #065f46; }
+  .dark .st-open       { background: rgba(239,68,68,.2); color: #fca5a5; }
+  .dark .st-suppressed { background: rgba(148,163,184,.18); color: #cbd5e1; }
+  .dark .st-fp         { background: rgba(148,163,184,.18); color: #94a3b8; }
+  .dark .st-accepted   { background: rgba(245,158,11,.2); color: #fcd34d; }
+  .dark .st-mitigated  { background: rgba(34,197,94,.2); color: #86efac; }
+  .dark .st-fixed      { background: rgba(16,185,129,.2); color: #6ee7b7; }
+
+  .gate-fail { background: #dc2626; color: #fff; padding: 3px 9px; border-radius: 6px; font-size: 11px; font-weight: 700; }
+  .gate-pass { background: #16a34a; color: #fff; padding: 3px 9px; border-radius: 6px; font-size: 11px; font-weight: 700; }
+
+  /* ======================== VARIANT A: DARK TRIAGE WORKBENCH ======================== */
+  .va-shell { display: grid; grid-template-columns: 230px minmax(0, 1fr) 440px; height: 100vh; background: #0b0f17; color: #e2e8f0; overflow: hidden; }
+  .va-rail { background: #0f1522; border-right: 1px solid #1e293b; display: flex; flex-direction: column; padding: 14px 12px 76px; overflow-y: auto; }
+  .va-brand { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 14px; border-bottom: 1px solid #1e293b; margin-bottom: 12px; }
+  .va-brand strong { font-size: 15px; letter-spacing: -0.02em; color: #f8fafc; }
+  .va-brand span { font-size: 11px; color: #64748b; }
+  .va-sec-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: #64748b; margin: 12px 6px 6px; font-weight: 700; }
+  .va-nav-btn { width: 100%; text-align: left; background: transparent; border: 1px solid transparent; color: #cbd5e1; padding: 7px 9px; border-radius: 7px; font-size: 13px; display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; }
+  .va-nav-btn:hover { background: #172033; }
+  .va-nav-btn.active { background: #1d2942; border-color: #334155; color: #fff; font-weight: 600; }
+  .va-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 7px; }
+  .va-count { font-size: 11px; color: #94a3b8; background: #1e293b; padding: 1px 6px; border-radius: 999px; }
+
+  .va-center { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+  .va-topbar { padding: 12px 16px; border-bottom: 1px solid #1e293b; background: #0e1420; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; justify-content: space-between; }
+  .va-filters { padding: 10px 16px; border-bottom: 1px solid #1e293b; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: #0b0f17; }
+  .va-chip { background: #131b2c; border: 1px solid #24324a; color: #cbd5e1; padding: 4px 10px; border-radius: 6px; font-size: 12px; }
+  .va-chip.active { background: #2563eb; border-color: #3b82f6; color: #fff; font-weight: 600; }
+  .va-input { background: #131b2c; border: 1px solid #24324a; color: #f8fafc; padding: 5px 10px; border-radius: 6px; font-size: 12px; min-width: 200px; }
+  .va-table-wrap { flex: 1; overflow-y: auto; padding-bottom: 76px; }
+  .va-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .va-table th { text-align: left; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: #64748b; padding: 9px 12px; border-bottom: 1px solid #1e293b; position: sticky; top: 0; background: #0d1320; z-index: 2; }
+  .va-table td { padding: 9px 12px; border-bottom: 1px solid #151e30; vertical-align: middle; }
+  .va-row { cursor: pointer; }
+  .va-row:hover { background: #131c2e; }
+  .va-row.selected { background: #192640; box-shadow: inset 3px 0 0 #3b82f6; }
+
+  .va-inspector { background: #0f1522; border-left: 1px solid #1e293b; overflow-y: auto; padding: 16px 18px 84px; display: flex; flex-direction: column; gap: 14px; }
+  .va-code { background: #070a10; border: 1px solid #1e293b; border-radius: 8px; padding: 10px 12px; font-size: 12px; overflow-x: auto; color: #e2e8f0; line-height: 1.5; }
+  .va-card { background: #131b2c; border: 1px solid #1f2c44; border-radius: 8px; padding: 12px; }
+  .va-card h4 { margin: 0 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #94a3b8; }
+
+  /* ======================== VARIANT B: LIGHT EXECUTIVE POSTURE HUB ======================== */
+  .vb-shell { min-height: 100vh; background: #f8fafc; color: #0f172a; padding-bottom: 90px; }
+  .vb-topnav { position: sticky; top: 0; z-index: 10; background: #ffffff; border-bottom: 1px solid #e2e8f0; padding: 0 28px; height: 56px; display: flex; align-items: center; justify-content: space-between; }
+  .vb-tabs { display: flex; gap: 6px; align-items: center; }
+  .vb-tab { background: transparent; border: none; padding: 8px 12px; border-radius: 7px; font-size: 13px; color: #475569; font-weight: 500; }
+  .vb-tab.active { background: #eff6ff; color: #1d4ed8; font-weight: 600; }
+  .vb-container { max-width: 1280px; margin: 0 auto; padding: 22px 28px; display: flex; flex-direction: column; gap: 20px; }
+  .vb-lanes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  .vb-lane { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px 18px; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+  .vb-lane:hover { border-color: #94a3b8; }
+  .vb-lane.active { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
+  .vb-bar { height: 7px; border-radius: 999px; background: #e2e8f0; overflow: hidden; display: flex; margin: 10px 0; }
+  .vb-mid-grid { display: grid; grid-template-columns: 1.2fr 1fr; gap: 16px; }
+  .vb-panel { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px 18px; }
+  .vb-heatmap { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .vb-heatmap th, .vb-heatmap td { padding: 8px 10px; border-bottom: 1px solid #f1f5f9; text-align: left; }
+  .vb-heat-cell { display: inline-block; min-width: 48px; text-align: center; padding: 4px 8px; border-radius: 6px; font-weight: 700; font-size: 12px; cursor: pointer; border: 1px solid transparent; }
+  .vb-heat-0 { background: #f0fdf4; color: #166534; }
+  .vb-heat-1 { background: #fef3c7; color: #92400e; }
+  .vb-heat-2 { background: #ffedd5; color: #9a3412; }
+  .vb-heat-3 { background: #fee2e2; color: #991b1b; }
+  .vb-group { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; margin-bottom: 10px; }
+  .vb-group-head { padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; background: #fff; }
+  .vb-group-head:hover { background: #f8fafc; }
+  .vb-group-body { border-top: 1px solid #e2e8f0; padding: 10px 16px; background: #fafcff; display: flex; flex-direction: column; gap: 8px; }
+  .vb-drawer-backdrop { position: fixed; inset: 0; background: rgba(15,23,42,.38); z-index: 40; display: flex; justify-content: flex-end; }
+  .vb-drawer { width: 520px; max-width: 95vw; background: #fff; height: 100%; overflow-y: auto; padding: 20px 22px 96px; box-shadow: -8px 0 32px rgba(15,23,42,.18); display: flex; flex-direction: column; gap: 14px; }
+
+  /* ======================== VARIANT C: DEVELOPER IDE & PR DIFF ======================== */
+  .vc-shell { display: flex; flex-direction: column; height: 100vh; background: #f6f8fa; color: #1f2328; overflow: hidden; }
+  .vc-pr-banner { background: #ffffff; border-bottom: 1px solid #d0d7de; padding: 12px 20px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+  .vc-ide { flex: 1; display: grid; grid-template-columns: 270px minmax(0, 1fr) 330px; min-height: 0; overflow: hidden; }
+  .vc-tree { background: #ffffff; border-right: 1px solid #d0d7de; overflow-y: auto; padding: 12px 10px 80px; }
+  .vc-file-btn { width: 100%; text-align: left; border: 1px solid transparent; background: transparent; padding: 7px 9px; border-radius: 6px; font-size: 12.5px; display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 2px; color: #1f2328; }
+  .vc-file-btn:hover { background: #f3f4f6; }
+  .vc-file-btn.active { background: #ddf4ff; border-color: #54aeff; font-weight: 600; }
+  .vc-editor { overflow-y: auto; padding: 18px 22px 86px; display: flex; flex-direction: column; gap: 14px; }
+  .vc-file-card { background: #ffffff; border: 1px solid #d0d7de; border-radius: 8px; overflow: hidden; }
+  .vc-file-header { background: #f6f8fa; border-bottom: 1px solid #d0d7de; padding: 9px 14px; font-size: 12.5px; display: flex; justify-content: space-between; align-items: center; }
+  .vc-code-lines { font-size: 12.5px; line-height: 1.6; }
+  .vc-line { display: grid; grid-template-columns: 48px 1fr; padding: 1px 12px; }
+  .vc-line-num { color: #656d76; user-select: none; text-align: right; padding-right: 12px; }
+  .vc-line.flagged { background: #fff1f2; border-left: 3px solid #dc2626; }
+  .vc-line.suppressed-line { background: #f1f5f9; border-left: 3px solid #64748b; }
+  .vc-inline-alert { margin: 8px 14px 12px 44px; border: 1px solid #d0d7de; border-left: 4px solid #dc2626; border-radius: 6px; background: #ffffff; padding: 12px 14px; box-shadow: 0 1px 3px rgba(31,35,40,.08); }
+  .vc-inline-alert.triaged { border-left-color: #16a34a; background: #f8fafc; }
+  .vc-rail-right { background: #ffffff; border-left: 1px solid #d0d7de; overflow-y: auto; padding: 14px 16px 86px; display: flex; flex-direction: column; gap: 14px; }
+  .vc-pr-preview { background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 8px; padding: 11px 12px; font-size: 12px; line-height: 1.5; }
+
+  /* Form controls & timeline */
+  .triage-form { display: flex; flex-direction: column; gap: 8px; }
+  .triage-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+  .btn { padding: 6px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; border: 1px solid #cbd5e1; background: #fff; color: #0f172a; }
+  .btn:hover { background: #f1f5f9; }
+  .btn-primary { background: #2563eb; border-color: #1d4ed8; color: #fff; }
+  .btn-primary:hover { background: #1d4ed8; }
+  .btn-danger { background: #dc2626; border-color: #b91c1c; color: #fff; }
+  .dark .btn { background: #182235; border-color: #334155; color: #e2e8f0; }
+  .dark .btn:hover { background: #23314c; }
+  .dark .btn-primary { background: #2563eb; border-color: #3b82f6; color: #fff; }
+  .field { width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 12px; background: #fff; color: #0f172a; }
+  .dark .field { background: #0b0f17; border-color: #334155; color: #f8fafc; }
+  .timeline { display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+  .tl-item { padding-left: 10px; border-left: 2px solid #cbd5e1; }
+  .dark .tl-item { border-left-color: #334155; }
+  .muted { color: #64748b; font-size: 12px; }
+  .dark .muted { color: #94a3b8; }
+
+  /* ======================== FLOATING PROTOTYPE SWITCHER ======================== */
+  .proto-bar {
+    position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 999;
+    background: #111827; color: #f9fafb; border: 1px solid #374151; border-radius: 999px;
+    padding: 6px 10px; display: flex; align-items: center; gap: 10px;
+    box-shadow: 0 12px 32px rgba(0,0,0,.38), 0 0 0 1px rgba(255,255,255,.06);
+    font-size: 12.5px;
+  }
+  .proto-tag { background: #f59e0b; color: #111827; font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 999px; letter-spacing: 0.06em; }
+  .proto-arrow { background: #1f2937; color: #f9fafb; border: 1px solid #374151; width: 28px; height: 28px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; }
+  .proto-arrow:hover { background: #374151; }
+  .proto-label { font-weight: 600; min-width: 265px; text-align: center; }
+  .proto-pills { display: flex; gap: 4px; }
+  .proto-pill { background: transparent; color: #9ca3af; border: 1px solid transparent; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+  .proto-pill.active { background: #2563eb; color: #fff; }
+  .proto-state-pill { font-size: 11px; color: #a7f3d0; background: rgba(16,185,129,.15); border: 1px solid rgba(16,185,129,.35); padding: 2px 8px; border-radius: 999px; }
+
+  @media (max-width: 1120px) {
+    .va-shell { grid-template-columns: 190px minmax(0, 1fr) 360px; }
+    .vc-ide { grid-template-columns: 220px minmax(0, 1fr) 280px; }
+    .vb-lanes { grid-template-columns: 1fr; }
+    .vb-mid-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<!-- Floating Prototype Switcher (prototype-only; stripped from production) -->
+<div class="proto-bar" role="region" aria-label="Prototype Variant Switcher">
+  <span class="proto-tag">PROTOTYPE</span>
+  <button class="proto-arrow" id="prev-variant" title="Variante précédente (←)">←</button>
+  <span class="proto-label" id="proto-label"></span>
+  <button class="proto-arrow" id="next-variant" title="Variante suivante (→)">→</button>
+  <div class="proto-pills">
+    <button class="proto-pill" data-v="A">A</button>
+    <button class="proto-pill" data-v="B">B</button>
+    <button class="proto-pill" data-v="C">C</button>
+  </div>
+  <span class="proto-state-pill" id="proto-live-state"></span>
+</div>
+
+<script>
+(function () {
+  const VARIANTS = [
+    { key: "A", name: "Command Center (Triage Workbench)" },
+    { key: "B", name: "Executive & Pillar Radar (Posture Hub)" },
+    { key: "C", name: "Developer Diff & Code-First IDE" }
+  ];
+
+  // Shared realistic in-memory dataset matching the settled ephor Server domain model (#43/#46/#47/#48)
+  const PROJECTS = [
+    { id: "payments-api", name: "payments-api", scm: "github", repo: "acme/payments-api", team: "Core Payments", branch: "main", pr: "#184", prTitle: "feat(billing): add webhook retry & invoice export", lastScan: "il y a 4 min", commit: "9f3c2a1", qualityGateMin: "high" },
+    { id: "checkout-web", name: "checkout-web", scm: "gitlab", repo: "acme/checkout-web", team: "Storefront", branch: "main", pr: "!412", prTitle: "chore(deps): upgrade Next.js middleware", lastScan: "il y a 18 min", commit: "4b8e7d0", qualityGateMin: "high" },
+    { id: "infra-k8s",    name: "infra-k8s",    scm: "gitlab", repo: "acme/infra-k8s",    team: "Platform",   branch: "main", pr: "!97",  prTitle: "ops: configure prod backup cronjob", lastScan: "il y a 1 h", commit: "c21a9e4", qualityGateMin: "critical" }
+  ];
+
+  const PILLAR_TRENDS = {
+    sast:    [14, 13, 12, 11, 10, 9, 5],
+    sca:     [9,  11, 10, 12, 8,  7, 4],
+    secrets: [5,  4,  4,  3,  2,  3, 3]
+  };
+
+  // NOTE: Zero raw secrets anywhere — every Secrets snippet mirrors ephor's guaranteed redaction.
+  const INITIAL_ALERTS = [
+    {
+      id: "AL-1042", project: "payments-api", branch: "main", inPrDelta: true,
+      pillar: "secrets", severity: "critical", presence: "Open", triage: null,
+      ruleId: "secrets.aws.access-key-id", title: "AWS Access Key ID exposé dans la configuration de déploiement",
+      cwe: "CWE-798", file: "deploy/prod.env", line: 14,
+      fingerprint: "a8f19c2e4b017d9a...e31b", engine: "ephor-secrets", firstSeen: "2026-12-18 (PR #184)", commit: "9f3c2a1",
+      snippetLines: [
+        { n: 12, code: "SERVICE_NAME=payments-api" },
+        { n: 13, code: "AWS_REGION=eu-west-3" },
+        { n: 14, code: "AWS_ACCESS_KEY_ID=AKIA***REDACTED***", flag: true },
+        { n: 15, code: "RETRY_MAX_ATTEMPTS=5" }
+      ],
+      remediation: "Révoquer immédiatement la clé IAM dans AWS, faire tourner les identifiants via K8s External Secrets, puis purger l'historique Git (ou trier en Mitigated après révocation).",
+      fixedVersion: null,
+      events: [
+        { at: "14:52", actor: "ephor-cli (CI OIDC)", text: "Détectée lors du ScanRun #901 sur PR #184 (commit 9f3c2a1)" }
+      ]
+    },
+    {
+      id: "AL-1041", project: "payments-api", branch: "main", inPrDelta: true,
+      pillar: "sast", severity: "critical", presence: "Open", triage: null,
+      ruleId: "sast.py.sql-injection", title: "Requête SQL construite par interpolation f-string sur entrée utilisateur",
+      cwe: "CWE-89", file: "src/billing/invoices.py", line: 47,
+      fingerprint: "7d3e0a41c922bb10...440c", engine: "opengrep", firstSeen: "2026-12-18 (PR #184)", commit: "9f3c2a1",
+      snippetLines: [
+        { n: 45, code: "def export_invoices(cursor, customer_ref: str):" },
+        { n: 46, code: "    # Export CSV des factures client" },
+        { n: 47, code: "    cursor.execute(f\"SELECT id, total FROM invoices WHERE ref = '{customer_ref}'\")", flag: true },
+        { n: 48, code: "    return cursor.fetchall()" }
+      ],
+      remediation: "Utiliser une requête paramétrée : cursor.execute(\"SELECT id, total FROM invoices WHERE ref = %s\", (customer_ref,))",
+      fixedVersion: null,
+      events: [
+        { at: "14:52", actor: "ephor-cli (CI OIDC)", text: "Nouvelle Alert introduite sur PR #184 (commit 9f3c2a1)" }
+      ]
+    },
+    {
+      id: "AL-1039", project: "payments-api", branch: "main", inPrDelta: true,
+      pillar: "sca", severity: "high", presence: "Open", triage: null,
+      ruleId: "GHSA-9v3m-8fp8-mj99", title: "CVE-2025-4812 — Déni de service dans urllib3 < 2.3.1 (parsing redirect)",
+      cwe: "CVE-2025-4812", file: "poetry.lock", line: 312,
+      fingerprint: "2c91e0b877fa1092...9f21", engine: "osv-scanner", firstSeen: "2026-12-18 (PR #184)", commit: "9f3c2a1",
+      snippetLines: [
+        { n: 310, code: "[[package]]" },
+        { n: 311, code: "name = \"urllib3\"" },
+        { n: 312, code: "version = \"2.2.3\"", flag: true },
+        { n: 313, code: "description = \"HTTP library with thread-safe connection pooling\"" }
+      ],
+      remediation: "Mettre à jour urllib3 vers >= 2.3.1 (poetry update urllib3).",
+      fixedVersion: "urllib3 >= 2.3.1",
+      events: [
+        { at: "14:52", actor: "ephor-cli (CI OIDC)", text: "Nouvelle Alert SCA sur PR #184 (base OSV offline 2026-12-18)" }
+      ]
+    },
+    {
+      id: "AL-1035", project: "payments-api", branch: "main", inPrDelta: true,
+      pillar: "sast", severity: "high", presence: "SuppressedInCode", triage: null,
+      ruleId: "sast.py.subprocess-shell", title: "Exécution subprocess avec shell=True",
+      cwe: "CWE-78", file: "src/billing/pdf_render.py", line: 23,
+      fingerprint: "e510ab92ff30881c...01a9", engine: "opengrep", firstSeen: "2026-12-18 (PR #184)", commit: "9f3c2a1",
+      suppression: { source: "inline (ephor:ignore)", reason: "Commande interne sans entrée utilisateur", expires: "2027-03-01" },
+      snippetLines: [
+        { n: 22, code: "# ephor:ignore[sast.py.subprocess-shell] reason=\"Commande interne\" expires=\"2027-03-01\"" },
+        { n: 23, code: "subprocess.run(CMD_WKHTML, shell=True, check=True)", suppressed: true },
+        { n: 24, code: "return out_path" }
+      ],
+      remediation: "Remplacer par une liste d'arguments sans shell=True. Suppression ajoutée dans PR #184 — signalée aux reviewers.",
+      fixedVersion: null,
+      events: [
+        { at: "14:52", actor: "ephor-cli (CI OIDC)", text: "Détectée dans ScanReport.suppressed (ephor:ignore ajouté dans PR #184)" }
+      ]
+    },
+    {
+      id: "AL-1028", project: "payments-api", branch: "main", inPrDelta: false,
+      pillar: "secrets", severity: "critical", presence: "Open", triage: { decision: "Mitigated", reason: "Clé Stripe révoquée dans Dashboard Stripe le 2026-12-10 (ticket SEC-882); historique Git conservé.", actor: "Clara (SecurityLead)", at: "2026-12-10", expires: null },
+      ruleId: "secrets.stripe.secret-key", title: "Stripe Live Secret Key présent dans l'historique Git (commit 1c8a91e)",
+      cwe: "CWE-798", file: "legacy/stripe_sync.py", line: 9,
+      fingerprint: "91a0ef7712b4009d...7c55", engine: "ephor-secrets", firstSeen: "2026-11-29 (main)", commit: "1c8a91e",
+      snippetLines: [
+        { n: 8, code: "# Historical git commit 1c8a91e" },
+        { n: 9, code: "STRIPE_KEY = \"sk_l***REDACTED***\"", flag: true },
+        { n: 10, code: "stripe.api_key = STRIPE_KEY" }
+      ],
+      remediation: "Secret déjà révoqué chez Stripe. Pour faire disparaître complètement la détection du scan full, réécrire l'historique Git avec git-filter-repo.",
+      fixedVersion: null,
+      events: [
+        { at: "2026-11-29", actor: "ephor-cli", text: "Première détection sur TrackedBranch main (commit 1c8a91e)" },
+        { at: "2026-12-10", actor: "Clara (SecurityLead)", text: "Triage → Mitigated (Revoked) : clé révoquée dans Stripe (SEC-882)" }
+      ]
+    },
+    {
+      id: "AL-1024", project: "payments-api", branch: "main", inPrDelta: false,
+      pillar: "sast", severity: "medium", presence: "Open", triage: { decision: "AcceptedRisk", reason: "Endpoint interne derrière mTLS, refactor prévu sprint Q1.", actor: "Clara (SecurityLead)", at: "2026-12-12", expires: "2027-02-01" },
+      ruleId: "sast.py.weak-hash-md5", title: "Usage de hashlib.md5 pour checksum de cache",
+      cwe: "CWE-328", file: "src/billing/cache_key.py", line: 18,
+      fingerprint: "44bb1900cd32ef11...2d88", engine: "opengrep", firstSeen: "2026-12-02 (main)", commit: "8e01aa2",
+      snippetLines: [
+        { n: 17, code: "def make_cache_key(payload: bytes) -> str:" },
+        { n: 18, code: "    return hashlib.md5(payload).hexdigest()", flag: true }
+      ],
+      remediation: "Migrer vers hashlib.sha256 ou blake2b (ou usedforsecurity=False).",
+      fixedVersion: null,
+      events: [
+        { at: "2026-12-02", actor: "ephor-cli", text: "Détectée sur main (commit 8e01aa2)" },
+        { at: "2026-12-12", actor: "Clara (SecurityLead)", text: "Triage → AcceptedRisk (expire le 2027-02-01)" }
+      ]
+    },
+    {
+      id: "AL-1019", project: "checkout-web", branch: "main", inPrDelta: false,
+      pillar: "sca", severity: "critical", presence: "Open", triage: null,
+      ruleId: "GHSA-f82v-jwr5-mffw", title: "CVE-2025-29927 — Bypass d'autorisation middleware Next.js",
+      cwe: "CVE-2025-29927", file: "package-lock.json", line: 1482,
+      fingerprint: "f120cc98aa14552e...66ab", engine: "osv-scanner", firstSeen: "2026-12-14 (main)", commit: "4b8e7d0",
+      snippetLines: [
+        { n: 1481, code: "\"node_modules/next\": {" },
+        { n: 1482, code: "  \"version\": \"15.1.3\",", flag: true },
+        { n: 1483, code: "  \"license\": \"MIT\"" }
+      ],
+      remediation: "Mettre à jour next vers >= 15.2.3 (ou bloquer l'en-tête x-middleware-subrequest au reverse proxy).",
+      fixedVersion: "next >= 15.2.3",
+      events: [
+        { at: "2026-12-14", actor: "ephor-cli", text: "Détectée sur main (commit 4b8e7d0)" },
+        { at: "2026-12-16", actor: "ephor-server", text: "Sévérité réévaluée High → Critical après mise à jour OSV" }
+      ]
+    },
+    {
+      id: "AL-1018", project: "checkout-web", branch: "main", inPrDelta: false,
+      pillar: "sast", severity: "high", presence: "Open", triage: null,
+      ruleId: "sast.js.dangerously-set-inner-html", title: "Injection XSS potentielle via dangerouslySetInnerHTML non sanitizé",
+      cwe: "CWE-79", file: "src/components/PromoBanner.tsx", line: 31,
+      fingerprint: "10de4489bc772011...89e0", engine: "opengrep", firstSeen: "2026-12-15 (main)", commit: "4b8e7d0",
+      snippetLines: [
+        { n: 30, code: "export function PromoBanner({ html }: Props) {" },
+        { n: 31, code: "  return <div dangerouslySetInnerHTML={{ __html: html }} />;", flag: true },
+        { n: 32, code: "}" }
+      ],
+      remediation: "Sanitizer avec DOMPurify ou rendre du texte structuré React sans dangerouslySetInnerHTML.",
+      fixedVersion: null,
+      events: [
+        { at: "2026-12-15", actor: "ephor-cli", text: "Détectée sur main (commit 4b8e7d0)" }
+      ]
+    },
+    {
+      id: "AL-1011", project: "checkout-web", branch: "main", inPrDelta: false,
+      pillar: "sca", severity: "medium", presence: "Fixed", triage: null,
+      ruleId: "GHSA-c2qf-rxjj-qqgw", title: "ReDoS dans semver < 7.5.2",
+      cwe: "CVE-2022-25883", file: "package-lock.json", line: 890,
+      fingerprint: "67fa881209ee441b...33cc", engine: "osv-scanner", firstSeen: "2026-11-10 (main)", commit: "2a91ff0",
+      snippetLines: [
+        { n: 890, code: "\"version\": \"7.3.8\"  // corrigé vers 7.6.3 dans commit 4b8e7d0" }
+      ],
+      remediation: "Corrigé automatiquement — absent du dernier ScanRun full (pilier SCA réussi).",
+      fixedVersion: "semver >= 7.5.2",
+      events: [
+        { at: "2026-11-10", actor: "ephor-cli", text: "Première détection sur main" },
+        { at: "2026-12-17", actor: "ephor-server", text: "Fermée automatiquement → Fixed (absente du ScanRun full #894, SCA Succeeded)" }
+      ]
+    },
+    {
+      id: "AL-1007", project: "infra-k8s", branch: "main", inPrDelta: false,
+      pillar: "secrets", severity: "critical", presence: "Open", triage: null,
+      ruleId: "secrets.jdbc.connection-string", title: "Chaîne de connexion JDBC avec mot de passe intégré dans values-staging.yaml",
+      cwe: "CWE-798", file: "charts/backup/values-staging.yaml", line: 19,
+      fingerprint: "bb8144e0a31209fe...11d0", engine: "ephor-secrets", firstSeen: "2026-12-16 (main)", commit: "c21a9e4",
+      snippetLines: [
+        { n: 18, code: "datasource:" },
+        { n: 19, code: "  url: \"[REDACTED]\"", flag: true },
+        { n: 20, code: "  poolSize: 10" }
+      ],
+      remediation: "Retirer le mot de passe de l'URL JDBC et injecter les identifiants via existingSecret Kubernetes.",
+      fixedVersion: null,
+      events: [
+        { at: "2026-12-16", actor: "ephor-cli", text: "Détectée sur main (commit c21a9e4) — redaction complète appliquée" }
+      ]
+    },
+    {
+      id: "AL-1004", project: "infra-k8s", branch: "main", inPrDelta: false,
+      pillar: "sca", severity: "high", presence: "Open", triage: { decision: "FalsePositive", reason: "Dépendance dev uniquement non embarquée dans l'image distroless.", actor: "Lucas (Admin)", at: "2026-12-15", expires: null },
+      ruleId: "GHSA-4v9v-hfq4-rm2v", title: "CVE-2025-1104 — Vulnérabilité dans outil CLI de test",
+      cwe: "CVE-2025-1104", file: "go.sum", line: 84,
+      fingerprint: "33ab0911fe2289aa...77b2", engine: "osv-scanner", firstSeen: "2026-12-14 (main)", commit: "c21a9e4",
+      snippetLines: [
+        { n: 84, code: "github.com/example/test-helper v1.2.0 h1:..." }
+      ],
+      remediation: "Marquée FalsePositive sur le projet infra-k8s.",
+      fixedVersion: "v1.2.4",
+      events: [
+        { at: "2026-12-14", actor: "ephor-cli", text: "Détectée sur main" },
+        { at: "2026-12-15", actor: "Lucas (Admin)", text: "Triage → FalsePositive : outil de test non livré" }
+      ]
+    }
+  ];
+
+  // Live in-memory state shared across ALL 3 variants
+  const state = {
+    variant: readInitialVariant(),
+    alerts: JSON.parse(JSON.stringify(INITIAL_ALERTS)),
+    selectedProject: "all",       // "all" | projectId
+    scope: "all",                 // "all" | "pr"
+    pillar: "all",                // "all" | "sast" | "sca" | "secrets"
+    severity: "all",              // "all" | "critical" | "high" | "medium"
+    statusTab: "open",            // "open" | "suppressed" | "triaged" | "fixed" | "all"
+    search: "",
+    selectedAlertId: "AL-1042",
+    selectedFile: "deploy/prod.env",
+    vbTab: "posture",             // "posture" | "pr" | "audit"
+    vbExpandedGroups: { "secrets.aws.access-key-id": true, "sast.py.sql-injection": true, "GHSA-f82v-jwr5-mffw": true },
+    vbDrawerAlertId: null,
+    triageMutations: 0,
+    auditLog: [
+      { at: "14:52", actor: "ephor-cli (GitHub OIDC)", action: "scan.ingested", target: "payments-api (PR #184, 9f3c2a1) — 202 Accepted" },
+      { at: "14:52", actor: "ephor-server", action: "quality_gate.failed", target: "payments-api PR #184 → Check Run FAILURE + PR comment upserted" },
+      { at: "14:30", actor: "Clara (SecurityLead)", action: "sso.login", target: "OIDC (Entra ID) — groupes resynchronisés (Core Payments)" }
+    ]
+  };
+
+  function readInitialVariant() {
+    const params = new URLSearchParams(window.location.search);
+    const q = (params.get("variant") || "").toUpperCase();
+    if (["A", "B", "C"].includes(q)) return q;
+    const h = window.location.hash.replace(/^#/, "");
+    const m = h.match(/variant=([ABC])/i);
+    if (m) return m[1].toUpperCase();
+    return "A";
+  }
+
+  function syncUrlVariant(v) {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set("variant", v);
+      window.history.replaceState(null, "", url.toString());
+    } catch (_) {
+      window.location.hash = "variant=" + v;
+    }
+  }
+
+  function setVariant(v) {
+    state.variant = v;
+    syncUrlVariant(v);
+    render();
+  }
+
+  function cycleVariant(delta) {
+    const idx = VARIANTS.findIndex(x => x.key === state.variant);
+    const next = VARIANTS[(idx + delta + VARIANTS.length) % VARIANTS.length];
+    setVariant(next.key);
+  }
+
+  function effectiveCategory(a) {
+    if (a.presence === "Fixed") return "fixed";
+    if (a.triage) return "triaged";
+    if (a.presence === "SuppressedInCode") return "suppressed";
+    return "open";
+  }
+
+  function statusBadgeHtml(a) {
+    if (a.presence === "Fixed") return '<span class="badge st-fixed">Fixed</span>';
+    if (a.triage) {
+      const d = a.triage.decision;
+      const cls = d === "FalsePositive" ? "st-fp" : d === "AcceptedRisk" ? "st-accepted" : "st-mitigated";
+      const label = d === "Mitigated" && a.pillar === "secrets" ? "Mitigated (Revoked)" : d;
+      return `<span class="badge ${cls}">${esc(label)}</span>`;
+    }
+    if (a.presence === "SuppressedInCode") return '<span class="badge st-suppressed">SuppressedInCode</span>';
+    return '<span class="badge st-open">Open</span>';
+  }
+
+  function sevBadgeHtml(sev) {
+    return `<span class="badge sev-${sev}">${sev.toUpperCase()}</span>`;
+  }
+
+  function pilBadgeHtml(p) {
+    return `<span class="badge pil-${p}">${p.toUpperCase()}</span>`;
+  }
+
+  function esc(s) {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  function filteredAlerts(opts = {}) {
+    const proj = opts.project ?? state.selectedProject;
+    const scope = opts.scope ?? state.scope;
+    const pil = opts.pillar ?? state.pillar;
+    const sev = opts.severity ?? state.severity;
+    const st = opts.statusTab ?? state.statusTab;
+    const q = (opts.search ?? state.search).trim().toLowerCase();
+    return state.alerts.filter(a => {
+      if (proj !== "all" && a.project !== proj) return false;
+      if (scope === "pr" && !a.inPrDelta) return false;
+      if (pil !== "all" && a.pillar !== pil) return false;
+      if (sev !== "all" && a.severity !== sev) return false;
+      if (st !== "all" && effectiveCategory(a) !== st) return false;
+      if (q && !(a.title + " " + a.ruleId + " " + a.file + " " + a.cwe + " " + a.project).toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }
+
+  function prGateStatus(projectId = "payments-api") {
+    const prOpen = state.alerts.filter(a => a.project === projectId && a.inPrDelta && effectiveCategory(a) === "open");
+    const blocking = prOpen.filter(a => a.severity === "critical" || a.severity === "high");
+    const suppressed = state.alerts.filter(a => a.project === projectId && a.inPrDelta && effectiveCategory(a) === "suppressed");
+    return { pass: blocking.length === 0, blockingCount: blocking.length, openCount: prOpen.length, suppressedCount: suppressed.length };
+  }
+
+  function applyTriage(alertId, decision, reason, expires) {
+    const alert = state.alerts.find(a => a.id === alertId);
+    if (!alert) return;
+    const cleanReason = (reason || "").trim();
+    if (decision !== "Reopen" && !cleanReason) {
+      window.alert("Une justification (reason) est obligatoire pour toute décision de triage.");
+      return;
+    }
+    const now = new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+    if (decision === "Reopen") {
+      alert.triage = null;
+      alert.presence = "Open";
+      alert.events.unshift({ at: now, actor: "Lucas (Admin)", text: "Réouverture → Open" + (cleanReason ? ` : ${cleanReason}` : "") });
+      state.auditLog.unshift({ at: now, actor: "Lucas (Admin)", action: "alert.reopened", target: `${alert.id} (${alert.project})` });
+    } else {
+      alert.triage = { decision, reason: cleanReason, actor: "Lucas (Admin)", at: "Aujourd'hui " + now, expires: decision === "AcceptedRisk" ? (expires || null) : null };
+      const expTxt = decision === "AcceptedRisk" && expires ? ` (expire le ${expires})` : "";
+      alert.events.unshift({ at: now, actor: "Lucas (Admin)", text: `Triage → ${decision}${expTxt} : ${cleanReason}` });
+      state.auditLog.unshift({ at: now, actor: "Lucas (Admin)", action: "alert.triaged", target: `${alert.id} → ${decision} (${alert.project})` });
+    }
+    state.triageMutations += 1;
+    render();
+  }
+
+  function renderTriageBox(a, prefix) {
+    const expDefault = "2027-03-18";
+    return `
+      <div class="triage-form" data-triage-alert="${a.id}">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:12px;">Décision de triage <span class="muted">(scopée Projet + Fingerprint)</span></strong>
+          ${statusBadgeHtml(a)}
+        </div>
+        ${a.triage ? `<div class="muted" style="font-size:12px;">Actuel : <strong>${esc(a.triage.decision)}</strong> par ${esc(a.triage.actor)} — « ${esc(a.triage.reason)} »${a.triage.expires ? ` · Expire le <strong>${esc(a.triage.expires)}</strong>` : ""}</div>` : ""}
+        ${a.suppression ? `<div class="muted" style="font-size:12px;">Suppression Git (${esc(a.suppression.source)}) : « ${esc(a.suppression.reason)} » · Expire le ${esc(a.suppression.expires)}</div>` : ""}
+        <input class="field" id="${prefix}-reason" placeholder="Justification obligatoire (ex. Clé révoquée, faux positif confirmé…)" value="${a.triage ? esc(a.triage.reason) : ""}" />
+        <div style="display:flex;align-items:center;gap:8px;font-size:11.5px;">
+          <label class="muted" for="${prefix}-exp">Expiration (AcceptedRisk) :</label>
+          <input class="field" style="width:auto;" type="date" id="${prefix}-exp" value="${a.triage?.expires || expDefault}" />
+        </div>
+        <div class="triage-btns">
+          <button class="btn" data-act="FalsePositive" data-id="${a.id}" data-prefix="${prefix}">FalsePositive</button>
+          <button class="btn" data-act="AcceptedRisk" data-id="${a.id}" data-prefix="${prefix}">AcceptedRisk</button>
+          <button class="btn btn-primary" data-act="Mitigated" data-id="${a.id}" data-prefix="${prefix}">${a.pillar === "secrets" ? "Mitigated (Revoked)" : "Mitigated"}</button>
+          ${a.triage || a.presence === "Fixed" ? `<button class="btn btn-danger" data-act="Reopen" data-id="${a.id}" data-prefix="${prefix}">Reopen</button>` : ""}
+        </div>
+      </div>
+    `;
+  }
+
+  /* ============================================================================
+     VARIANT A — COMMAND CENTER (Dark Dense Split-Pane Triage Workbench)
+     ============================================================================ */
+  function renderVariantA() {
+    const rows = filteredAlerts();
+    let selected = state.alerts.find(a => a.id === state.selectedAlertId);
+    if (!selected || (rows.length > 0 && !rows.some(r => r.id === selected.id))) {
+      selected = rows[0] || state.alerts[0];
+      if (selected) state.selectedAlertId = selected.id;
+    }
+    const openTotal = state.alerts.filter(a => effectiveCategory(a) === "open").length;
+    const gate = prGateStatus("payments-api");
+
+    const projectRail = PROJECTS.map(p => {
+      const cnt = state.alerts.filter(a => a.project === p.id && effectiveCategory(a) === "open").length;
+      const dotColor = cnt >= 2 ? "#ef4444" : cnt === 1 ? "#f59e0b" : "#22c55e";
+      return `<button class="va-nav-btn ${state.selectedProject === p.id ? "active" : ""}" data-va-proj="${p.id}">
+        <span><span class="va-dot" style="background:${dotColor}"></span>${esc(p.name)}</span>
+        <span class="va-count">${cnt}</span>
+      </button>`;
+    }).join("");
+
+    const tableRows = rows.length === 0
+      ? `<tr><td colspan="5" class="muted" style="text-align:center;padding:36px;">Aucune Alert pour ces filtres.</td></tr>`
+      : rows.map(a => `
+        <tr class="va-row ${selected && selected.id === a.id ? "selected" : ""}" data-va-select="${a.id}">
+          <td>${sevBadgeHtml(a.severity)}</td>
+          <td>${pilBadgeHtml(a.pillar)}</td>
+          <td>
+            <div style="font-weight:600;color:#f8fafc;">${esc(a.title)}</div>
+            <div class="muted mono" style="font-size:11px;margin-top:2px;">${esc(a.ruleId)} · ${esc(a.file)}:${a.line}</div>
+          </td>
+          <td class="muted">${esc(a.project)}${a.inPrDelta ? ' <span class="badge pil-sca" style="font-size:10px;">PR #184</span>' : ""}</td>
+          <td>${statusBadgeHtml(a)}</td>
+        </tr>`).join("");
+
+    return `
+      <div class="va-shell dark">
+        <aside class="va-rail">
+          <div class="va-brand">
+            <div><strong>ephor Server</strong><br/><span>Acme Corp · SSO OIDC</span></div>
+            <span class="badge pil-sast">v0.3</span>
+          </div>
+
+          <div class="va-sec-label">Périmètre</div>
+          <button class="va-nav-btn ${state.selectedProject === "all" && state.scope === "all" ? "active" : ""}" data-va-proj="all" data-va-scope="all">
+            <span>Tous les projets</span><span class="va-count">${openTotal}</span>
+          </button>
+          <button class="va-nav-btn ${state.scope === "pr" ? "active" : ""}" data-va-proj="payments-api" data-va-scope="pr">
+            <span>Delta PR #184</span><span class="${gate.pass ? "gate-pass" : "gate-fail"}">${gate.pass ? "PASS" : "FAIL"}</span>
+          </button>
+
+          <div class="va-sec-label">Projets (TrackedBranch)</div>
+          ${projectRail}
+
+          <div class="va-sec-label">Vues rapides</div>
+          ${[
+            ["open", "Open (Actives)"],
+            ["suppressed", "SuppressedInCode"],
+            ["triaged", "Triées (FP / Risk / Mit.)"],
+            ["fixed", "Fixed"],
+            ["all", "Toutes"]
+          ].map(([k, lbl]) => {
+            const c = state.alerts.filter(a => (state.selectedProject === "all" || a.project === state.selectedProject) && (k === "all" || effectiveCategory(a) === k)).length;
+            return `<button class="va-nav-btn ${state.statusTab === k ? "active" : ""}" data-va-status="${k}">
+              <span>${lbl}</span><span class="va-count">${c}</span>
+            </button>`;
+          }).join("")}
+        </aside>
+
+        <main class="va-center">
+          <header class="va-topbar">
+            <div>
+              <strong style="font-size:15px;">Triage Workbench</strong>
+              <span class="muted" style="margin-left:8px;">${rows.length} Alert(s) affichée(s) · ${state.scope === "pr" ? "PR #184 vs main" : state.selectedProject === "all" ? "3 projets · branche main" : state.selectedProject + " · main"}</span>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span class="muted">Quality Gate PR #184 :</span>
+              <span class="${gate.pass ? "gate-pass" : "gate-fail"}">${gate.pass ? "PASS" : "FAIL (" + gate.blockingCount + " bloquant)"}</span>
+            </div>
+          </header>
+
+          <div class="va-filters">
+            <input class="va-input" id="va-search" placeholder="Filtrer règle, fichier, CVE/CWE…" value="${esc(state.search)}" />
+            ${["all", "sast", "sca", "secrets"].map(p =>
+              `<button class="va-chip ${state.pillar === p ? "active" : ""}" data-va-pillar="${p}">${p === "all" ? "Tous piliers" : p.toUpperCase()}</button>`
+            ).join("")}
+            <span style="width:1px;height:18px;background:#1e293b;"></span>
+            ${["all", "critical", "high", "medium"].map(s =>
+              `<button class="va-chip ${state.severity === s ? "active" : ""}" data-va-sev="${s}">${s === "all" ? "Toutes sév." : s.toUpperCase()}</button>`
+            ).join("")}
+          </div>
+
+          <div class="va-table-wrap">
+            <table class="va-table">
+              <thead><tr><th>Sévérité</th><th>Pilier</th><th>Alert / Règle / Fichier</th><th>Projet</th><th>Statut</th></tr></thead>
+              <tbody>${tableRows}</tbody>
+            </table>
+          </div>
+        </main>
+
+        <aside class="va-inspector">
+          ${selected ? `
+            <div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+                ${sevBadgeHtml(selected.severity)} ${pilBadgeHtml(selected.pillar)} ${statusBadgeHtml(selected)}
+                <span class="badge st-suppressed mono">${esc(selected.cwe)}</span>
+              </div>
+              <h3 style="margin:0 0 6px;font-size:15px;color:#f8fafc;line-height:1.35;">${esc(selected.title)}</h3>
+              <div class="muted mono" style="font-size:11.5px;">${esc(selected.project)} · ${esc(selected.file)}:${selected.line} · fp:${esc(selected.fingerprint)}</div>
+            </div>
+
+            <div class="va-card">
+              <h4>Extrait (${selected.pillar === "secrets" ? "Redaction garantie" : esc(selected.engine)})</h4>
+              <pre class="va-code">${selected.snippetLines.map(l => `${String(l.n).padStart(4, " ")} | ${l.flag ? ">> " : "   "}${esc(l.code)}`).join("\n")}</pre>
+            </div>
+
+            <div class="va-card">
+              <h4>Remédiation${selected.fixedVersion ? ` · Fix : ${esc(selected.fixedVersion)}` : ""}</h4>
+              <div style="font-size:12.5px;line-height:1.5;color:#cbd5e1;">${esc(selected.remediation)}</div>
+            </div>
+
+            <div class="va-card">
+              ${renderTriageBox(selected, "va")}
+            </div>
+
+            <div class="va-card">
+              <h4>Historique immuable (AlertEvent)</h4>
+              <div class="timeline">
+                ${selected.events.map(e => `<div class="tl-item"><strong style="color:#f8fafc;">${esc(e.at)}</strong> · <span class="muted">${esc(e.actor)}</span><div>${esc(e.text)}</div></div>`).join("")}
+              </div>
+            </div>
+          ` : `<div class="muted">Sélectionne une Alert pour l'inspecter.</div>`}
+        </aside>
+      </div>
+    `;
+  }
+
+  /* ============================================================================
+     VARIANT B — EXECUTIVE & PILLAR RADAR (Light No-Sidebar Posture Hub)
+     ============================================================================ */
+  function sparklineSvg(values, stroke) {
+    const max = Math.max(...values, 1);
+    const pts = values.map((v, i) => `${(i / (values.length - 1)) * 120},${28 - (v / max) * 24}`).join(" ");
+    return `<svg width="124" height="32" viewBox="0 0 124 32" aria-hidden="true"><polyline fill="none" stroke="${stroke}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="${pts}" /></svg>`;
+  }
+
+  function renderVariantB() {
+    const openAlerts = state.alerts.filter(a => effectiveCategory(a) === "open");
+    const gate = prGateStatus("payments-api");
+
+    const lanes = [
+      { id: "sast",    title: "SAST · Code Statique",     color: "#7c3aed", engine: "OpenGrep" },
+      { id: "sca",     title: "SCA · Dépendances & CVE",  color: "#2563eb", engine: "OSV-Scanner offline" },
+      { id: "secrets", title: "Secrets · Credentials",    color: "#db2777", engine: "ephor-secrets (155 règles)" }
+    ].map(l => {
+      const list = openAlerts.filter(a => a.pillar === l.id);
+      const c = list.filter(a => a.severity === "critical").length;
+      const h = list.filter(a => a.severity === "high").length;
+      const m = list.filter(a => a.severity === "medium").length;
+      const tot = Math.max(list.length, 1);
+      return `
+        <div class="vb-lane ${state.pillar === l.id ? "active" : ""}" data-vb-pillar="${state.pillar === l.id ? "all" : l.id}">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;">
+            <div>
+              <div style="font-size:12px;font-weight:700;color:${l.color};">${l.title}</div>
+              <div style="font-size:28px;font-weight:800;margin-top:4px;">${list.length} <span style="font-size:12px;font-weight:500;color:#64748b;">Open</span></div>
+            </div>
+            ${sparklineSvg(PILLAR_TRENDS[l.id], l.color)}
+          </div>
+          <div class="vb-bar">
+            <div style="width:${(c/tot)*100}%;background:#dc2626;"></div>
+            <div style="width:${(h/tot)*100}%;background:#f97316;"></div>
+            <div style="width:${(m/tot)*100}%;background:#eab308;"></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#475569;">
+            <span><strong>${c}</strong> Crit · <strong>${h}</strong> High · <strong>${m}</strong> Med</span>
+            <span>${l.engine}</span>
+          </div>
+        </div>`;
+    }).join("");
+
+    // Multi-project x Pillar risk heatmap
+    const heatmapRows = PROJECTS.map(p => {
+      const cells = ["sast", "sca", "secrets"].map(pil => {
+        const cnt = openAlerts.filter(a => a.project === p.id && a.pillar === pil).length;
+        const level = cnt === 0 ? 0 : cnt === 1 ? 1 : cnt === 2 ? 2 : 3;
+        return `<td><button class="vb-heat-cell vb-heat-${level}" data-vb-cell="${p.id}|${pil}">${cnt}</button></td>`;
+      }).join("");
+      const pGate = prGateStatus(p.id);
+      return `<tr>
+        <td><strong>${esc(p.name)}</strong><div class="muted">${esc(p.team)} · ${esc(p.scm)}</div></td>
+        ${cells}
+        <td><span class="${pGate.pass ? "gate-pass" : "gate-fail"}">${pGate.pass ? "PASS" : "FAIL"}</span></td>
+      </tr>`;
+    }).join("");
+
+    // Grouped by ruleId accordion
+    const visible = filteredAlerts({ statusTab: state.statusTab });
+    const byRule = {};
+    visible.forEach(a => { (byRule[a.ruleId] = byRule[a.ruleId] || []).push(a); });
+    const groupsHtml = Object.entries(byRule).map(([ruleId, items]) => {
+      const first = items[0];
+      const expanded = !!state.vbExpandedGroups[ruleId];
+      return `
+        <div class="vb-group">
+          <div class="vb-group-head" data-vb-toggle="${esc(ruleId)}">
+            <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+              <span style="font-weight:700;color:#64748b;">${expanded ? "▾" : "▸"}</span>
+              ${sevBadgeHtml(first.severity)}
+              ${pilBadgeHtml(first.pillar)}
+              <div>
+                <div style="font-weight:600;font-size:13.5px;">${esc(first.title)}</div>
+                <div class="muted mono" style="font-size:11px;">${esc(ruleId)} · ${esc(first.cwe)}</div>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span class="badge st-suppressed">${items.length} occurrence(s)</span>
+            </div>
+          </div>
+          ${expanded ? `
+            <div class="vb-group-body">
+              ${items.map(a => `
+                <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
+                  <div>
+                    <div style="font-size:12.5px;"><strong>${esc(a.project)}</strong> · <span class="mono">${esc(a.file)}:${a.line}</span> ${a.inPrDelta ? '<span class="badge pil-sca">PR #184</span>' : ""}</div>
+                    <div class="muted" style="margin-top:2px;">${esc(a.remediation)}</div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    ${statusBadgeHtml(a)}
+                    <button class="btn btn-primary" data-vb-open="${a.id}">Inspecter & Trier</button>
+                  </div>
+                </div>`).join("")}
+            </div>` : ""}
+        </div>`;
+    }).join("") || `<div class="vb-panel muted" style="text-align:center;">Aucune Alert pour ces critères.</div>`;
+
+    const drawerAlert = state.vbDrawerAlertId ? state.alerts.find(a => a.id === state.vbDrawerAlertId) : null;
+
+    return `
+      <div class="vb-shell">
+        <header class="vb-topnav">
+          <div style="display:flex;align-items:center;gap:18px;">
+            <strong style="font-size:16px;letter-spacing:-0.02em;">ephor Server</strong>
+            <nav class="vb-tabs">
+              <button class="vb-tab ${state.vbTab === "posture" ? "active" : ""}" data-vb-tab="posture">Posture Globale</button>
+              <button class="vb-tab ${state.vbTab === "pr" ? "active" : ""}" data-vb-tab="pr">PR / MR Quality Gates</button>
+              <button class="vb-tab ${state.vbTab === "audit" ? "active" : ""}" data-vb-tab="audit">AuditLog (${state.auditLog.length})</button>
+            </nav>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;font-size:12.5px;">
+            <span class="badge st-suppressed">Org : Acme Corp</span>
+            <span class="badge pil-sast">Rôle : SecurityLead / Admin</span>
+          </div>
+        </header>
+
+        <div class="vb-container">
+          ${state.vbTab === "audit" ? `
+            <div class="vb-panel">
+              <h3 style="margin:0 0 12px;">Journal d'audit sécurité (append-only · export SIEM)</h3>
+              <table class="vb-heatmap">
+                <thead><tr><th>Heure</th><th>Acteur</th><th>Événement</th><th>Cible</th></tr></thead>
+                <tbody>${state.auditLog.map(l => `<tr><td class="mono">${esc(l.at)}</td><td>${esc(l.actor)}</td><td><span class="badge st-suppressed mono">${esc(l.action)}</span></td><td>${esc(l.target)}</td></tr>`).join("")}</tbody>
+              </table>
+            </div>
+          ` : `
+            <section class="vb-lanes">${lanes}</section>
+
+            <section class="vb-mid-grid">
+              <div class="vb-panel">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                  <h3 style="margin:0;font-size:14px;">Heatmap Risque · Projets × Piliers</h3>
+                  ${state.selectedProject !== "all" || state.pillar !== "all" ? `<button class="btn" data-vb-reset="1">Réinitialiser le filtre</button>` : `<span class="muted">Cliquer une cellule pour filtrer</span>`}
+                </div>
+                <table class="vb-heatmap">
+                  <thead><tr><th>Projet / Équipe</th><th>SAST</th><th>SCA</th><th>Secrets</th><th>PR Gate</th></tr></thead>
+                  <tbody>${heatmapRows}</tbody>
+                </table>
+              </div>
+
+              <div class="vb-panel" style="display:flex;flex-direction:column;justify-content:space-between;">
+                <div>
+                  <h3 style="margin:0 0 8px;font-size:14px;">PR / MR actives sous surveillance</h3>
+                  <div style="padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:8px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                      <strong>payments-api · PR #184</strong>
+                      <span class="${gate.pass ? "gate-pass" : "gate-fail"}">${gate.pass ? "PASS" : "FAIL"}</span>
+                    </div>
+                    <div class="muted" style="margin-top:4px;">+${gate.openCount} nouvelle(s) Alert · ${gate.suppressedCount} SuppressedInCode ajoutée(s) · GitHub Check Run synchronisé</div>
+                  </div>
+                  <div style="padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                      <strong>checkout-web · MR !412</strong>
+                      <span class="gate-pass">PASS</span>
+                    </div>
+                    <div class="muted" style="margin-top:4px;">0 nouvelle régression · GitLab Commit Status + MR Note synchronisés</div>
+                  </div>
+                </div>
+                <div class="muted" style="font-size:11.5px;margin-top:10px;">
+                  Suppressions dans le code (<code>ephor:ignore</code>) auditées séparément : <strong>${state.alerts.filter(a => effectiveCategory(a) === "suppressed").length}</strong> active(s).
+                </div>
+              </div>
+            </section>
+
+            <section>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+                <h3 style="margin:0;font-size:15px;">Alertes groupées par règle / CVE (${visible.length})</h3>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  ${[["open","Open"],["suppressed","SuppressedInCode"],["triaged","Triées"],["fixed","Fixed"],["all","Toutes"]].map(([k, lbl]) =>
+                    `<button class="btn ${state.statusTab === k ? "btn-primary" : ""}" data-vb-status="${k}">${lbl}</button>`
+                  ).join("")}
+                </div>
+              </div>
+              ${groupsHtml}
+            </section>
+          `}
+        </div>
+
+        ${drawerAlert ? `
+          <div class="vb-drawer-backdrop" id="vb-backdrop">
+            <div class="vb-drawer">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <div style="display:flex;gap:6px;">${sevBadgeHtml(drawerAlert.severity)} ${pilBadgeHtml(drawerAlert.pillar)} ${statusBadgeHtml(drawerAlert)}</div>
+                <button class="btn" id="vb-close-drawer">Fermer ✕</button>
+              </div>
+              <h3 style="margin:0;font-size:16px;">${esc(drawerAlert.title)}</h3>
+              <div class="muted mono">${esc(drawerAlert.project)} · ${esc(drawerAlert.file)}:${drawerAlert.line} · ${esc(drawerAlert.ruleId)}</div>
+              <pre style="background:#0f172a;color:#e2e8f0;padding:12px;border-radius:8px;font-size:12px;overflow-x:auto;margin:0;">${drawerAlert.snippetLines.map(l => `${String(l.n).padStart(4, " ")} | ${l.flag ? ">> " : "   "}${esc(l.code)}`).join("\n")}</pre>
+              <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;font-size:12.5px;">
+                <strong>Remédiation :</strong> ${esc(drawerAlert.remediation)}
+              </div>
+              <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px;">
+                ${renderTriageBox(drawerAlert, "vb")}
+              </div>
+              <div>
+                <strong style="font-size:12px;">Journal AlertEvent</strong>
+                <div class="timeline" style="margin-top:8px;">
+                  ${drawerAlert.events.map(e => `<div class="tl-item"><strong>${esc(e.at)}</strong> · <span class="muted">${esc(e.actor)}</span><div>${esc(e.text)}</div></div>`).join("")}
+                </div>
+              </div>
+            </div>
+          </div>` : ""}
+      </div>
+    `;
+  }
+
+  /* ============================================================================
+     VARIANT C — DEVELOPER CODE & PR DIFF IDE (File-Tree + Inline Annotations)
+     ============================================================================ */
+  function renderVariantC() {
+    const project = PROJECTS.find(p => p.id === (state.selectedProject === "all" ? "payments-api" : state.selectedProject)) || PROJECTS[0];
+    const scope = state.scope === "pr" ? "pr" : "all";
+    const projAlerts = state.alerts.filter(a => a.project === project.id && (scope === "all" || a.inPrDelta));
+    const filesMap = {};
+    projAlerts.forEach(a => { (filesMap[a.file] = filesMap[a.file] || []).push(a); });
+    const files = Object.keys(filesMap);
+    if (!files.includes(state.selectedFile) && files.length > 0) state.selectedFile = files[0];
+
+    const fileAlerts = filesMap[state.selectedFile] || [];
+    const activeAlert = fileAlerts.find(a => a.id === state.selectedAlertId) || fileAlerts[0] || projAlerts[0];
+    if (activeAlert) state.selectedAlertId = activeAlert.id;
+
+    const gate = prGateStatus(project.id);
+    const prOpen = state.alerts.filter(a => a.project === project.id && a.inPrDelta && effectiveCategory(a) === "open");
+    const prSupp = state.alerts.filter(a => a.project === project.id && a.inPrDelta && effectiveCategory(a) === "suppressed");
+
+    return `
+      <div class="vc-shell">
+        <header class="vc-pr-banner">
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <strong style="font-size:15px;">ephor</strong>
+            <select class="field" style="width:auto;font-weight:600;" id="vc-project-select">
+              ${PROJECTS.map(p => `<option value="${p.id}" ${p.id === project.id ? "selected" : ""}>${esc(p.repo)}</option>`).join("")}
+            </select>
+            <div style="display:flex;gap:4px;">
+              <button class="btn ${scope === "pr" ? "btn-primary" : ""}" data-vc-scope="pr">Delta ${esc(project.pr)} vs ${esc(project.branch)}</button>
+              <button class="btn ${scope === "all" ? "btn-primary" : ""}" data-vc-scope="all">Branche ${esc(project.branch)} (complet)</button>
+            </div>
+            <span class="muted">${esc(project.prTitle)}</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span class="badge st-suppressed">SuppressedInCode : ${prSupp.length}</span>
+            <span class="${gate.pass ? "gate-pass" : "gate-fail"}">Quality Gate : ${gate.pass ? "PASS" : "FAIL (" + gate.blockingCount + " High/Crit)"}</span>
+          </div>
+        </header>
+
+        <div class="vc-ide">
+          <aside class="vc-tree">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#656d76;padding:4px 8px 8px;">Fichiers touchés (${files.length})</div>
+            ${files.map(f => {
+              const fa = filesMap[f];
+              const hasCrit = fa.some(x => effectiveCategory(x) === "open" && x.severity === "critical");
+              const openCnt = fa.filter(x => effectiveCategory(x) === "open").length;
+              return `<button class="vc-file-btn ${f === state.selectedFile ? "active" : ""}" data-vc-file="${esc(f)}">
+                <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f)}</span>
+                <span class="badge ${hasCrit ? "sev-critical" : openCnt > 0 ? "sev-high" : "st-suppressed"}">${fa.length}</span>
+              </button>`;
+            }).join("") || `<div class="muted" style="padding:8px;">Aucun fichier flaggé dans ce périmètre.</div>`}
+          </aside>
+
+          <main class="vc-editor">
+            ${fileAlerts.map(a => `
+              <div class="vc-file-card">
+                <div class="vc-file-header">
+                  <span class="mono"><strong>${esc(a.file)}</strong> · ligne ${a.line} · commit ${esc(a.commit)}</span>
+                  <div style="display:flex;gap:6px;">${pilBadgeHtml(a.pillar)} ${sevBadgeHtml(a.severity)} ${statusBadgeHtml(a)}</div>
+                </div>
+                <div class="vc-code-lines mono">
+                  ${a.snippetLines.map(l => `
+                    <div class="vc-line ${l.flag ? "flagged" : l.suppressed ? "suppressed-line" : ""}">
+                      <span class="vc-line-num">${l.n}</span>
+                      <span>${esc(l.code)}</span>
+                    </div>`).join("")}
+                </div>
+                <div class="vc-inline-alert ${effectiveCategory(a) !== "open" ? "triaged" : ""}">
+                  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                    <div>
+                      <strong style="font-size:13.5px;">${esc(a.title)}</strong>
+                      <div class="muted mono" style="font-size:11px;margin-top:2px;">${esc(a.ruleId)} · ${esc(a.cwe)} · moteur : ${esc(a.engine)}</div>
+                    </div>
+                    <button class="btn ${activeAlert && activeAlert.id === a.id ? "btn-primary" : ""}" data-vc-select="${a.id}">Trier →</button>
+                  </div>
+                  <div style="margin-top:8px;font-size:12.5px;background:#f6f8fa;padding:8px 10px;border-radius:6px;border:1px solid #d0d7de;">
+                    <strong>Correction recommandée :</strong> ${esc(a.remediation)}
+                    ${a.fixedVersion ? `<div style="margin-top:4px;"><span class="badge st-fixed mono">Fix : ${esc(a.fixedVersion)}</span></div>` : ""}
+                  </div>
+                </div>
+              </div>`).join("") || `<div class="vc-file-card" style="padding:28px;text-align:center;" class="muted">Aucune Alert dans ce périmètre.</div>`}
+          </main>
+
+          <aside class="vc-rail-right">
+            ${activeAlert ? `
+              <div>
+                <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#656d76;margin-bottom:6px;">Triage rapide · ${esc(activeAlert.id)}</div>
+                ${renderTriageBox(activeAlert, "vc")}
+              </div>
+              <div>
+                <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#656d76;margin-bottom:6px;">Historique AlertEvent</div>
+                <div class="timeline">
+                  ${activeAlert.events.map(e => `<div class="tl-item"><strong>${esc(e.at)}</strong> · <span class="muted">${esc(e.actor)}</span><div>${esc(e.text)}</div></div>`).join("")}
+                </div>
+              </div>` : ""}
+
+            <div>
+              <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#656d76;margin-bottom:6px;">Aperçu feedback ${project.scm === "github" ? "GitHub PR Comment" : "GitLab MR Note"}</div>
+              <div class="vc-pr-preview">
+                <div style="font-weight:700;margin-bottom:4px;">ephor Security Gate — ${gate.pass ? "✅ PASS" : "❌ FAIL"}</div>
+                <div>• <strong>${prOpen.length}</strong> nouvelle(s) Alert active(s) (${gate.blockingCount} ≥ High)</div>
+                <div>• <strong>${prSupp.length}</strong> suppression(s) <code>ephor:ignore</code> ajoutée(s) dans cette PR</div>
+                <div class="muted" style="margin-top:6px;">Commentaire unique mis à jour par <code>PATCH</code> · Zéro secret brut exposé</div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    `;
+  }
+
+  function render() {
+    const app = document.getElementById("app");
+    if (state.variant === "A") app.innerHTML = renderVariantA();
+    else if (state.variant === "B") app.innerHTML = renderVariantB();
+    else app.innerHTML = renderVariantC();
+
+    const meta = VARIANTS.find(x => x.key === state.variant);
+    document.getElementById("proto-label").textContent = `${meta.key} — ${meta.name}`;
+    document.querySelectorAll(".proto-pill").forEach(btn => {
+      btn.classList.toggle("active", btn.dataset.v === state.variant);
+    });
+    const openCnt = state.alerts.filter(a => effectiveCategory(a) === "open").length;
+    document.getElementById("proto-live-state").textContent = `Open: ${openCnt} · Triages: ${state.triageMutations}`;
+
+    bindEvents();
+  }
+
+  function bindEvents() {
+    // Variant A events
+    document.querySelectorAll("[data-va-proj]").forEach(b => b.onclick = () => {
+      state.selectedProject = b.dataset.vaProj;
+      state.scope = b.dataset.vaScope || "all";
+      render();
+    });
+    document.querySelectorAll("[data-va-status]").forEach(b => b.onclick = () => { state.statusTab = b.dataset.vaStatus; render(); });
+    document.querySelectorAll("[data-va-pillar]").forEach(b => b.onclick = () => { state.pillar = b.dataset.vaPillar; render(); });
+    document.querySelectorAll("[data-va-sev]").forEach(b => b.onclick = () => { state.severity = b.dataset.vaSev; render(); });
+    document.querySelectorAll("[data-va-select]").forEach(tr => tr.onclick = () => { state.selectedAlertId = tr.dataset.vaSelect; render(); });
+    const vaSearch = document.getElementById("va-search");
+    if (vaSearch) {
+      vaSearch.oninput = (e) => {
+        state.search = e.target.value;
+        const pos = e.target.selectionStart;
+        render();
+        const el = document.getElementById("va-search");
+        if (el) { el.focus(); el.setSelectionRange(pos, pos); }
+      };
+    }
+
+    // Variant B events
+    document.querySelectorAll("[data-vb-tab]").forEach(b => b.onclick = () => { state.vbTab = b.dataset.vbTab; render(); });
+    document.querySelectorAll("[data-vb-pillar]").forEach(el => el.onclick = () => { state.pillar = el.dataset.vbPillar; render(); });
+    document.querySelectorAll("[data-vb-cell]").forEach(b => b.onclick = () => {
+      const [proj, pil] = b.dataset.vbCell.split("|");
+      state.selectedProject = proj; state.pillar = pil; state.statusTab = "open"; render();
+    });
+    document.querySelectorAll("[data-vb-reset]").forEach(b => b.onclick = () => { state.selectedProject = "all"; state.pillar = "all"; render(); });
+    document.querySelectorAll("[data-vb-status]").forEach(b => b.onclick = () => { state.statusTab = b.dataset.vbStatus; render(); });
+    document.querySelectorAll("[data-vb-toggle]").forEach(el => el.onclick = () => {
+      const k = el.dataset.vbToggle;
+      state.vbExpandedGroups[k] = !state.vbExpandedGroups[k];
+      render();
+    });
+    document.querySelectorAll("[data-vb-open]").forEach(b => b.onclick = () => { state.vbDrawerAlertId = b.dataset.vbOpen; render(); });
+    const closeDrawer = document.getElementById("vb-close-drawer");
+    if (closeDrawer) closeDrawer.onclick = () => { state.vbDrawerAlertId = null; render(); };
+    const backdrop = document.getElementById("vb-backdrop");
+    if (backdrop) backdrop.onclick = (e) => { if (e.target === backdrop) { state.vbDrawerAlertId = null; render(); } };
+
+    // Variant C events
+    const vcProj = document.getElementById("vc-project-select");
+    if (vcProj) vcProj.onchange = (e) => { state.selectedProject = e.target.value; state.selectedFile = ""; render(); };
+    document.querySelectorAll("[data-vc-scope]").forEach(b => b.onclick = () => { state.scope = b.dataset.vcScope; render(); });
+    document.querySelectorAll("[data-vc-file]").forEach(b => b.onclick = () => { state.selectedFile = b.dataset.vcFile; render(); });
+    document.querySelectorAll("[data-vc-select]").forEach(b => b.onclick = () => { state.selectedAlertId = b.dataset.vcSelect; render(); });
+
+    // Shared Triage action buttons across all 3 variants
+    document.querySelectorAll("[data-act]").forEach(b => b.onclick = () => {
+      const p = b.dataset.prefix;
+      const reasonEl = document.getElementById(p + "-reason");
+      const expEl = document.getElementById(p + "-exp");
+      applyTriage(b.dataset.id, b.dataset.act, reasonEl ? reasonEl.value : "", expEl ? expEl.value : "");
+    });
+  }
+
+  // Floating switcher controls + keyboard navigation (ignoring inputs/textareas/contenteditable)
+  document.getElementById("prev-variant").onclick = () => cycleVariant(-1);
+  document.getElementById("next-variant").onclick = () => cycleVariant(1);
+  document.querySelectorAll(".proto-pill").forEach(btn => btn.onclick = () => setVariant(btn.dataset.v));
+  window.addEventListener("keydown", (e) => {
+    const tag = (document.activeElement && document.activeElement.tagName || "").toUpperCase();
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || document.activeElement?.isContentEditable) return;
+    if (e.key === "ArrowLeft") { e.preventDefault(); cycleVariant(-1); }
+    if (e.key === "ArrowRight") { e.preventDefault(); cycleVariant(1); }
+  });
+
+  syncUrlVariant(state.variant);
+  render();
+})();
+</script>
+</body>
+</html>
