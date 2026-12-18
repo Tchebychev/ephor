@@ -239,6 +239,36 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await expect(page.getByTestId("triage-btn-accepted_risk")).toBeDisabled();
   await expect(page.getByTestId("triage-btn-false_positive")).toBeEnabled();
 
+  // 9b. Deep-link query parsing (?org=...&project=...&pr=... and ?org=...&project=...&alert=...)
+  await page.goto(
+    `${server.baseUrl}/?org=${server.orgSlug}&project=${server.projectSlug}&pr=${server.prNumber}`,
+    { waitUntil: "networkidle" },
+  );
+  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await expect(page.getByTestId("inspector-title")).toContainText(`PR #${server.prNumber}`);
+  expect(new URL(page.url()).searchParams.get("pr")).toBe(String(server.prNumber));
+  expect(new URL(page.url()).searchParams.get("project")).toBe(server.projectSlug);
+
+  // Fetch the SCA alert UUID from the live API and open it directly via ?org=&project=&alert=
+  // (it was triaged earlier, proving deep links also resolve triaged alerts via bucket expansion!).
+  const alertsResp = await page.request.get(
+    `${server.baseUrl}/api/v1/organizations/${server.orgSlug}/alerts?project=${server.projectSlug}&bucket=all`,
+  );
+  expect(alertsResp.ok()).toBe(true);
+  const alertsPayload = (await alertsResp.json()) as {
+    items: Array<{ id: string; pillar: string; rule_id: string }>;
+  };
+  const scaAlert = alertsPayload.items.find((a) => a.pillar === "sca");
+  expect(scaAlert).toBeDefined();
+
+  await page.goto(
+    `${server.baseUrl}/?org=${server.orgSlug}&project=${server.projectSlug}&alert=${scaAlert!.id}`,
+    { waitUntil: "networkidle" },
+  );
+  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await expect(page.getByTestId("inspector-fixed-version")).toContainText("2.3.1");
+  expect(new URL(page.url()).searchParams.get("alert")).toBe(scaAlert!.id);
+
   // 10. Final zero-CDN & zero-runtime-error guarantees
   expect(externalRequests).toEqual([]);
   expect(pageErrors).toEqual([]);

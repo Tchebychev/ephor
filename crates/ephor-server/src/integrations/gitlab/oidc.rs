@@ -79,8 +79,10 @@ impl JwkKey {
     }
 }
 
-/// Validates a JSON value intended for offline `pinned_jwks_json` storage.
+/// Validates a JSON value intended for offline `pinned_jwks_json` storage, rejecting any
+/// private or symmetric JWK secret fields (`d`, `p`, `q`, `dp`, `dq`, `qi`, `oth`, `k`).
 pub fn validate_jwks_json(value: &Value) -> ApiResult<JwkSet> {
+    crate::auth::oidc::ensure_public_jwks_json(value).map_err(ApiError::bad_request)?;
     let jwks: JwkSet = serde_json::from_value(value.clone())
         .map_err(|err| ApiError::bad_request(format!("invalid JWKS JSON structure: {err}")))?;
     if !jwks.keys.iter().any(JwkKey::is_usable_rs256) {
@@ -405,17 +407,40 @@ pub async fn verify_and_authorize_gitlab_oidc(
         ));
     }
 
-    // Prefer the connection that already links `claims.project_id`, otherwise match on `aud`.
-    let linked_connection_id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT l.connection_id
-         FROM gitlab_project_links l
-         JOIN gitlab_connections c ON c.id = l.connection_id
-         WHERE c.organization_id = $1 AND l.gitlab_project_id = $2",
-    )
-    .bind(org.id)
-    .bind(claims.project_id)
-    .fetch_optional(pool)
-    .await?;
+    // Resolve target project first so multi-instance and monorepo subpath links select the exact
+    // connection bound to `project_ref` (still constrained to the matching `oidc_issuer_url`).
+    let existing_project = find_project_optional(pool, org.id, project_ref).await?;
+
+    let linked_connection_id: Option<Uuid> = if let Some(ref project) = existing_project {
+        sqlx::query_scalar(
+            "SELECT l.connection_id
+             FROM gitlab_project_links l
+             JOIN gitlab_connections c ON c.id = l.connection_id
+             WHERE l.project_id = $1
+               AND c.organization_id = $2
+               AND rtrim(c.oidc_issuer_url, '/') = $3",
+        )
+        .bind(project.id)
+        .bind(org.id)
+        .bind(&normalized_iss)
+        .fetch_optional(pool)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            "SELECT l.connection_id
+             FROM gitlab_project_links l
+             JOIN gitlab_connections c ON c.id = l.connection_id
+             WHERE c.organization_id = $1
+               AND rtrim(c.oidc_issuer_url, '/') = $2
+               AND l.gitlab_project_id = $3
+             LIMIT 1",
+        )
+        .bind(org.id)
+        .bind(&normalized_iss)
+        .bind(claims.project_id)
+        .fetch_optional(pool)
+        .await?
+    };
 
     let connection = linked_connection_id
         .and_then(|cid| connections.iter().find(|c| c.id == cid))
@@ -473,9 +498,7 @@ pub async fn verify_and_authorize_gitlab_oidc(
         ));
     }
 
-    // Resolve target project or auto-provision when opt-in is enabled.
-    let existing_project = find_project_optional(pool, org.id, project_ref).await?;
-
+    // Authorize existing linked project or auto-provision when opt-in is enabled.
     let (project, auto_provisioned) = if let Some(project) = existing_project {
         authorize_existing_project_link(pool, connection, &project, &claims).await?;
         (project, false)
@@ -599,16 +622,23 @@ async fn auto_provision_gitlab_project(
         )));
     }
 
-    // Prevent stealing or duplicating an already-linked `gitlab_project_id`.
+    // Prevent stealing or duplicating an already-linked root `gitlab_project_id` on this connection.
     let existing_link_project: Option<Uuid> = sqlx::query_scalar(
-        "SELECT project_id FROM gitlab_project_links WHERE gitlab_project_id = $1",
+        "SELECT gpl.project_id
+         FROM gitlab_project_links gpl
+         JOIN projects p ON p.id = gpl.project_id
+         WHERE gpl.connection_id = $1
+           AND gpl.gitlab_project_id = $2
+           AND p.subpath IS NULL
+         LIMIT 1",
     )
+    .bind(connection.id)
     .bind(claims.project_id)
     .fetch_optional(pool)
     .await?;
     if existing_link_project.is_some() {
         return Err(ApiError::conflict(format!(
-            "gitlab_project_id {} is already linked to another project",
+            "gitlab_project_id {} is already linked to another root project on this connection",
             claims.project_id
         )));
     }
@@ -920,5 +950,39 @@ where
             ))),
         },
         _ => Err(serde::de::Error::custom("expected boolean or string")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn validate_jwks_json_rejects_private_and_symmetric_jwk_fields() {
+        let rsa_with_private_d = json!({
+            "keys": [{
+                "kty": "RSA",
+                "kid": "k1",
+                "n": "AQAB",
+                "e": "AQAB",
+                "d": "private-exponent-secret"
+            }]
+        });
+        assert!(
+            validate_jwks_json(&rsa_with_private_d).is_err(),
+            "GitLab pinned_jwks_json must reject private JWK field 'd'"
+        );
+
+        let symmetric_with_k = json!({
+            "keys": [
+                { "kty": "RSA", "kid": "k1", "n": "AQAB", "e": "AQAB" },
+                { "kty": "oct", "kid": "sym1", "k": "c2VjcmV0LWtleQ" }
+            ]
+        });
+        assert!(
+            validate_jwks_json(&symmetric_with_k).is_err(),
+            "GitLab pinned_jwks_json must reject symmetric JWK field 'k'"
+        );
     }
 }

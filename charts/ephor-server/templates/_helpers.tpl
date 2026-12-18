@@ -139,7 +139,7 @@ DATABASE_URL
 Determine whether chart should render its own managed Secret object.
 */}}
 {{- define "ephor-server.createManagedSecret" -}}
-{{- if and (not .Values.secrets.existingSecret) (or (not .Values.postgresql.existingSecret) .Values.secrets.encryptionKey .Values.secrets.bootstrapAdminPassword .Values.postgresql.devBundled.enabled) -}}
+{{- if and (not .Values.secrets.existingSecret) (or (not .Values.postgresql.existingSecret) .Values.secrets.encryptionKey .Values.secrets.encryptionKeys .Values.secrets.bootstrapAdminPassword .Values.postgresql.devBundled.enabled) -}}
 true
 {{- end -}}
 {{- end -}}
@@ -234,6 +234,14 @@ Common environment variables shared across api, worker, and standalone container
       name: {{ include "ephor-server.secretName" . }}
       key: {{ .Values.secrets.encryptionKeyKey | default "EPHOR_ENCRYPTION_KEY" }}
       optional: {{ not (ne .Values.secrets.encryptionKey "") }}
+{{- end }}
+{{- if or .Values.secrets.existingSecret .Values.secrets.encryptionKeys }}
+- name: EPHOR_ENCRYPTION_KEYS
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "ephor-server.secretName" . }}
+      key: {{ .Values.secrets.encryptionKeysKey | default "EPHOR_ENCRYPTION_KEYS" }}
+      optional: true
 {{- end }}
 {{- if .Values.secrets.bootstrapAdminEmail }}
 - name: EPHOR_BOOTSTRAP_ADMIN_EMAIL

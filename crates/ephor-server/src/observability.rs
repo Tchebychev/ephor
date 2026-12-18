@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Instant;
 
@@ -37,6 +38,12 @@ pub const REQUEST_ID_HEADER: &str = "x-request-id";
 
 /// Environment variable that enables opt-in OpenTelemetry OTLP span export when non-empty.
 pub const ENV_OTEL_EXPORTER_OTLP_ENDPOINT: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
+
+/// Environment variable pointing to an extra PEM CA bundle trusted by outbound TLS clients (including OTLP).
+pub const ENV_EXTRA_CA_CERTS: &str = "EPHOR_EXTRA_CA_CERTS";
+
+/// Legacy alias for [`ENV_EXTRA_CA_CERTS`] also honored by outbound TLS clients (including OTLP).
+pub const ENV_OUTBOUND_CA_CERT_PATH: &str = "EPHOR_OUTBOUND_CA_CERT_PATH";
 
 /// Default bind address for the dedicated internal Prometheus `/metrics` listener (`0.0.0.0:9090`).
 pub const DEFAULT_METRICS_BIND_ADDR: SocketAddr =
@@ -134,7 +141,8 @@ pub fn init_tracing() -> TracingGuard {
         .and_then(|val| otlp_endpoint_from_value(Some(&val)));
 
     if let Some(endpoint) = otlp_endpoint {
-        match build_otlp_tracer_provider(&endpoint) {
+        let extra_ca_paths = resolve_env_extra_ca_paths();
+        match build_otlp_tracer_provider(&endpoint, &extra_ca_paths, &[]) {
             Ok(provider) => {
                 let tracer = provider.tracer("ephor-server");
                 opentelemetry::global::set_tracer_provider(provider.clone());
@@ -177,10 +185,50 @@ pub fn init_tracing() -> TracingGuard {
     }
 }
 
-fn build_otlp_tracer_provider(endpoint: &str) -> Result<SdkTracerProvider, String> {
-    let http_client = reqwest::Client::builder()
+fn resolve_env_extra_ca_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for env_name in [ENV_EXTRA_CA_CERTS, ENV_OUTBOUND_CA_CERT_PATH] {
+        if let Ok(raw) = std::env::var(env_name) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let pb = PathBuf::from(trimmed);
+                if !paths.contains(&pb) {
+                    paths.push(pb);
+                }
+            }
+        }
+    }
+    paths
+}
+
+/// Builds an OpenTelemetry OTLP HTTP [`SdkTracerProvider`] using `rustls` (>= TLS 1.2) and
+/// merging any global `EPHOR_EXTRA_CA_CERTS` / in-memory private PEM CA bundles.
+pub fn build_otlp_tracer_provider(
+    endpoint: &str,
+    extra_ca_paths: &[PathBuf],
+    extra_ca_pems: &[Vec<u8>],
+) -> Result<SdkTracerProvider, String> {
+    crate::net::ensure_rustls_crypto_provider();
+    let mut extra_certs = crate::net::http_client::load_extra_ca_certificates(extra_ca_pems, None)
+        .map_err(|err| format!("failed to load in-memory extra CA certificates for OTLP: {err}"))?;
+    for path in extra_ca_paths {
+        let certs = crate::net::http_client::load_extra_ca_certificates(&[], Some(path.as_path()))
+            .map_err(|err| {
+                format!(
+                    "failed to load extra CA bundle '{}' for OTLP exporter: {err}",
+                    path.display()
+                )
+            })?;
+        extra_certs.extend(certs);
+    }
+
+    let mut client_builder = reqwest::Client::builder()
         .tls_backend_rustls()
-        .tls_version_min(reqwest::tls::Version::TLS_1_2)
+        .tls_version_min(reqwest::tls::Version::TLS_1_2);
+    if !extra_certs.is_empty() {
+        client_builder = client_builder.tls_certs_merge(extra_certs);
+    }
+    let http_client = client_builder
         .build()
         .map_err(|err| format!("failed to build rustls HTTP client for OTLP exporter: {err}"))?;
 
@@ -200,6 +248,15 @@ fn build_otlp_tracer_provider(endpoint: &str) -> Result<SdkTracerProvider, Strin
         .with_resource(resource)
         .with_batch_exporter(exporter)
         .build())
+}
+
+/// Convenience helper for verifying OTLP private CA loading with a single optional path.
+pub fn build_otlp_tracer_provider_with_ca_path(
+    endpoint: &str,
+    extra_ca_path: Option<&Path>,
+) -> Result<SdkTracerProvider, String> {
+    let paths: Vec<PathBuf> = extra_ca_path.map(Path::to_path_buf).into_iter().collect();
+    build_otlp_tracer_provider(endpoint, &paths, &[])
 }
 
 #[derive(Debug, Clone, Default)]

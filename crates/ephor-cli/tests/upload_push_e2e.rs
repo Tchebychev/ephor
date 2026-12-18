@@ -1052,7 +1052,7 @@ fn github_actions_oidc_and_gitlab_ci_auto_detect_tokens_and_ci_headers() {
     let report_path = repo.path().join("clean-report.json");
     fs::write(&report_path, &gh_out.stdout).expect("save clean json report");
 
-    // Case B: GitLab CI with EPHOR_OIDC_TOKEN + MR headers.
+    // Case B: GitLab CI with EPHOR_OIDC_TOKEN + MR headers (CI_PIPELINE_ID takes precedence over CI_JOB_ID).
     let gitlab_oidc_token = format!("{}.{}.{}", "gl_hdr", "gl_id_token", "gl_sig");
     let mut cmd = Command::new(bin);
     clean_ci_env(&mut cmd);
@@ -1065,6 +1065,7 @@ fn github_actions_oidc_and_gitlab_ci_auto_detect_tokens_and_ci_headers() {
         .env("CI_MERGE_REQUEST_IID", "77")
         .env("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME", "feat/gitlab-mr")
         .env("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "develop")
+        .env("CI_PIPELINE_ID", "88888")
         .env("CI_JOB_ID", "55555")
         .output()
         .expect("run gitlab oidc push");
@@ -1206,7 +1207,7 @@ fn github_actions_oidc_and_gitlab_ci_auto_detect_tokens_and_ci_headers() {
             .headers
             .get("x-ephor-ci-run-id")
             .map(String::as_str),
-        Some("55555")
+        Some("88888")
     );
 
     let gitlab_v2_req = &ingests[2];

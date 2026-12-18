@@ -1,10 +1,16 @@
 //! Server-side defense-in-depth redaction for `Pillar::Secrets` findings and snippet size capping.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use ephor_core::fingerprint::{compute_fingerprint, normalize_path};
 use ephor_core::model::{Finding, Pillar, SuppressedFinding};
 use ephor_engines::secrets::redaction::{redact_secret, scrub_secret, REDACTED_MARKER};
 use regex::Regex;
+use serde_json::{Map, Value};
+
+use crate::ingestion::sarif::{clean_sarif_uri, resolve_pillar_from_json};
+use crate::ingestion::ScanFormat;
 
 /// Maximum snippet byte length persisted on an `Alert` (guarantees full source files are never stored).
 const MAX_SNIPPET_BYTES: usize = 4096;
@@ -313,4 +319,511 @@ fn cap_snippet(raw: &str) -> String {
         out.truncate(end);
     }
     out
+}
+
+/// Synchronously scrubs unredacted secret values out of a raw JSON scan payload BEFORE persisting
+/// `scan_runs.raw_payload` in PostgreSQL so plaintext credentials never exist on disk, in WAL, or
+/// during the 7-day failed-payload retention window.
+///
+/// Preserves deterministic `ephor/v1` fingerprints for `Pillar::Secrets` findings/SARIF results
+/// computed from their original pre-redaction snippets so downstream alert correlation is unchanged.
+pub fn scrub_raw_payload_for_storage(format: ScanFormat, report: &mut Value) -> Vec<u8> {
+    match format {
+        ScanFormat::EphorJson => scrub_ephor_json_value(report),
+        ScanFormat::Sarif => scrub_sarif_json_value(report),
+    }
+    // Final defense-in-depth pass across all string leaves (including malformed payloads) so
+    // recognizable credentials (PEM keys, credential URLs, cloud/SCM tokens) never persist raw.
+    scrub_known_secrets_in_json_value(report);
+    serde_json::to_vec(report).unwrap_or_default()
+}
+
+fn is_sensitive_key(key: &str) -> bool {
+    let lower_key = key.to_ascii_lowercase();
+    SENSITIVE_METADATA_KEYS
+        .iter()
+        .any(|k| lower_key == *k || lower_key.contains(k))
+}
+
+fn scrub_ephor_json_value(report: &mut Value) {
+    let Some(obj) = report.as_object_mut() else {
+        return;
+    };
+
+    if let Some(findings) = obj.get_mut("findings").and_then(Value::as_array_mut) {
+        for item in findings {
+            let is_secret = item
+                .get("pillar")
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.trim().eq_ignore_ascii_case("secrets"));
+            if !is_secret {
+                continue;
+            }
+            if let Ok(mut finding) = serde_json::from_value::<Finding>(item.clone()) {
+                ensure_finding_fingerprint(&mut finding);
+                sanitize_finding_for_persistence(&mut finding);
+                if let Ok(sanitized) = serde_json::to_value(&finding) {
+                    *item = sanitized;
+                    continue;
+                }
+            }
+            scrub_all_strings_in_secret_value(item);
+        }
+    }
+
+    if let Some(suppressed) = obj.get_mut("suppressed").and_then(Value::as_array_mut) {
+        for item in suppressed {
+            let is_secret = item
+                .pointer("/finding/pillar")
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.trim().eq_ignore_ascii_case("secrets"));
+            if !is_secret {
+                continue;
+            }
+            if let Ok(mut sup) = serde_json::from_value::<SuppressedFinding>(item.clone()) {
+                ensure_finding_fingerprint(&mut sup.finding);
+                sanitize_suppressed_for_persistence(&mut sup);
+                if let Ok(sanitized) = serde_json::to_value(&sup) {
+                    *item = sanitized;
+                    continue;
+                }
+            }
+            scrub_all_strings_in_secret_value(item);
+        }
+    }
+}
+
+fn ensure_finding_fingerprint(finding: &mut Finding) {
+    finding.location.file = normalize_path(&finding.location.file);
+    if finding.fingerprint.trim().is_empty() {
+        let context = finding
+            .snippet
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map_or_else(
+                || format!("{}:{}", finding.title, finding.location.start_line),
+                str::to_string,
+            );
+        finding.fingerprint = compute_fingerprint(
+            finding.pillar,
+            &finding.rule_id,
+            &finding.location.file,
+            &context,
+        );
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn scrub_sarif_json_value(report: &mut Value) {
+    let Some(runs) = report.get_mut("runs").and_then(Value::as_array_mut) else {
+        return;
+    };
+
+    for run in runs {
+        let Some(run_obj) = run.as_object_mut() else {
+            continue;
+        };
+
+        let driver_name = run_obj
+            .get("tool")
+            .and_then(|t| t.pointer("/driver/name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("sarif")
+            .to_string();
+
+        // Snapshot rules for pillar + title lookup before mutating `results` or `tool`.
+        let mut driver_rules: Vec<Value> = Vec::new();
+        let mut rules_by_id: HashMap<String, Value> = HashMap::new();
+        if let Some(tool) = run_obj.get("tool") {
+            if let Some(rules) = tool.pointer("/driver/rules").and_then(Value::as_array) {
+                for rule in rules {
+                    driver_rules.push(rule.clone());
+                    if let Some(id) = rule.get("id").and_then(Value::as_str) {
+                        rules_by_id.insert(id.to_string(), rule.clone());
+                    }
+                }
+            }
+            if let Some(exts) = tool.get("extensions").and_then(Value::as_array) {
+                for ext in exts {
+                    if let Some(rules) = ext.get("rules").and_then(Value::as_array) {
+                        for rule in rules {
+                            if let Some(id) = rule.get("id").and_then(Value::as_str) {
+                                rules_by_id
+                                    .entry(id.to_string())
+                                    .or_insert_with(|| rule.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(results) = run_obj.get_mut("results").and_then(Value::as_array_mut) {
+            for result in results {
+                let rule_id_opt = result
+                    .get("ruleId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let rule_index = result
+                    .get("ruleIndex")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok());
+
+                let matched_rule = rule_id_opt
+                    .as_deref()
+                    .and_then(|id| rules_by_id.get(id))
+                    .or_else(|| rule_index.and_then(|idx| driver_rules.get(idx)));
+
+                let rule_id = rule_id_opt
+                    .or_else(|| {
+                        matched_rule
+                            .and_then(|r| r.get("id"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_else(|| "sarif.unknown".to_string());
+
+                let pillar = resolve_pillar_from_json(result, matched_rule, &driver_name, &rule_id);
+                if pillar != Pillar::Secrets {
+                    continue;
+                }
+
+                // 1. Preserve deterministic ephor/v1 fingerprint BEFORE redacting snippets.
+                preserve_sarif_secret_fingerprint(result, matched_rule, &rule_id);
+
+                // 2. Harvest & redact raw secret candidates from `properties`.
+                let mut raw_candidates = Vec::new();
+                if let Some(props) = result.get_mut("properties") {
+                    harvest_and_scrub_secret_properties(props, &mut raw_candidates);
+                }
+
+                // 3. Scrub `message` and `suppressions` using harvested candidates + full scrubber.
+                if let Some(msg) = result.get_mut("message") {
+                    scrub_sarif_message(msg, &raw_candidates);
+                }
+                if let Some(sups) = result.get_mut("suppressions").and_then(Value::as_array_mut) {
+                    for sup in sups {
+                        if let Some(Value::String(just)) = sup.get_mut("justification") {
+                            let mut cleaned = just.clone();
+                            for raw in &raw_candidates {
+                                cleaned = scrub_secret(&cleaned, raw, &redact_secret(raw));
+                            }
+                            *just = scrub_text_for_secrets(&cleaned);
+                        }
+                    }
+                }
+
+                // 4. Scrub every snippet under `locations` with the strictest `redact_secret_snippet`.
+                if let Some(locs) = result.get_mut("locations").and_then(Value::as_array_mut) {
+                    for loc in locs {
+                        if let Some(phys) = loc.get_mut("physicalLocation") {
+                            for region_key in ["region", "contextRegion"] {
+                                if let Some(snippet_obj) = phys
+                                    .get_mut(region_key)
+                                    .and_then(|r| r.get_mut("snippet"))
+                                    .and_then(Value::as_object_mut)
+                                {
+                                    for field in ["text", "binary"] {
+                                        if let Some(Value::String(s)) = snippet_obj.get_mut(field) {
+                                            let mut cleaned = s.clone();
+                                            for raw in &raw_candidates {
+                                                cleaned = scrub_secret(
+                                                    &cleaned,
+                                                    raw,
+                                                    &redact_secret(raw),
+                                                );
+                                            }
+                                            *s = redact_secret_snippet(&cleaned);
+                                        }
+                                    }
+                                    if let Some(rendered) = snippet_obj.get_mut("rendered") {
+                                        scrub_sarif_message(rendered, &raw_candidates);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 5. Re-scrub any harvested raw candidates across remaining `properties` strings.
+                if let Some(props) = result.get_mut("properties") {
+                    scrub_candidates_in_value(props, &raw_candidates);
+                }
+            }
+        }
+
+        // Scrub rule descriptions/help text for Secrets drivers/rules.
+        if let Some(tool) = run_obj.get_mut("tool") {
+            let dummy = Value::Null;
+            if let Some(rules) = tool
+                .pointer_mut("/driver/rules")
+                .and_then(Value::as_array_mut)
+            {
+                for rule in rules {
+                    let rid = rule.get("id").and_then(Value::as_str).unwrap_or("");
+                    if resolve_pillar_from_json(&dummy, Some(rule), &driver_name, rid)
+                        == Pillar::Secrets
+                    {
+                        scrub_sarif_rule_texts(rule);
+                    }
+                }
+            }
+            if let Some(exts) = tool.get_mut("extensions").and_then(Value::as_array_mut) {
+                for ext in exts {
+                    if let Some(rules) = ext.get_mut("rules").and_then(Value::as_array_mut) {
+                        for rule in rules {
+                            let rid = rule.get("id").and_then(Value::as_str).unwrap_or("");
+                            if resolve_pillar_from_json(&dummy, Some(rule), &driver_name, rid)
+                                == Pillar::Secrets
+                            {
+                                scrub_sarif_rule_texts(rule);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn preserve_sarif_secret_fingerprint(result: &mut Value, rule: Option<&Value>, rule_id: &str) {
+    let has_existing = result
+        .pointer("/partialFingerprints/ephor~1v1")
+        .or_else(|| result.pointer("/fingerprints/ephor~1v1"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_existing {
+        return;
+    }
+
+    let phys = result
+        .get("locations")
+        .and_then(Value::as_array)
+        .and_then(|locs| locs.first())
+        .and_then(|loc| loc.get("physicalLocation"));
+
+    let raw_uri = phys
+        .and_then(|p| p.pointer("/artifactLocation/uri"))
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let file = clean_sarif_uri(raw_uri);
+
+    let start_line = phys
+        .and_then(|p| p.pointer("/region/startLine"))
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(1);
+
+    let snippet = phys
+        .and_then(|p| p.pointer("/region/snippet/text"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            phys.and_then(|p| p.pointer("/contextRegion/snippet/text"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        });
+
+    let title = rule
+        .and_then(|r| {
+            sarif_msg_best_text(r.get("shortDescription")).or_else(|| {
+                r.get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+        })
+        .unwrap_or(rule_id);
+
+    let context = snippet
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| format!("{title}:{start_line}"), str::to_string);
+    let fp = compute_fingerprint(Pillar::Secrets, rule_id, &file, &context);
+
+    if let Some(obj) = result.as_object_mut() {
+        let partial = obj
+            .entry("partialFingerprints")
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(map) = partial.as_object_mut() {
+            map.insert("ephor/v1".to_string(), Value::String(fp));
+        }
+    }
+}
+
+fn sarif_msg_best_text(msg: Option<&Value>) -> Option<&str> {
+    let m = msg?;
+    m.get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            m.get("markdown")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+}
+
+fn harvest_and_scrub_secret_properties(val: &mut Value, raw_candidates: &mut Vec<String>) {
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if is_sensitive_key(k) {
+                    if let Value::String(s) = v {
+                        if !is_already_redacted(s) && !s.trim().is_empty() {
+                            raw_candidates.push(s.clone());
+                            *s = redact_secret(s);
+                        }
+                    } else {
+                        harvest_and_scrub_secret_properties(v, raw_candidates);
+                    }
+                } else {
+                    harvest_and_scrub_secret_properties(v, raw_candidates);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                harvest_and_scrub_secret_properties(item, raw_candidates);
+            }
+        }
+        Value::String(s) => {
+            *s = scrub_text_for_secrets(s);
+        }
+        _ => {}
+    }
+}
+
+fn scrub_candidates_in_value(val: &mut Value, raw_candidates: &[String]) {
+    if raw_candidates.is_empty() {
+        return;
+    }
+    match val {
+        Value::Object(map) => {
+            for v in map.values_mut() {
+                scrub_candidates_in_value(v, raw_candidates);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                scrub_candidates_in_value(item, raw_candidates);
+            }
+        }
+        Value::String(s) => {
+            for raw in raw_candidates {
+                *s = scrub_secret(s, raw, &redact_secret(raw));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn scrub_sarif_message(msg: &mut Value, raw_candidates: &[String]) {
+    let Some(obj) = msg.as_object_mut() else {
+        return;
+    };
+    for field in ["text", "markdown"] {
+        if let Some(Value::String(s)) = obj.get_mut(field) {
+            let mut cleaned = s.clone();
+            for raw in raw_candidates {
+                cleaned = scrub_secret(&cleaned, raw, &redact_secret(raw));
+            }
+            *s = scrub_text_for_secrets(&cleaned);
+        }
+    }
+}
+
+fn scrub_sarif_rule_texts(rule: &mut Value) {
+    let Some(obj) = rule.as_object_mut() else {
+        return;
+    };
+    for field in ["shortDescription", "fullDescription", "help"] {
+        if let Some(msg) = obj.get_mut(field) {
+            scrub_sarif_message(msg, &[]);
+        }
+    }
+    if let Some(Value::String(uri)) = obj.get_mut("helpUri") {
+        if CREDENTIAL_URL_RE.is_match(uri) {
+            *uri = REDACTED_MARKER.to_string();
+        }
+    }
+}
+
+fn scrub_all_strings_in_secret_value(val: &mut Value) {
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if k == "fingerprint" || k == "pillar" || k == "severity" || k == "rule_id" {
+                    continue;
+                }
+                if k == "snippet" {
+                    if let Value::String(s) = v {
+                        *s = redact_secret_snippet(s);
+                        continue;
+                    }
+                }
+                if is_sensitive_key(k) {
+                    if let Value::String(s) = v {
+                        if !is_already_redacted(s) && !s.trim().is_empty() {
+                            *s = redact_secret(s);
+                            continue;
+                        }
+                    }
+                }
+                scrub_all_strings_in_secret_value(v);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                scrub_all_strings_in_secret_value(item);
+            }
+        }
+        Value::String(s) => {
+            *s = scrub_text_for_secrets(s);
+        }
+        _ => {}
+    }
+}
+
+fn scrub_known_secrets_in_json_value(val: &mut Value) {
+    match val {
+        Value::Object(map) => {
+            for v in map.values_mut() {
+                scrub_known_secrets_in_json_value(v);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                scrub_known_secrets_in_json_value(item);
+            }
+        }
+        Value::String(s) if !s.trim().is_empty() && !is_already_redacted(s) => {
+            let scrubbed = scrub_known_secret_patterns(s);
+            if scrubbed != *s {
+                *s = scrubbed;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn scrub_known_secret_patterns(text: &str) -> String {
+    let s = PEM_BLOCK_RE.replace_all(text, REDACTED_MARKER);
+    let s = PUTTY_KEY_RE.replace_all(&s, REDACTED_MARKER);
+    let s = CREDENTIAL_URL_RE.replace_all(&s, REDACTED_MARKER);
+    let s = ODBC_CRED_RE.replace_all(&s, "password=[REDACTED]");
+    let s = KNOWN_TOKEN_RE.replace_all(&s, |caps: &regex::Captures<'_>| {
+        let matched = &caps[0];
+        if matched.contains("REDACTED") {
+            matched.to_string()
+        } else {
+            redact_secret(matched)
+        }
+    });
+    s.into_owned()
 }

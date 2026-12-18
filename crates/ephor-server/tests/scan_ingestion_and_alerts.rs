@@ -2168,3 +2168,232 @@ async fn post_scan_hook_receives_completion_event_for_downstream_scm_and_webhook
 
     server.shutdown().await;
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn non_pr_scan_rejects_explicit_pr_base_branch_and_never_pollutes_main_tracked_branch() {
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        run_worker: true,
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login_as(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+    create_project(&client, base, &admin, "branch-iso", "Branch Isolation").await;
+    let token = create_token(&client, base, &admin, "ci-iso", Some("branch-iso")).await;
+
+    let main_fp = "1212121212121212121212121212121212121212121212121212121212121212";
+    let main_report = sample_sast_report("sast.main.vuln", "src/main.rs", Severity::High, main_fp);
+    let main_scan_id = upload_json_scan(
+        &client,
+        base,
+        "branch-iso",
+        &token,
+        "main-sha-1",
+        "main",
+        "full",
+        None,
+        None,
+        "iso-main-1",
+        &serde_json::to_value(&main_report).expect("val"),
+    )
+    .await;
+    assert_eq!(
+        wait_for_scan_terminal(&client, base, &token, &main_scan_id).await["status"],
+        "completed"
+    );
+
+    // 1. Explicit X-Ephor-Pr-Base-Branch header without X-Ephor-Pr-Number -> 400 Bad Request!
+    let feat_fp = "3434343434343434343434343434343434343434343434343434343434343434";
+    let feat_report = sample_sast_report("sast.feat.vuln", "src/feat.rs", Severity::High, feat_fp);
+    let bad_header = client
+        .post(format!("{base}/api/v1/projects/default/branch-iso/scans"))
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .header(CONTENT_TYPE, "application/json")
+        .header("X-Ephor-Commit-Sha", "feat-sha-1")
+        .header("X-Ephor-Ref", "feat/work")
+        .header("X-Ephor-Pr-Base-Branch", "main")
+        .header("Idempotency-Key", "iso-bad-header")
+        .json(&feat_report)
+        .send()
+        .await
+        .expect("upload with pr_base_branch header without pr_number");
+    assert_eq!(bad_header.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Explicit envelope context.pr_base_branch without pr_number -> 400 Bad Request!
+    let bad_envelope = client
+        .post(format!("{base}/api/v1/projects/default/branch-iso/scans"))
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .json(&json!({
+            "context": {
+                "commit_sha": "feat-sha-2",
+                "ref_name": "feat/work",
+                "pr_base_branch": "main",
+                "mode": "full",
+                "idempotency_key": "iso-bad-env"
+            },
+            "report": feat_report
+        }))
+        .send()
+        .await
+        .expect("upload with envelope pr_base_branch without pr_number");
+    assert_eq!(bad_envelope.status(), StatusCode::BAD_REQUEST);
+
+    // Verify `main` still has ONLY its original open alert (untouched & unclosed).
+    let main_alerts: Vec<(String, String)> = sqlx::query_as(
+        "SELECT a.fingerprint, a.presence
+         FROM alerts a
+         JOIN tracked_branches tb ON tb.id = a.tracked_branch_id
+         WHERE tb.name = 'main'",
+    )
+    .fetch_all(server.pool())
+    .await
+    .expect("query main alerts");
+    assert_eq!(main_alerts, vec![(main_fp.to_string(), "open".to_string())]);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn unredacted_sarif_secrets_are_scrubbed_before_persisting_scan_runs_raw_payload() {
+    // Worker intentionally DISABLED so `scan_runs.raw_payload` stays persisted in PostgreSQL!
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        run_worker: false,
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login_as(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+    create_project(&client, base, &admin, "raw-scrub", "Raw Scrub").await;
+    let token = create_token(&client, base, &admin, "ci-scrub", Some("raw-scrub")).await;
+
+    // Dynamically assembled test secrets (never static literals in source code).
+    let fake_aws = ["AKIA", "Q1W2E3R4", "T5Y6U7I8"].concat();
+    let fake_ghp = ["ghp_", "1a2b3c4d5e6f7g8h", "9j0k1m2n3p4q5r6s7t8u"].concat();
+    let fake_db_pass = ["R4w", "P4yl0ad", "S3cr3t!"].concat();
+    let fake_db_url = format!("postgres://svc:{fake_db_pass}@db.internal:5432/app");
+    let fake_pem = [
+        "-----BEGIN ",
+        "RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA",
+        "abcdef0123456789\n-----END ",
+        "RSA PRIVATE KEY-----",
+    ]
+    .concat();
+    let fake_opaque = ["opaque_raw_payload_", "secret_token_", "445566778899"].concat();
+
+    let sarif_doc = json!({
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "gitleaks",
+                    "rules": [{
+                        "id": "aws-access-token",
+                        "shortDescription": { "text": format!("Exposed AWS key {fake_aws}") },
+                        "properties": { "tags": ["secrets"] }
+                    }]
+                }
+            },
+            "results": [
+                {
+                    "ruleId": "aws-access-token",
+                    "level": "error",
+                    "message": { "text": format!("Leaked {fake_aws} and {fake_ghp} and {fake_db_url}") },
+                    "locations": [{
+                        "physicalLocation": {
+                            "artifactLocation": { "uri": "config/.env" },
+                            "region": {
+                                "startLine": 5,
+                                "snippet": { "text": format!("AWS_ACCESS_KEY_ID={fake_aws}") }
+                            }
+                        }
+                    }],
+                    "properties": {
+                        "secret": fake_aws,
+                        "raw_token": fake_ghp,
+                        "custom_opaque": fake_opaque
+                    }
+                },
+                {
+                    "ruleId": "custom-opaque-secret",
+                    "level": "error",
+                    "message": { "text": format!("Opaque credential {fake_opaque}") },
+                    "locations": [{
+                        "physicalLocation": {
+                            "artifactLocation": { "uri": "keys/id_rsa" },
+                            "region": {
+                                "startLine": 1,
+                                "snippet": { "text": fake_pem }
+                            },
+                            "contextRegion": {
+                                "startLine": 1,
+                                "snippet": { "text": format!("CUSTOM={fake_opaque}") }
+                            }
+                        }
+                    }],
+                    "properties": {
+                        "pillar": "secrets",
+                        "secret": fake_opaque
+                    }
+                }
+            ]
+        }]
+    });
+
+    let resp = client
+        .post(format!("{base}/api/v1/projects/default/raw-scrub/scans"))
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .header(CONTENT_TYPE, "application/sarif+json")
+        .header("X-Ephor-Commit-Sha", "scrub-sha-1")
+        .header("X-Ephor-Ref", "main")
+        .header("Idempotency-Key", "raw-scrub-sarif-1")
+        .json(&sarif_doc)
+        .send()
+        .await
+        .expect("upload unredacted sarif");
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    let scan_id: Uuid = resp.json::<Value>().await.expect("json")["scan_run_id"]
+        .as_str()
+        .expect("id")
+        .parse()
+        .expect("uuid");
+
+    let raw_bytes: Vec<u8> = sqlx::query_scalar("SELECT raw_payload FROM scan_runs WHERE id = $1")
+        .bind(scan_id)
+        .fetch_one(server.pool())
+        .await
+        .expect("raw_payload must exist while queued");
+    let raw_text = String::from_utf8(raw_bytes).expect("utf8 json");
+
+    for secret in [
+        fake_aws.as_str(),
+        fake_ghp.as_str(),
+        fake_db_pass.as_str(),
+        fake_db_url.as_str(),
+        fake_pem.as_str(),
+        fake_opaque.as_str(),
+    ] {
+        assert!(
+            !raw_text.contains(secret),
+            "plaintext secret MUST NEVER exist in scan_runs.raw_payload: leaked '{secret}' in {raw_text}"
+        );
+    }
+
+    server.shutdown().await;
+}

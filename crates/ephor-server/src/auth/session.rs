@@ -1,5 +1,6 @@
 //! Opaque PostgreSQL-backed browser sessions with sliding + absolute TTLs and instant revocation.
 
+use std::fmt;
 use std::time::Duration;
 
 use argon2::password_hash::rand_core::{OsRng, RngCore};
@@ -34,12 +35,21 @@ pub struct AuthenticatedSession {
 }
 
 /// Newly created session bundle returned to the login handler so it can emit `Set-Cookie`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CreatedSession {
     /// Opaque raw cookie secret (emitted ONCE in `Set-Cookie`, never persisted in plaintext).
     pub raw_cookie_token: String,
     /// Authenticated session metadata.
     pub session: AuthenticatedSession,
+}
+
+impl fmt::Debug for CreatedSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreatedSession")
+            .field("raw_cookie_token", &"[REDACTED]")
+            .field("session", &self.session)
+            .finish()
+    }
 }
 
 /// Computes a lowercase 64-character hex SHA-256 digest of `raw`.

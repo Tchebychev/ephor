@@ -1837,3 +1837,460 @@ async fn github_ghes_custom_private_ca_pem_tls_connection() {
     ghes_handle.abort();
     server.shutdown().await;
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn github_oidc_pr_isolation_get_scan_rejection_jwk_validation_and_multi_instance_monorepo() {
+    let app_key = GeneratedRsaKey::generate();
+    let oidc_key_a = GeneratedRsaKey::generate();
+    let oidc_key_b = GeneratedRsaKey::generate();
+
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        outbound_ssrf_policy: test_loopback_policy(true),
+        run_worker: true,
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login_as(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+
+    // 1. Finding #9: pinned_jwks_json with private 'd' or symmetric 'k' MUST be rejected with 400.
+    let mut bad_jwk_d = oidc_key_a.jwks_json("k-bad-d");
+    bad_jwk_d["keys"][0]["d"] = json!("private-key-material");
+    let reject_d = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/github"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "name": "Bad JWK D",
+            "app_id": 1001,
+            "installation_id": 2001,
+            "api_base_url": "https://api.github.com",
+            "private_key_pem": app_key.private_pem,
+            "oidc_issuer_url": "https://ghes-bad.internal/_services/token",
+            "oidc_audience": "https://ephor.corp.example",
+            "pinned_jwks_json": bad_jwk_d,
+        }))
+        .send()
+        .await
+        .expect("reject private jwk d");
+    assert_eq!(reject_d.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Finding #10: TWO separate GHES installations can both import numeric repository_id = 42,
+    //    AND one installation can import TWO monorepo subpath projects from repository_id = 42!
+    let inst_a: Value = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/github"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "name": "GHES Instance A",
+            "app_id": 1001,
+            "installation_id": 3001,
+            "api_base_url": "https://ghes-a.internal/api/v3",
+            "private_key_pem": app_key.private_pem,
+            "oidc_issuer_url": "https://ghes-a.internal/_services/token",
+            "oidc_audience": "https://ephor.corp.example",
+            "pinned_jwks_json": oidc_key_a.jwks_json("ghes-a-kid"),
+        }))
+        .send()
+        .await
+        .expect("create inst A")
+        .json()
+        .await
+        .expect("inst A json");
+    let primary_inst_id = inst_a["id"].as_str().expect("inst A id").to_string();
+
+    let inst_b: Value = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/github"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "name": "GHES Instance B",
+            "app_id": 1002,
+            "installation_id": 3002,
+            "api_base_url": "https://ghes-b.internal/api/v3",
+            "private_key_pem": app_key.private_pem,
+            "oidc_issuer_url": "https://ghes-b.internal/_services/token",
+            "oidc_audience": "https://ephor.corp.example",
+            "pinned_jwks_json": oidc_key_b.jwks_json("ghes-b-kid"),
+        }))
+        .send()
+        .await
+        .expect("create inst B")
+        .json()
+        .await
+        .expect("inst B json");
+    let secondary_inst_id = inst_b["id"].as_str().expect("inst B id").to_string();
+
+    let imp_a = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/github/{primary_inst_id}/import"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "repositories": [
+                {
+                    "repository_id": 42,
+                    "repository_owner_id": 700,
+                    "repo_full_name": "org-a/monorepo",
+                    "slug": "mono-api",
+                    "subpath": "services/api",
+                    "default_branch": "main"
+                },
+                {
+                    "repository_id": 42,
+                    "repository_owner_id": 700,
+                    "repo_full_name": "org-a/monorepo",
+                    "slug": "mono-web",
+                    "subpath": "services/web",
+                    "default_branch": "main"
+                }
+            ]
+        }))
+        .send()
+        .await
+        .expect("import monorepo subpaths on inst A");
+    assert_eq!(imp_a.status(), StatusCode::CREATED);
+
+    let imp_b = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/github/{secondary_inst_id}/import"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "repositories": [{
+                "repository_id": 42,
+                "repository_owner_id": 800,
+                "repo_full_name": "org-b/other-repo",
+                "slug": "ghes-b-repo",
+                "default_branch": "main"
+            }]
+        }))
+        .send()
+        .await
+        .expect("import same repository_id 42 on inst B");
+    assert_eq!(imp_b.status(), StatusCode::CREATED);
+
+    // 3. Seed `main` on `mono-api` with 1 High SAST finding.
+    let now = Utc::now().timestamp();
+    let main_report = ScanReport {
+        schema_version: 1,
+        target: ".".to_string(),
+        findings: vec![Finding {
+            pillar: Pillar::Sast,
+            rule_id: "sast.main.only".to_string(),
+            title: "Main vuln".to_string(),
+            message: "Main vuln".to_string(),
+            severity: Severity::High,
+            location: Location {
+                file: "src/main.rs".to_string(),
+                start_line: 10,
+                end_line: Some(10),
+                start_column: None,
+                end_column: None,
+            },
+            fingerprint: "1111111111111111111111111111111111111111111111111111111111111111"
+                .to_string(),
+            engine: "opengrep".to_string(),
+            snippet: Some("bad()".to_string()),
+            remediation: None,
+            metadata: BTreeMap::new(),
+        }],
+        suppressed: Vec::new(),
+        outcomes: vec![EngineOutcome {
+            engine: "opengrep".to_string(),
+            pillar: Pillar::Sast,
+            status: EngineStatus::Succeeded,
+            findings_count: 1,
+            duration_ms: 10,
+        }],
+        warnings: Vec::new(),
+        summary: ScanSummary::default(),
+    };
+
+    let main_jwt = oidc_key_a.sign_rs256(
+        Some("ghes-a-kid"),
+        &json!({
+            "iss": "https://ghes-a.internal/_services/token",
+            "aud": "https://ephor.corp.example",
+            "jti": "jti-mono-main-1",
+            "iat": now - 10,
+            "nbf": now - 10,
+            "exp": now + 300,
+            "repository": "org-a/monorepo",
+            "repository_id": "42",
+            "repository_owner_id": "700",
+            "ref": "refs/heads/main",
+            "sha": "1111111111111111111111111111111111111111",
+        }),
+    );
+    let main_up = client
+        .post(format!("{base}/api/v1/projects/default/mono-api/scans"))
+        .header(AUTHORIZATION, format!("Bearer {main_jwt}"))
+        .json(&main_report)
+        .send()
+        .await
+        .expect("upload main scan");
+    assert_eq!(main_up.status(), StatusCode::ACCEPTED);
+    let main_scan_id = main_up.json::<Value>().await.expect("json")["scan_run_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+
+    // Finding #4: GET /api/v1/scans/{id} with a GitHub OIDC JWT MUST return 401 consistently
+    // (without triggering jti replay insertion!).
+    let poll_jwt = oidc_key_a.sign_rs256(
+        Some("ghes-a-kid"),
+        &json!({
+            "iss": "https://ghes-a.internal/_services/token",
+            "aud": "https://ephor.corp.example",
+            "jti": "jti-never-consumed-on-get",
+            "iat": now - 10,
+            "nbf": now - 10,
+            "exp": now + 300,
+            "repository": "org-a/monorepo",
+            "repository_id": "42",
+            "repository_owner_id": "700",
+            "ref": "refs/heads/main",
+            "sha": "1111111111111111111111111111111111111111",
+        }),
+    );
+    let poll_oidc = client
+        .get(format!("{base}/api/v1/scans/{main_scan_id}"))
+        .header(AUTHORIZATION, format!("Bearer {poll_jwt}"))
+        .send()
+        .await
+        .expect("get scan with github oidc");
+    assert_eq!(poll_oidc.status(), StatusCode::UNAUTHORIZED);
+    let poll_err: Value = poll_oidc.json().await.expect("err json");
+    assert!(
+        poll_err["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("single-use for POST /scans"),
+        "expected consistent single-use OIDC message, got: {poll_err}"
+    );
+    let consumed_on_get: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM oidc_jti_replay WHERE jti = 'jti-never-consumed-on-get')",
+    )
+    .fetch_one(server.pool())
+    .await
+    .expect("check jti not consumed");
+    assert!(!consumed_on_get, "GET /scans/{{id}} must not consume jti");
+
+    // Wait for main scan completion using admin session.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let doc: Value = client
+            .get(format!("{base}/api/v1/scans/{main_scan_id}"))
+            .header(COOKIE, &admin.cookie)
+            .send()
+            .await
+            .expect("poll")
+            .json()
+            .await
+            .expect("json");
+        if doc["status"] == "completed" {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // 4. Finding #3 (Non-PR OIDC scan with `base_ref = "main"` and `ref = "refs/heads/feat/foo"`):
+    //    MUST ignore `base_ref`, track under `feat/foo`, and NEVER close or pollute `main`!
+    let empty_sast_report = ScanReport {
+        schema_version: 1,
+        target: ".".to_string(),
+        findings: vec![Finding {
+            pillar: Pillar::Sast,
+            rule_id: "sast.feat.only".to_string(),
+            title: "Feature vuln".to_string(),
+            message: "Feature vuln".to_string(),
+            severity: Severity::High,
+            location: Location {
+                file: "src/feat.rs".to_string(),
+                start_line: 20,
+                end_line: Some(20),
+                start_column: None,
+                end_column: None,
+            },
+            fingerprint: "2222222222222222222222222222222222222222222222222222222222222222"
+                .to_string(),
+            engine: "opengrep".to_string(),
+            snippet: Some("feat_bad()".to_string()),
+            remediation: None,
+            metadata: BTreeMap::new(),
+        }],
+        suppressed: Vec::new(),
+        outcomes: vec![EngineOutcome {
+            engine: "opengrep".to_string(),
+            pillar: Pillar::Sast,
+            status: EngineStatus::Succeeded,
+            findings_count: 1,
+            duration_ms: 10,
+        }],
+        warnings: Vec::new(),
+        summary: ScanSummary::default(),
+    };
+
+    let non_pr_base_ref_jwt = oidc_key_a.sign_rs256(
+        Some("ghes-a-kid"),
+        &json!({
+            "iss": "https://ghes-a.internal/_services/token",
+            "aud": "https://ephor.corp.example",
+            "jti": "jti-non-pr-base-ref",
+            "iat": now - 10,
+            "nbf": now - 10,
+            "exp": now + 300,
+            "repository": "org-a/monorepo",
+            "repository_id": "42",
+            "repository_owner_id": "700",
+            "ref": "refs/heads/feat/foo",
+            "base_ref": "main",
+            "sha": "2222222222222222222222222222222222222222",
+        }),
+    );
+    let non_pr_up = client
+        .post(format!("{base}/api/v1/projects/default/mono-api/scans"))
+        .header(AUTHORIZATION, format!("Bearer {non_pr_base_ref_jwt}"))
+        .json(&empty_sast_report)
+        .send()
+        .await
+        .expect("upload non-pr with base_ref");
+    assert_eq!(non_pr_up.status(), StatusCode::ACCEPTED);
+    let non_pr_scan_id = non_pr_up.json::<Value>().await.expect("json")["scan_run_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+
+    loop {
+        let doc: Value = client
+            .get(format!("{base}/api/v1/scans/{non_pr_scan_id}"))
+            .header(COOKIE, &admin.cookie)
+            .send()
+            .await
+            .expect("poll")
+            .json()
+            .await
+            .expect("json");
+        if doc["status"] == "completed" {
+            assert_eq!(doc["pr_number"], Value::Null);
+            assert_eq!(doc["pr_base_branch"], Value::Null);
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // `main` MUST still have ONLY its original open alert (NOT closed and NOT polluted with feat vuln!).
+    let main_alerts: Vec<(String, String)> = sqlx::query_as(
+        "SELECT a.fingerprint, a.presence
+         FROM alerts a
+         JOIN tracked_branches tb ON tb.id = a.tracked_branch_id
+         JOIN projects p ON p.id = tb.project_id
+         WHERE p.slug = 'mono-api' AND tb.name = 'main'",
+    )
+    .fetch_all(server.pool())
+    .await
+    .expect("main alerts");
+    assert_eq!(
+        main_alerts,
+        vec![(
+            "1111111111111111111111111111111111111111111111111111111111111111".to_string(),
+            "open".to_string()
+        )]
+    );
+
+    // 5. Finding #3 (PR ref inference): GitHub OIDC with `ref = refs/pull/42/merge` and `base_ref = main`
+    //    WITHOUT X-Ephor-Pr-Number infers `pr_number = 42` and isolates into PR delta!
+    let pr_inferred_jwt = oidc_key_a.sign_rs256(
+        Some("ghes-a-kid"),
+        &json!({
+            "iss": "https://ghes-a.internal/_services/token",
+            "aud": "https://ephor.corp.example",
+            "jti": "jti-pr-inferred-42",
+            "iat": now - 10,
+            "nbf": now - 10,
+            "exp": now + 300,
+            "repository": "org-a/monorepo",
+            "repository_id": "42",
+            "repository_owner_id": "700",
+            "ref": "refs/pull/42/merge",
+            "base_ref": "main",
+            "sha": "3333333333333333333333333333333333333333",
+        }),
+    );
+    let pr_up = client
+        .post(format!("{base}/api/v1/projects/default/mono-web/scans"))
+        .header(AUTHORIZATION, format!("Bearer {pr_inferred_jwt}"))
+        .json(&empty_sast_report)
+        .send()
+        .await
+        .expect("upload pr inferred");
+    assert_eq!(pr_up.status(), StatusCode::ACCEPTED);
+    let pr_scan_id = pr_up.json::<Value>().await.expect("json")["scan_run_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let pr_doc: Value = client
+        .get(format!("{base}/api/v1/scans/{pr_scan_id}"))
+        .header(COOKIE, &admin.cookie)
+        .send()
+        .await
+        .expect("get pr scan")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(pr_doc["pr_number"], 42);
+    assert_eq!(pr_doc["pr_base_branch"], "main");
+
+    // 6. Verify GHES Instance B OIDC also authorizes `ghes-b-repo` (repository_id 42 on instance B)!
+    let inst_b_jwt = oidc_key_b.sign_rs256(
+        Some("ghes-b-kid"),
+        &json!({
+            "iss": "https://ghes-b.internal/_services/token",
+            "aud": "https://ephor.corp.example",
+            "jti": "jti-inst-b-42",
+            "iat": now - 10,
+            "nbf": now - 10,
+            "exp": now + 300,
+            "repository": "org-b/other-repo",
+            "repository_id": "42",
+            "repository_owner_id": "800",
+            "ref": "refs/heads/main",
+            "sha": "4444444444444444444444444444444444444444",
+        }),
+    );
+    let inst_b_up = client
+        .post(format!("{base}/api/v1/projects/default/ghes-b-repo/scans"))
+        .header(AUTHORIZATION, format!("Bearer {inst_b_jwt}"))
+        .json(&empty_sast_report)
+        .send()
+        .await
+        .expect("upload inst B repo 42");
+    assert_eq!(inst_b_up.status(), StatusCode::ACCEPTED);
+
+    server.shutdown().await;
+}

@@ -132,8 +132,10 @@
         "existingSecret": { "type": "string" },
         "databaseUrlKey": { "type": "string" },
         "encryptionKeyKey": { "type": "string" },
+        "encryptionKeysKey": { "type": "string" },
         "bootstrapAdminPasswordKey": { "type": "string" },
         "encryptionKey": { "type": "string" },
+        "encryptionKeys": { "type": "string" },
         "bootstrapAdminEmail": { "type": "string" },
         "bootstrapAdminPassword": { "type": "string" }
       }

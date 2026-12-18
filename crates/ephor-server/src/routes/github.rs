@@ -1089,9 +1089,10 @@ pub async fn list_github_installation_repositories(
         "SELECT gpl.repository_id, p.slug
          FROM github_project_links gpl
          JOIN projects p ON p.id = gpl.project_id
-         WHERE p.organization_id = $1",
+         WHERE p.organization_id = $1 AND gpl.installation_id = $2",
     )
     .bind(org.id)
+    .bind(inst.id)
     .fetch_all(&state.pool)
     .await?;
 
@@ -1216,6 +1217,27 @@ pub async fn import_github_repositories(
         let allowed_workflow_refs = normalize_string_list(&item.allowed_workflow_refs);
         let external_repo_id = item.repository_id.to_string();
         let repo_full_name = item.repo_full_name.trim();
+
+        let duplicate_link: Option<Uuid> = sqlx::query_scalar(
+            "SELECT gpl.project_id
+             FROM github_project_links gpl
+             JOIN projects p ON p.id = gpl.project_id
+             WHERE gpl.installation_id = $1
+               AND gpl.repository_id = $2
+               AND p.subpath IS NOT DISTINCT FROM $3
+             LIMIT 1",
+        )
+        .bind(inst.id)
+        .bind(item.repository_id)
+        .bind(&subpath)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if duplicate_link.is_some() {
+            return Err(ApiError::conflict(format!(
+                "repository_id {} with the same subpath is already linked for this installation",
+                item.repository_id
+            )));
+        }
 
         let project: ProjectRow = sqlx::query_as(
             "INSERT INTO projects (

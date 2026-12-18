@@ -1,3 +1,4 @@
+use std::fmt;
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -33,7 +34,7 @@ pub enum Commands {
 }
 
 /// Shared opt-in `ephor-server` connection and Git/CI context flags.
-#[derive(Debug, Default, Args)]
+#[derive(Default, Args)]
 pub struct ServerUploadArgs {
     /// Base URL of ephor-server (overrides `EPHOR_SERVER_URL` and `ephor.toml` `[server].url`).
     #[arg(long, value_name = "URL")]
@@ -70,6 +71,22 @@ pub struct ServerUploadArgs {
     /// Explicit idempotency key override (deterministic key computed automatically if omitted).
     #[arg(long, value_name = "KEY")]
     pub idempotency_key: Option<String>,
+}
+
+impl fmt::Debug for ServerUploadArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerUploadArgs")
+            .field("server", &self.server)
+            .field("project", &self.project)
+            .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .field("ca_cert", &self.ca_cert)
+            .field("commit", &self.commit)
+            .field("git_ref", &self.git_ref)
+            .field("pr_number", &self.pr_number)
+            .field("pr_base_branch", &self.pr_base_branch)
+            .field("idempotency_key", &self.idempotency_key)
+            .finish()
+    }
 }
 
 #[derive(Debug, Args)]

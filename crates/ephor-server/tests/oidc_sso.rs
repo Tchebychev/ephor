@@ -1722,3 +1722,243 @@ async fn oidc_uses_hardened_outbound_http_client_with_private_ca_tls_bundle() {
     server.shutdown().await;
     tls_task.abort();
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn oidc_login_preserves_manual_org_and_team_memberships_when_group_mappings_empty_and_protects_last_admin(
+) {
+    let keyring = test_keyring();
+    let idp = MockOidcIdp::spawn(
+        "ephor-manual-roles-client",
+        None,
+        MockIdpUser {
+            sub: "sub-manual-admin-1".to_string(),
+            email: "manual-admin@corp.example".to_string(),
+            name: "Manual Admin".to_string(),
+            groups: vec!["some-unmapped-group".to_string()],
+        },
+    )
+    .await;
+
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(keyring),
+        outbound_http: Some(test_loopback_http_client()),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        idp.shutdown();
+        return;
+    };
+
+    let admin = AuthClient::login(server.base_url(), ADMIN_EMAIL, ADMIN_PASS).await;
+
+    // Create a manual team & project.
+    assert_eq!(
+        admin
+            .post("/api/v1/organizations/default/teams")
+            .json(&json!({ "slug": "manual-sec", "name": "Manual Security" }))
+            .send()
+            .await
+            .expect("create manual team")
+            .status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        admin
+            .post("/api/v1/organizations/default/projects")
+            .json(&json!({ "slug": "vault-core", "name": "Vault Core" }))
+            .send()
+            .await
+            .expect("create project")
+            .status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        admin
+            .put("/api/v1/organizations/default/teams/manual-sec/projects/vault-core")
+            .json(&json!({ "role": "developer" }))
+            .send()
+            .await
+            .expect("bind team")
+            .status(),
+        StatusCode::OK
+    );
+
+    // Configure OIDC provider with EMPTY group_mappings = [] (SSO authentication only; roles managed manually in ephor).
+    assert_eq!(
+        admin
+            .post("/api/v1/organizations/default/auth/oidc")
+            .json(&json!({
+                "slug": "manual-sso",
+                "display_name": "Manual Roles SSO",
+                "issuer_url": idp.issuer_url,
+                "client_id": "ephor-manual-roles-client",
+                "group_mappings": [],
+                "enabled": true
+            }))
+            .send()
+            .await
+            .expect("create oidc provider")
+            .status(),
+        StatusCode::CREATED
+    );
+
+    let no_redirect = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("http client");
+
+    // 1. First OIDC login JIT-provisions `manual-admin@corp.example`.
+    let (cb1, _) = run_oidc_login_flow(
+        &no_redirect,
+        server.base_url(),
+        server.base_url(),
+        "manual-sso",
+        None,
+    )
+    .await;
+    assert_eq!(cb1.status(), StatusCode::FOUND);
+
+    let manual_user_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM users WHERE email = 'manual-admin@corp.example'")
+            .fetch_one(server.pool())
+            .await
+            .expect("jit user exists");
+
+    // 2. Org Admin manually grants `admin` org role AND `manual-sec` team membership in ephor!
+    sqlx::query(
+        "INSERT INTO organization_members (organization_id, user_id, role)
+         VALUES ($1, $2, 'admin')
+         ON CONFLICT (organization_id, user_id) DO UPDATE SET role = 'admin'",
+    )
+    .bind(server.default_organization().id)
+    .bind(manual_user_id)
+    .execute(server.pool())
+    .await
+    .expect("grant manual admin");
+
+    let team_id: uuid::Uuid = sqlx::query_scalar(
+        "SELECT id FROM teams WHERE organization_id = $1 AND slug = 'manual-sec'",
+    )
+    .bind(server.default_organization().id)
+    .fetch_one(server.pool())
+    .await
+    .expect("team id");
+
+    sqlx::query("INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)")
+        .bind(team_id)
+        .bind(manual_user_id)
+        .execute(server.pool())
+        .await
+        .expect("grant manual team");
+
+    // 3. Second OIDC login with `group_mappings = []`: MUST preserve BOTH manual Admin org role & manual-sec team!
+    let (cb2, _) = run_oidc_login_flow(
+        &no_redirect,
+        server.base_url(),
+        server.base_url(),
+        "manual-sso",
+        None,
+    )
+    .await;
+    assert_eq!(cb2.status(), StatusCode::FOUND);
+    let cookie2 = cb2
+        .headers()
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with("ephor_session="))
+        .expect("session cookie")
+        .split(';')
+        .next()
+        .expect("cookie pair")
+        .to_string();
+
+    let me: Value = no_redirect
+        .get(format!("{}/api/v1/auth/me", server.base_url()))
+        .header(COOKIE, &cookie2)
+        .send()
+        .await
+        .expect("GET /auth/me")
+        .json()
+        .await
+        .expect("me json");
+    assert_eq!(
+        me["organization_roles"][0]["role"], "admin",
+        "OIDC login with empty group_mappings MUST preserve manually assigned Admin role"
+    );
+    let teams: Vec<String> = sqlx::query_scalar(
+        "SELECT t.slug FROM team_members tm JOIN teams t ON t.id = tm.team_id
+         WHERE tm.user_id = $1",
+    )
+    .bind(manual_user_id)
+    .fetch_all(server.pool())
+    .await
+    .expect("query teams");
+    assert_eq!(
+        teams,
+        vec!["manual-sec".to_string()],
+        "OIDC login with empty group_mappings MUST preserve manually assigned Team membership"
+    );
+
+    // 4. Even if an org-role mapping is configured AND this user is the SOLE remaining Admin
+    //    of the organization, losing their IdP admin group MUST NOT lock out the org by removing
+    //    the last Admin!
+    let bootstrap_admin_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+            .bind(ADMIN_EMAIL)
+            .fetch_one(server.pool())
+            .await
+            .expect("bootstrap admin id");
+    sqlx::query("DELETE FROM organization_members WHERE organization_id = $1 AND user_id = $2")
+        .bind(server.default_organization().id)
+        .bind(bootstrap_admin_id)
+        .execute(server.pool())
+        .await
+        .expect("leave manual_user as sole org admin");
+
+    let provider_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM oidc_providers WHERE slug = 'manual-sso'")
+            .fetch_one(server.pool())
+            .await
+            .expect("provider id");
+    sqlx::query(
+        "UPDATE oidc_providers
+         SET group_mappings_json = '[{\"idp_group\":\"corp-admins\",\"org_role\":\"admin\"}]'::jsonb
+         WHERE id = $1",
+    )
+    .bind(provider_id)
+    .execute(server.pool())
+    .await
+    .expect("update mappings");
+
+    let (cb3, _) = run_oidc_login_flow(
+        &no_redirect,
+        server.base_url(),
+        server.base_url(),
+        "manual-sso",
+        None,
+    )
+    .await;
+    assert_eq!(cb3.status(), StatusCode::FOUND);
+
+    let remaining_role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM organization_members WHERE organization_id = $1 AND user_id = $2",
+    )
+    .bind(server.default_organization().id)
+    .bind(manual_user_id)
+    .fetch_optional(server.pool())
+    .await
+    .expect("remaining role");
+    assert_eq!(
+        remaining_role.as_deref(),
+        Some("admin"),
+        "OIDC group sync MUST NEVER remove the sole remaining Organization Admin"
+    );
+
+    server.shutdown().await;
+    idp.shutdown();
+}

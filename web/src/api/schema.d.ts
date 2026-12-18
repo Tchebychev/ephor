@@ -712,6 +712,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{org}/retention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Retrieves the configured PostgreSQL retention policy for an `Organization` (`Admin` only). */
+        get: operations["get_retention_policy"];
+        /** Updates the configured PostgreSQL retention policy for an `Organization` (`Admin` only, audited). */
+        put: operations["update_retention_policy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{org}/teams": {
         parameters: {
             query?: never;
@@ -2613,6 +2631,39 @@ export interface components {
             /** @description Optional human rationale for deactivating the active `TriageDecision`. */
             reason?: string | null;
         };
+        /** @description Per-organization retention policy returned by `GET/PUT /api/v1/organizations/{org}/retention`. */
+        RetentionPolicyResponse: {
+            /**
+             * Format: int32
+             * @description Days to retain `audit_logs` before scheduled archival purge (default `365`).
+             */
+            audit_log_retention_days: number;
+            /**
+             * Format: int32
+             * @description Days to retain closed/ephemeral PR `scan_runs` (default `90`).
+             */
+            ephemeral_scan_retention_days: number;
+            /**
+             * Format: int32
+             * @description Days to retain `raw_payload` on failed/dead-letter `scan_runs` (default `7`).
+             */
+            failed_payload_retention_days: number;
+            /**
+             * Format: int32
+             * @description Days to retain `alerts` with `presence = 'fixed'` after `fixed_at` (default `365`).
+             */
+            fixed_alert_retention_days: number;
+            /**
+             * Format: uuid
+             * @description Owning organization identifier.
+             */
+            organization_id: string;
+            /**
+             * Format: date-time
+             * @description Last policy update timestamp (UTC).
+             */
+            updated_at: string;
+        };
         /**
          * @description Wire format of an ingested scan payload (`ephor_json` or `sarif`).
          * @enum {string}
@@ -3019,6 +3070,29 @@ export interface components {
             quality_gate_min_severity?: components["schemas"]["QualityGateSeverity"] | null;
             /** @description Updated relative monorepo subpath (`Some(Some("..."))` sets, `Some(None)` clears). */
             subpath?: string | null;
+        };
+        /** @description Request body for `PUT /api/v1/organizations/{org}/retention`. */
+        UpdateRetentionPolicyRequest: {
+            /**
+             * Format: int32
+             * @description Optional updated retention days for `audit_logs` (`1..=3650`).
+             */
+            audit_log_retention_days?: number | null;
+            /**
+             * Format: int32
+             * @description Optional updated retention days for ephemeral/PR `scan_runs` (`1..=3650`).
+             */
+            ephemeral_scan_retention_days?: number | null;
+            /**
+             * Format: int32
+             * @description Optional updated retention days for failed scan payloads (`1..=3650`).
+             */
+            failed_payload_retention_days?: number | null;
+            /**
+             * Format: int32
+             * @description Optional updated retention days for `Fixed` alerts (`1..=3650`).
+             */
+            fixed_alert_retention_days?: number | null;
         };
         /** @description Request payload for `PATCH /api/v1/organizations/{org}/teams/{team}`. */
         UpdateTeamRequest: {
@@ -5814,6 +5888,119 @@ export interface operations {
                 };
             };
             /** @description Membership not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    get_retention_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current organization retention policy */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetentionPolicyResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    update_retention_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateRetentionPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated organization retention policy */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetentionPolicyResponse"];
+                };
+            };
+            /** @description Invalid retention days (must be 1..=3650) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization not found */
             404: {
                 headers: {
                     [name: string]: unknown;
