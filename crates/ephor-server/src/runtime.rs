@@ -12,6 +12,7 @@ use crate::config::{Role, ServerConfig};
 use crate::crypto::{self, KeyRing, RotateStats};
 use crate::db;
 use crate::error::ServerResult;
+use crate::observability::{global_metrics, serve_metrics_on_listener};
 use crate::state::AppState;
 use crate::worker::{self, JobRegistry, WorkerConfig};
 
@@ -95,7 +96,16 @@ pub async fn run_server(
     let worker_cfg = WorkerConfig {
         poll_interval: config.worker_poll_interval,
         lease_timeout_secs: config.worker_lease_timeout_secs,
+        retention_sweep_interval: config.retention_sweep_interval,
         ..WorkerConfig::default()
+    };
+
+    let metrics_task = match spawn_metrics_listener(config.metrics_bind, &pool, &shutdown).await {
+        Ok(task) => task,
+        Err(err) => {
+            pool.close().await;
+            return Err(err);
+        }
     };
 
     let run_result = match config.role {
@@ -108,47 +118,102 @@ pub async fn run_server(
         }
         Role::All => {
             let state = AppState::try_from_config(&config, pool.clone(), default_org)?;
-            let listener = TcpListener::bind(config.bind).await?;
-            let bound_addr = listener.local_addr()?;
-            tracing::info!(%bound_addr, "HTTP API listening");
-
-            let api_shutdown = shutdown.clone();
-            let api_task = tokio::spawn(async move {
-                let res = serve_http_on_listener(listener, state, api_shutdown.clone()).await;
-                api_shutdown.cancel();
-                res
-            });
-
-            let worker_shutdown = shutdown.clone();
-            let worker_pool = pool.clone();
-            let worker_task = tokio::spawn(async move {
-                let res = worker::run_worker_loop(
-                    worker_pool,
-                    registry,
-                    worker_cfg,
-                    worker_shutdown.clone(),
-                )
-                .await;
-                worker_shutdown.cancel();
-                res
-            });
-
-            let api_res = api_task.await.map_err(|err| {
-                crate::error::ServerError::Io(std::io::Error::other(format!(
-                    "HTTP API task panicked: {err}"
-                )))
-            })?;
-            let worker_res = worker_task.await.map_err(|err| {
-                crate::error::ServerError::Io(std::io::Error::other(format!(
-                    "worker task panicked: {err}"
-                )))
-            })?;
-            api_res.and(worker_res)
+            run_all_roles(
+                config.bind,
+                state,
+                pool.clone(),
+                registry,
+                worker_cfg,
+                &shutdown,
+            )
+            .await
         }
     };
 
+    shutdown.cancel();
+    let metrics_result = if let Some(task) = metrics_task {
+        task.await.map_err(|err| {
+            crate::error::ServerError::Io(std::io::Error::other(format!(
+                "metrics listener task panicked: {err}"
+            )))
+        })?
+    } else {
+        Ok(())
+    };
+
     pool.close().await;
-    run_result
+    run_result.and(metrics_result)
+}
+
+async fn spawn_metrics_listener(
+    metrics_bind: Option<SocketAddr>,
+    pool: &sqlx::PgPool,
+    shutdown: &CancellationToken,
+) -> ServerResult<Option<tokio::task::JoinHandle<ServerResult<()>>>> {
+    let Some(metrics_addr) = metrics_bind else {
+        return Ok(None);
+    };
+    let metrics_listener = TcpListener::bind(metrics_addr).await?;
+    let bound_metrics_addr = metrics_listener.local_addr()?;
+    tracing::info!(
+        %bound_metrics_addr,
+        "internal Prometheus /metrics listener started"
+    );
+    let metrics_pool = pool.clone();
+    let metrics_shutdown = shutdown.clone();
+    Ok(Some(tokio::spawn(async move {
+        let res = serve_metrics_on_listener(
+            metrics_listener,
+            metrics_pool,
+            global_metrics(),
+            metrics_shutdown.clone(),
+        )
+        .await;
+        if res.is_err() {
+            metrics_shutdown.cancel();
+        }
+        res
+    })))
+}
+
+async fn run_all_roles(
+    bind: SocketAddr,
+    state: AppState,
+    pool: sqlx::PgPool,
+    registry: Arc<JobRegistry>,
+    worker_cfg: WorkerConfig,
+    shutdown: &CancellationToken,
+) -> ServerResult<()> {
+    let listener = TcpListener::bind(bind).await?;
+    let bound_addr = listener.local_addr()?;
+    tracing::info!(%bound_addr, "HTTP API listening");
+
+    let api_shutdown = shutdown.clone();
+    let api_task = tokio::spawn(async move {
+        let res = serve_http_on_listener(listener, state, api_shutdown.clone()).await;
+        api_shutdown.cancel();
+        res
+    });
+
+    let worker_shutdown = shutdown.clone();
+    let worker_task = tokio::spawn(async move {
+        let res =
+            worker::run_worker_loop(pool, registry, worker_cfg, worker_shutdown.clone()).await;
+        worker_shutdown.cancel();
+        res
+    });
+
+    let api_res = api_task.await.map_err(|err| {
+        crate::error::ServerError::Io(std::io::Error::other(format!(
+            "HTTP API task panicked: {err}"
+        )))
+    })?;
+    let worker_res = worker_task.await.map_err(|err| {
+        crate::error::ServerError::Io(std::io::Error::other(format!(
+            "worker task panicked: {err}"
+        )))
+    })?;
+    api_res.and(worker_res)
 }
 
 async fn serve_http(

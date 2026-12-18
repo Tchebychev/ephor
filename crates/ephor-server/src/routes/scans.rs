@@ -513,6 +513,7 @@ pub async fn ingest_scan(
     tx.commit().await?;
 
     if !idempotent_replay {
+        crate::observability::record_scan_ingested(format.as_str(), "accepted");
         let target_id = scan_run_id.to_string();
         let _ = audit::record_event(
             &state.pool,

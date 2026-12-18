@@ -39,6 +39,16 @@ ipnet = "2.11"
 jsonwebtoken = "9"
 ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-ring"] }
 openidconnect = { version = "4.1", default-features = false }
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = [
+    "trace",
+    "http-proto",
+    "reqwest-client",
+] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = [
+    "trace",
+    "rt-tokio",
+] }
 regex.workspace = true
 reqwest = { version = "0.13", default-features = false, features = [
     "rustls-no-provider",
@@ -77,6 +87,7 @@ tower-http = { version = "0.7", features = [
     "limit",
 ] }
 tracing = "0.1"
+tracing-opentelemetry = { version = "0.34", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 url = "2.5"
 utoipa = { version = "6.0", features = ["axum_extras", "chrono", "uuid"] }

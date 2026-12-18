@@ -20,14 +20,13 @@ use ephor_server::webhooks::{
 };
 use ephor_server::worker::{JobRegistry, WorkerConfig};
 use tokio_util::sync::CancellationToken;
-use tracing_subscriber::EnvFilter;
 use utoipa::OpenApi;
 
 #[allow(clippy::too_many_lines)]
 #[tokio::main]
 async fn main() -> ExitCode {
-    init_tracing();
     ephor_server::net::ensure_rustls_crypto_provider();
+    let _tracing_guard = ephor_server::observability::init_tracing();
 
     let cli = Cli::parse();
     let action = match cli.into_action() {
@@ -171,12 +170,4 @@ fn build_job_registry(
     ));
     register_gitlab_feedback_handler(&mut registry, gitlab_ctx);
     Arc::new(registry)
-}
-
-fn init_tracing() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .json()
-        .init();
 }

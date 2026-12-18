@@ -1,0 +1,25 @@
+ephor-server ({{ .Values.mode }} mode) has been deployed!
+
+1. Application Service:
+   Service: {{ include "ephor-server.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}
+   {{- if .Values.ingress.enabled }}
+   Ingress hosts:
+   {{- range .Values.ingress.hosts }}
+     - https://{{ .host }}
+   {{- end }}
+   {{- end }}
+
+{{- if .Values.metrics.enabled }}
+2. Internal Prometheus Metrics (NEVER exposed on public Ingress):
+   Service: {{ include "ephor-server.fullname" . }}-metrics.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.metrics.port }}/metrics
+{{- end }}
+
+{{- if .Values.postgresql.devBundled.enabled }}
+WARNING: `postgresql.devBundled.enabled=true` deploys a single-replica, ephemeral, NON-HA PostgreSQL
+instance intended strictly for development and evaluation. For production HA deployments, point
+`postgresql.existingSecret` or `secrets.existingSecret` to an external HA PostgreSQL cluster
+(e.g. CloudNativePG, Patroni, RDS, or Cloud SQL).
+{{- else if and (not .Values.postgresql.externalUrl) (not .Values.postgresql.existingSecret) (not .Values.secrets.existingSecret) }}
+ACTION REQUIRED: Provide an external PostgreSQL DATABASE_URL via `secrets.existingSecret`,
+`postgresql.existingSecret`, or `postgresql.externalUrl`.
+{{- end }}

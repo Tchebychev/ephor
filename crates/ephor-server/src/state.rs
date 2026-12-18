@@ -20,6 +20,7 @@ use crate::error::ServerResult;
 use crate::integrations::github::GitHubRuntime;
 use crate::integrations::gitlab::oidc::JwksCache;
 use crate::net::{OutboundHttpClient, OutboundHttpConfig, RedirectMode};
+use crate::observability::{global_metrics, MetricsRegistry};
 use crate::webhooks::DEFAULT_WEBHOOK_MAX_ATTEMPTS;
 
 /// Shared state cloned across HTTP request handlers.
@@ -65,6 +66,8 @@ pub struct AppState {
     pub outbound_http_base: OutboundHttpConfig,
     /// Shared in-memory JWKS cache for GitLab CI OIDC verification.
     pub jwks_cache: JwksCache,
+    /// Shared Prometheus metrics registry rendered on the internal `/metrics` listener.
+    pub metrics: Arc<MetricsRegistry>,
 }
 
 impl AppState {
@@ -131,6 +134,7 @@ impl AppState {
             github,
             outbound_http_base: config.outbound_http_config(),
             jwks_cache: JwksCache::new(),
+            metrics: global_metrics(),
         }
     }
 
@@ -169,6 +173,7 @@ impl AppState {
             github: GitHubRuntime::default(),
             outbound_http_base: OutboundHttpConfig::default(),
             jwks_cache: JwksCache::new(),
+            metrics: global_metrics(),
         }
     }
 

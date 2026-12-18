@@ -12,9 +12,9 @@ use crate::config::{
     ServerConfig, DEFAULT_BIND_ADDR, DEFAULT_BOOTSTRAP_ADMIN_NAME, DEFAULT_BOOTSTRAP_ORG_NAME,
     DEFAULT_BOOTSTRAP_ORG_SLUG, DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
     DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS, DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_DB_CONNECTIONS,
-    DEFAULT_MAX_INGESTION_BYTES, DEFAULT_SESSION_ABSOLUTE_TTL_SECS,
-    DEFAULT_SESSION_SLIDING_TTL_SECS, DEFAULT_WORKER_LEASE_TIMEOUT_SECS,
-    DEFAULT_WORKER_POLL_INTERVAL_MS,
+    DEFAULT_MAX_INGESTION_BYTES, DEFAULT_RETENTION_SWEEP_INTERVAL_SECS,
+    DEFAULT_SESSION_ABSOLUTE_TTL_SECS, DEFAULT_SESSION_SLIDING_TTL_SECS,
+    DEFAULT_WORKER_LEASE_TIMEOUT_SECS, DEFAULT_WORKER_POLL_INTERVAL_MS,
 };
 use crate::crypto::{KeyRing, DEFAULT_ROTATION_BATCH_SIZE};
 use crate::error::{ServerError, ServerResult};
@@ -107,6 +107,11 @@ pub struct ServeArgs {
     /// Address and port to listen on for HTTP API traffic.
     #[arg(long, env = "EPHOR_BIND", default_value_t = DEFAULT_BIND_ADDR)]
     pub bind: SocketAddr,
+
+    /// Address and port for the dedicated internal Prometheus `/metrics` listener
+    /// (default `0.0.0.0:9090`; pass `none` to disable).
+    #[arg(long, env = "EPHOR_METRICS_BIND", default_value = "0.0.0.0:9090")]
+    pub metrics_bind: String,
 
     /// Run embedded PostgreSQL migrations automatically on startup (dev/standalone).
     #[arg(long, env = "EPHOR_AUTO_MIGRATE", default_value_t = false)]
@@ -247,6 +252,14 @@ pub struct ServeArgs {
     )]
     pub worker_lease_timeout_secs: i64,
 
+    /// Interval in seconds between periodic PostgreSQL retention sweeps in workers.
+    #[arg(
+        long,
+        env = "EPHOR_RETENTION_SWEEP_INTERVAL_SECS",
+        default_value_t = DEFAULT_RETENTION_SWEEP_INTERVAL_SECS
+    )]
+    pub retention_sweep_interval_secs: u64,
+
     /// Optional active AEAD encryption key (`[key_id:]<base64-32-bytes>`) for integration & SSO/LDAP secrets.
     #[arg(long, env = "EPHOR_ENCRYPTION_KEY")]
     pub encryption_key: Option<String>,
@@ -310,6 +323,7 @@ impl fmt::Debug for ServeArgs {
         f.debug_struct("ServeArgs")
             .field("role", &self.role)
             .field("bind", &self.bind)
+            .field("metrics_bind", &self.metrics_bind)
             .field("auto_migrate", &self.auto_migrate)
             .field("enable_swagger_ui", &self.enable_swagger_ui)
             .field("bootstrap_org_slug", &self.bootstrap_org_slug)
@@ -339,6 +353,10 @@ impl fmt::Debug for ServeArgs {
             .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("worker_poll_interval_ms", &self.worker_poll_interval_ms)
             .field("worker_lease_timeout_secs", &self.worker_lease_timeout_secs)
+            .field(
+                "retention_sweep_interval_secs",
+                &self.retention_sweep_interval_secs,
+            )
             .field(
                 "encryption_key",
                 &self.encryption_key.as_ref().map(|_| "[REDACTED]"),
@@ -565,9 +583,12 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         args.encryption_keys.as_deref(),
     )?;
 
+    let metrics_bind = parse_metrics_bind(&args.metrics_bind)?;
+
     Ok(ServerConfig {
         role: args.role,
         bind: args.bind,
+        metrics_bind,
         database_url,
         auto_migrate: args.auto_migrate,
         enable_swagger_ui: args.enable_swagger_ui,
@@ -590,12 +611,29 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         max_ingestion_bytes: args.max_ingestion_bytes,
         worker_poll_interval: Duration::from_millis(args.worker_poll_interval_ms.max(10)),
         worker_lease_timeout_secs: args.worker_lease_timeout_secs,
+        retention_sweep_interval: Duration::from_secs(args.retention_sweep_interval_secs.max(1)),
         keyring,
         outbound_ssrf_policy,
         outbound_ca_cert_path,
         outbound_ca_certs_pem: Vec::new(),
         outbound_proxy: ProxyMode::Env,
         webhook_max_attempts: args.webhook_max_attempts,
+    })
+}
+
+fn parse_metrics_bind(raw: &str) -> ServerResult<Option<SocketAddr>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("off")
+        || trimmed.eq_ignore_ascii_case("disabled")
+    {
+        return Ok(None);
+    }
+    trimmed.parse::<SocketAddr>().map(Some).map_err(|err| {
+        ServerError::Config(format!(
+            "invalid --metrics-bind '{trimmed}': expected host:port or 'none' ({err})"
+        ))
     })
 }
 

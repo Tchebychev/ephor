@@ -33,6 +33,7 @@ use crate::integrations::gitlab::feedback::{
     register_gitlab_feedback_handler, GitLabPostScanHook, GitLabWorkerContext,
 };
 use crate::net::{OutboundHttpClient, ProxyMode, SsrfPolicy};
+use crate::observability::serve_metrics_on_listener;
 use crate::state::AppState;
 use crate::webhooks::{
     register_webhook_handlers, WebhookDeliveryContext, WebhookPostScanHook,
@@ -243,6 +244,8 @@ pub struct TestServerOptions {
     pub webhook_http_client: Option<OutboundHttpClient>,
     /// Maximum delivery attempts for outbound webhooks before moving to `dead_letter`.
     pub webhook_max_attempts: i32,
+    /// Spawn the dedicated internal Prometheus `/metrics` listener on an ephemeral loopback port (`127.0.0.1:0`).
+    pub enable_metrics_listener: bool,
 }
 
 impl fmt::Debug for TestServerOptions {
@@ -290,6 +293,7 @@ impl fmt::Debug for TestServerOptions {
                 &self.webhook_http_client.is_some(),
             )
             .field("webhook_max_attempts", &self.webhook_max_attempts)
+            .field("enable_metrics_listener", &self.enable_metrics_listener)
             .finish()
     }
 }
@@ -326,6 +330,7 @@ impl Default for TestServerOptions {
             outbound_proxy: Some(ProxyMode::Disabled),
             webhook_http_client: None,
             webhook_max_attempts: DEFAULT_WEBHOOK_MAX_ATTEMPTS,
+            enable_metrics_listener: false,
         }
     }
 }
@@ -337,9 +342,11 @@ pub struct TestServer {
     db: Option<TestDb>,
     addr: SocketAddr,
     base_url: String,
+    metrics_base_url: Option<String>,
     default_organization: Organization,
     shutdown: CancellationToken,
     server_task: Option<JoinHandle<()>>,
+    metrics_task: Option<JoinHandle<()>>,
     worker_task: Option<JoinHandle<()>>,
 }
 
@@ -422,6 +429,7 @@ impl TestServer {
         let worker_http_client = Arc::clone(&state.webhook_http_client);
         let worker_public_base_url = state.public_base_url.clone();
         let worker_webhook_max_attempts = state.webhook_max_attempts;
+        let metrics_registry = Arc::clone(&state.metrics);
         let router = app::build_router(state);
 
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -444,6 +452,29 @@ impl TestServer {
             })
             .await;
         });
+
+        let (metrics_base_url, metrics_task) = if options.enable_metrics_listener {
+            let metrics_listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("failed to bind ephemeral loopback metrics port");
+            let metrics_addr = metrics_listener
+                .local_addr()
+                .expect("bound metrics listener must have local address");
+            let metrics_pool = db.pool().clone();
+            let metrics_shutdown = shutdown.clone();
+            let handle = tokio::spawn(async move {
+                let _ = serve_metrics_on_listener(
+                    metrics_listener,
+                    metrics_pool,
+                    metrics_registry,
+                    metrics_shutdown,
+                )
+                .await;
+            });
+            (Some(format!("http://{metrics_addr}")), Some(handle))
+        } else {
+            (None, None)
+        };
 
         let worker_task = if options.run_worker {
             let worker_cfg = WorkerConfig {
@@ -495,9 +526,11 @@ impl TestServer {
             db: Some(db),
             addr,
             base_url,
+            metrics_base_url,
             default_organization,
             shutdown,
             server_task: Some(server_task),
+            metrics_task,
             worker_task,
         })
     }
@@ -505,6 +538,11 @@ impl TestServer {
     /// Returns the base HTTP URL (`http://127.0.0.1:<port>`).
     pub fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    /// Returns the dedicated internal Prometheus metrics base URL when enabled.
+    pub fn metrics_base_url(&self) -> Option<&str> {
+        self.metrics_base_url.as_deref()
     }
 
     /// Returns the bound loopback socket address.
@@ -539,6 +577,9 @@ impl TestServer {
         if let Some(task) = self.server_task.take() {
             let _ = task.await;
         }
+        if let Some(task) = self.metrics_task.take() {
+            let _ = task.await;
+        }
         if let Some(task) = self.worker_task.take() {
             let _ = task.await;
         }
@@ -552,6 +593,9 @@ impl Drop for TestServer {
     fn drop(&mut self) {
         self.shutdown.cancel();
         if let Some(task) = self.server_task.take() {
+            task.abort();
+        }
+        if let Some(task) = self.metrics_task.take() {
             task.abort();
         }
         if let Some(task) = self.worker_task.take() {

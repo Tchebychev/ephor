@@ -1,0 +1,19 @@
+apiVersion: v2
+name: ephor-server
+description: Self-hosted AppSec web platform and API for ephor (SAST, SCA, Secrets)
+type: application
+version: 0.3.0
+appVersion: "0.3.0"
+home: https://github.com/Tchebychev/ephor
+sources:
+  - https://github.com/Tchebychev/ephor
+keywords:
+  - appsec
+  - sast
+  - sca
+  - secrets
+  - security
+  - ephor
+maintainers:
+  - name: Tchebychev
+    url: https://github.com/Tchebychev/ephor
