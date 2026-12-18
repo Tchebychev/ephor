@@ -1,0 +1,57 @@
+[package]
+name = "ephor-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Self-hosted AppSec web platform and API for ephor (SAST, SCA, Secrets)."
+
+[lib]
+name = "ephor_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ephor-server"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { workspace = true, features = ["env"] }
+ephor-core.workspace = true
+ephor-engines.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { version = "0.9", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls",
+    "postgres",
+    "uuid",
+    "chrono",
+    "json",
+    "migrate",
+    "macros",
+] }
+thiserror.workspace = true
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net"] }
+tokio-util = "0.7"
+tower = "0.5"
+tower-http = { version = "0.7", features = [
+    "trace",
+    "cors",
+    "compression-gzip",
+    "decompression-gzip",
+    "limit",
+] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
+utoipa = { version = "6.0", features = ["axum_extras", "chrono", "uuid"] }
+utoipa-swagger-ui = { version = "10.0", features = ["axum", "vendored"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json", "charset", "http2"] }
+
+[lints]
+workspace = true
