@@ -99,3 +99,61 @@ fn parses_migrate_subcommand() {
         other @ Action::Serve(_) => panic!("expected Migrate action, got {other:?}"),
     }
 }
+
+#[test]
+fn parses_auth_and_bootstrap_admin_flags_and_redacts_secrets_in_debug() {
+    let cli = Cli::try_parse_from([
+        "ephor-server",
+        "serve",
+        "--database-url",
+        "postgres://postgres@127.0.0.1:5432/ephor",
+        "--bootstrap-admin-email",
+        "admin@acme.test",
+        "--bootstrap-admin-password",
+        "Sup3r-Secret-Bootstrap!",
+        "--local-auth-enabled",
+        "false",
+        "--break-glass-enabled",
+        "true",
+        "--session-cookie-secure",
+        "false",
+        "--session-sliding-ttl-secs",
+        "3600",
+        "--session-absolute-ttl-secs",
+        "7200",
+    ])
+    .expect("auth flags should parse");
+
+    let resolved = cli.into_action().expect("action should resolve");
+    match resolved {
+        Action::Serve(cfg) => {
+            assert!(!cfg.local_auth_enabled);
+            assert!(cfg.break_glass_enabled);
+            assert!(!cfg.session_cookie_secure);
+            assert_eq!(
+                cfg.bootstrap_admin_email.as_deref(),
+                Some("admin@acme.test")
+            );
+            let debug_output = format!("{cfg:?}");
+            assert!(
+                !debug_output.contains("Sup3r-Secret-Bootstrap!"),
+                "ServerConfig Debug must redact bootstrap_admin_password"
+            );
+        }
+        other @ Action::Migrate { .. } => panic!("expected Serve action, got {other:?}"),
+    }
+
+    // Setting email without password must fail validation.
+    let partial = Cli::try_parse_from([
+        "ephor-server",
+        "--database-url",
+        "postgres://postgres@127.0.0.1:5432/ephor",
+        "--bootstrap-admin-email",
+        "admin@acme.test",
+    ])
+    .expect("partial args parse");
+    assert!(
+        partial.into_action().is_err(),
+        "bootstrap admin email without password must be rejected"
+    );
+}

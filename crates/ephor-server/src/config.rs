@@ -1,5 +1,6 @@
 //! Runtime configuration types for `ephor-server`.
 
+use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
@@ -37,6 +38,9 @@ pub const DEFAULT_BOOTSTRAP_ORG_SLUG: &str = "default";
 /// Default display name for the bootstrapped `Organization`.
 pub const DEFAULT_BOOTSTRAP_ORG_NAME: &str = "Default Organization";
 
+/// Default display name for the bootstrapped `Admin` account.
+pub const DEFAULT_BOOTSTRAP_ADMIN_NAME: &str = "Bootstrap Admin";
+
 /// Default maximum connections in the PostgreSQL pool.
 pub const DEFAULT_MAX_DB_CONNECTIONS: u32 = 16;
 
@@ -49,8 +53,21 @@ pub const DEFAULT_WORKER_POLL_INTERVAL_MS: u64 = 500;
 /// Default worker job lease timeout in seconds before stale `running` jobs are reclaimed.
 pub const DEFAULT_WORKER_LEASE_TIMEOUT_SECS: i64 = 300;
 
+/// Default sliding session TTL in seconds (8 hours).
+pub const DEFAULT_SESSION_SLIDING_TTL_SECS: u64 = 8 * 60 * 60;
+
+/// Default hard absolute session TTL in seconds (24 hours).
+pub const DEFAULT_SESSION_ABSOLUTE_TTL_SECS: u64 = 24 * 60 * 60;
+
+/// Default maximum failed login attempts per IP/email inside the rate-limit window.
+pub const DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS: u32 = 10;
+
+/// Default anti-bruteforce login rate-limit window in seconds.
+pub const DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS: u64 = 60;
+
 /// Validated configuration for running `ephor-server` in `serve` mode.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ServerConfig {
     /// Process role (`all`, `api`, or `worker`).
     pub role: Role,
@@ -66,6 +83,28 @@ pub struct ServerConfig {
     pub bootstrap_org_slug: String,
     /// Display name of the default `Organization` created idempotently on startup.
     pub bootstrap_org_name: String,
+    /// Optional email of the bootstrap `Admin` account created idempotently on startup.
+    pub bootstrap_admin_email: Option<String>,
+    /// Optional initial password of the bootstrap `Admin` account (hashed via Argon2id).
+    pub bootstrap_admin_password: Option<String>,
+    /// Display name of the bootstrap `Admin` account.
+    pub bootstrap_admin_name: String,
+    /// Whether normal local email+password logins are enabled (`true` by default).
+    pub local_auth_enabled: bool,
+    /// Whether designated break-glass accounts may log in when `local_auth_enabled` is `false`.
+    pub break_glass_enabled: bool,
+    /// Set the `Secure` attribute on session cookies (`true` for TLS production, `false` for HTTP dev).
+    pub session_cookie_secure: bool,
+    /// Sliding session expiration duration refreshed on activity.
+    pub session_sliding_ttl: Duration,
+    /// Absolute maximum session lifetime regardless of activity.
+    pub session_absolute_ttl: Duration,
+    /// Maximum failed local login attempts allowed per IP/email inside [`Self::login_rate_limit_window`].
+    pub login_rate_limit_max_attempts: u32,
+    /// Sliding window for login anti-bruteforce rate limiting.
+    pub login_rate_limit_window: Duration,
+    /// Optional canonical public base URL (e.g. `https://ephor.example.com`) for CSRF `Origin` checks.
+    pub public_base_url: Option<String>,
     /// Maximum PostgreSQL pool connections.
     pub max_db_connections: u32,
     /// Maximum HTTP request body size in bytes.
@@ -74,6 +113,41 @@ pub struct ServerConfig {
     pub worker_poll_interval: Duration,
     /// Seconds after which a `running` job whose worker disappeared may be reclaimed.
     pub worker_lease_timeout_secs: i64,
+}
+
+impl fmt::Debug for ServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerConfig")
+            .field("role", &self.role)
+            .field("bind", &self.bind)
+            .field("database_url", &"[REDACTED]")
+            .field("auto_migrate", &self.auto_migrate)
+            .field("enable_swagger_ui", &self.enable_swagger_ui)
+            .field("bootstrap_org_slug", &self.bootstrap_org_slug)
+            .field("bootstrap_org_name", &self.bootstrap_org_name)
+            .field("bootstrap_admin_email", &self.bootstrap_admin_email)
+            .field(
+                "bootstrap_admin_password",
+                &self.bootstrap_admin_password.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("bootstrap_admin_name", &self.bootstrap_admin_name)
+            .field("local_auth_enabled", &self.local_auth_enabled)
+            .field("break_glass_enabled", &self.break_glass_enabled)
+            .field("session_cookie_secure", &self.session_cookie_secure)
+            .field("session_sliding_ttl", &self.session_sliding_ttl)
+            .field("session_absolute_ttl", &self.session_absolute_ttl)
+            .field(
+                "login_rate_limit_max_attempts",
+                &self.login_rate_limit_max_attempts,
+            )
+            .field("login_rate_limit_window", &self.login_rate_limit_window)
+            .field("public_base_url", &self.public_base_url)
+            .field("max_db_connections", &self.max_db_connections)
+            .field("max_body_bytes", &self.max_body_bytes)
+            .field("worker_poll_interval", &self.worker_poll_interval)
+            .field("worker_lease_timeout_secs", &self.worker_lease_timeout_secs)
+            .finish()
+    }
 }
 
 impl ServerConfig {
@@ -87,6 +161,17 @@ impl ServerConfig {
             enable_swagger_ui: false,
             bootstrap_org_slug: DEFAULT_BOOTSTRAP_ORG_SLUG.to_string(),
             bootstrap_org_name: DEFAULT_BOOTSTRAP_ORG_NAME.to_string(),
+            bootstrap_admin_email: None,
+            bootstrap_admin_password: None,
+            bootstrap_admin_name: DEFAULT_BOOTSTRAP_ADMIN_NAME.to_string(),
+            local_auth_enabled: true,
+            break_glass_enabled: true,
+            session_cookie_secure: true,
+            session_sliding_ttl: Duration::from_secs(DEFAULT_SESSION_SLIDING_TTL_SECS),
+            session_absolute_ttl: Duration::from_secs(DEFAULT_SESSION_ABSOLUTE_TTL_SECS),
+            login_rate_limit_max_attempts: DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
+            login_rate_limit_window: Duration::from_secs(DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS),
+            public_base_url: None,
             max_db_connections: DEFAULT_MAX_DB_CONNECTIONS,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             worker_poll_interval: Duration::from_millis(DEFAULT_WORKER_POLL_INTERVAL_MS),

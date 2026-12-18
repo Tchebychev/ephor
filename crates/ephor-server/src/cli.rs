@@ -1,15 +1,18 @@
 //! Command-line interface for `ephor-server`.
 
+use std::fmt;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgAction, Args, Parser, Subcommand};
 
 pub use crate::config::Role;
 use crate::config::{
-    ServerConfig, DEFAULT_BIND_ADDR, DEFAULT_BOOTSTRAP_ORG_NAME, DEFAULT_BOOTSTRAP_ORG_SLUG,
-    DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_DB_CONNECTIONS, DEFAULT_WORKER_LEASE_TIMEOUT_SECS,
-    DEFAULT_WORKER_POLL_INTERVAL_MS,
+    ServerConfig, DEFAULT_BIND_ADDR, DEFAULT_BOOTSTRAP_ADMIN_NAME, DEFAULT_BOOTSTRAP_ORG_NAME,
+    DEFAULT_BOOTSTRAP_ORG_SLUG, DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
+    DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS, DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_DB_CONNECTIONS,
+    DEFAULT_SESSION_ABSOLUTE_TTL_SECS, DEFAULT_SESSION_SLIDING_TTL_SECS,
+    DEFAULT_WORKER_LEASE_TIMEOUT_SECS, DEFAULT_WORKER_POLL_INTERVAL_MS,
 };
 use crate::error::{ServerError, ServerResult};
 
@@ -35,6 +38,7 @@ pub struct Cli {
 }
 
 /// Supported subcommands of `ephor-server`.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Start the HTTP API server and/or background worker loop.
@@ -44,7 +48,8 @@ pub enum Command {
 }
 
 /// Flags controlling `ephor-server` runtime serving behavior.
-#[derive(Debug, Clone, Args)]
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Clone, Args)]
 pub struct ServeArgs {
     /// Operational role (`all`, `api`, or `worker`).
     #[arg(long, value_enum, env = "EPHOR_ROLE", default_value_t = Role::All)]
@@ -78,6 +83,85 @@ pub struct ServeArgs {
     )]
     pub bootstrap_org_name: String,
 
+    /// Optional email for the bootstrap `Admin` user created idempotently on startup.
+    #[arg(long, env = "EPHOR_BOOTSTRAP_ADMIN_EMAIL")]
+    pub bootstrap_admin_email: Option<String>,
+
+    /// Optional initial password for the bootstrap `Admin` user (hashed with Argon2id).
+    #[arg(long, env = "EPHOR_BOOTSTRAP_ADMIN_PASSWORD")]
+    pub bootstrap_admin_password: Option<String>,
+
+    /// Display name for the bootstrap `Admin` user.
+    #[arg(
+        long,
+        env = "EPHOR_BOOTSTRAP_ADMIN_NAME",
+        default_value = DEFAULT_BOOTSTRAP_ADMIN_NAME
+    )]
+    pub bootstrap_admin_name: String,
+
+    /// Enable standard local email+password authentication (`true` or `false`).
+    #[arg(
+        long,
+        env = "EPHOR_LOCAL_AUTH_ENABLED",
+        default_value_t = true,
+        action = ArgAction::Set
+    )]
+    pub local_auth_enabled: bool,
+
+    /// Allow designated break-glass local accounts to sign in when `--local-auth-enabled=false`.
+    #[arg(
+        long,
+        env = "EPHOR_BREAK_GLASS_ENABLED",
+        default_value_t = true,
+        action = ArgAction::Set
+    )]
+    pub break_glass_enabled: bool,
+
+    /// Emit `Secure` attribute on session cookies (`true` for TLS prod, `false` for HTTP dev).
+    #[arg(
+        long,
+        env = "EPHOR_SESSION_COOKIE_SECURE",
+        default_value_t = true,
+        action = ArgAction::Set
+    )]
+    pub session_cookie_secure: bool,
+
+    /// Sliding session expiration duration in seconds.
+    #[arg(
+        long,
+        env = "EPHOR_SESSION_SLIDING_TTL_SECS",
+        default_value_t = DEFAULT_SESSION_SLIDING_TTL_SECS
+    )]
+    pub session_sliding_ttl_secs: u64,
+
+    /// Hard absolute session lifetime in seconds.
+    #[arg(
+        long,
+        env = "EPHOR_SESSION_ABSOLUTE_TTL_SECS",
+        default_value_t = DEFAULT_SESSION_ABSOLUTE_TTL_SECS
+    )]
+    pub session_absolute_ttl_secs: u64,
+
+    /// Maximum failed local login attempts per IP/email inside the rate-limit window.
+    #[arg(
+        long,
+        env = "EPHOR_LOGIN_RATE_LIMIT_MAX_ATTEMPTS",
+        default_value_t = DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS
+    )]
+    pub login_rate_limit_max_attempts: u32,
+
+    /// Anti-bruteforce login rate-limit window in seconds.
+    #[arg(
+        long,
+        env = "EPHOR_LOGIN_RATE_LIMIT_WINDOW_SECS",
+        default_value_t = DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS
+    )]
+    pub login_rate_limit_window_secs: u64,
+
+    /// Optional canonical public base URL (e.g. `https://ephor.example.com`) for CSRF `Origin` checks.
+    #[arg(long, env = "EPHOR_PUBLIC_BASE_URL")]
+    pub public_base_url: Option<String>,
+
     /// Maximum PostgreSQL pool connections.
     #[arg(
         long,
@@ -103,7 +187,44 @@ pub struct ServeArgs {
     pub worker_lease_timeout_secs: i64,
 }
 
+impl fmt::Debug for ServeArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServeArgs")
+            .field("role", &self.role)
+            .field("bind", &self.bind)
+            .field("auto_migrate", &self.auto_migrate)
+            .field("enable_swagger_ui", &self.enable_swagger_ui)
+            .field("bootstrap_org_slug", &self.bootstrap_org_slug)
+            .field("bootstrap_org_name", &self.bootstrap_org_name)
+            .field("bootstrap_admin_email", &self.bootstrap_admin_email)
+            .field(
+                "bootstrap_admin_password",
+                &self.bootstrap_admin_password.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("bootstrap_admin_name", &self.bootstrap_admin_name)
+            .field("local_auth_enabled", &self.local_auth_enabled)
+            .field("break_glass_enabled", &self.break_glass_enabled)
+            .field("session_cookie_secure", &self.session_cookie_secure)
+            .field("session_sliding_ttl_secs", &self.session_sliding_ttl_secs)
+            .field("session_absolute_ttl_secs", &self.session_absolute_ttl_secs)
+            .field(
+                "login_rate_limit_max_attempts",
+                &self.login_rate_limit_max_attempts,
+            )
+            .field(
+                "login_rate_limit_window_secs",
+                &self.login_rate_limit_window_secs,
+            )
+            .field("public_base_url", &self.public_base_url)
+            .field("max_db_connections", &self.max_db_connections)
+            .field("worker_poll_interval_ms", &self.worker_poll_interval_ms)
+            .field("worker_lease_timeout_secs", &self.worker_lease_timeout_secs)
+            .finish()
+    }
+}
+
 /// Resolved executable action parsed from [`Cli`].
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Start the server with validated configuration.
@@ -157,6 +278,25 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         ));
     }
 
+    let bootstrap_admin_email = args
+        .bootstrap_admin_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let bootstrap_admin_password = args
+        .bootstrap_admin_password
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    if bootstrap_admin_email.is_some() != bootstrap_admin_password.is_some() {
+        return Err(ServerError::Config(
+            "--bootstrap-admin-email and --bootstrap-admin-password must both be set together"
+                .to_string(),
+        ));
+    }
+
     if args.max_db_connections == 0 {
         return Err(ServerError::Config(
             "--max-db-connections must be greater than zero".to_string(),
@@ -169,6 +309,31 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         ));
     }
 
+    if args.session_sliding_ttl_secs == 0 || args.session_absolute_ttl_secs == 0 {
+        return Err(ServerError::Config(
+            "session TTL values must be greater than zero".to_string(),
+        ));
+    }
+
+    if args.session_sliding_ttl_secs > args.session_absolute_ttl_secs {
+        return Err(ServerError::Config(
+            "--session-sliding-ttl-secs must not exceed --session-absolute-ttl-secs".to_string(),
+        ));
+    }
+
+    if args.login_rate_limit_max_attempts == 0 || args.login_rate_limit_window_secs == 0 {
+        return Err(ServerError::Config(
+            "login rate limit settings must be greater than zero".to_string(),
+        ));
+    }
+
+    let public_base_url = args
+        .public_base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
     Ok(ServerConfig {
         role: args.role,
         bind: args.bind,
@@ -177,6 +342,17 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         enable_swagger_ui: args.enable_swagger_ui,
         bootstrap_org_slug,
         bootstrap_org_name,
+        bootstrap_admin_email,
+        bootstrap_admin_password,
+        bootstrap_admin_name: args.bootstrap_admin_name.trim().to_string(),
+        local_auth_enabled: args.local_auth_enabled,
+        break_glass_enabled: args.break_glass_enabled,
+        session_cookie_secure: args.session_cookie_secure,
+        session_sliding_ttl: Duration::from_secs(args.session_sliding_ttl_secs),
+        session_absolute_ttl: Duration::from_secs(args.session_absolute_ttl_secs),
+        login_rate_limit_max_attempts: args.login_rate_limit_max_attempts,
+        login_rate_limit_window: Duration::from_secs(args.login_rate_limit_window_secs),
+        public_base_url,
         max_db_connections: args.max_db_connections,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         worker_poll_interval: Duration::from_millis(args.worker_poll_interval_ms.max(10)),

@@ -1,8 +1,16 @@
 //! Shared application state passed into `axum` handlers.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use sqlx::PgPool;
 
-use crate::config::{ServerConfig, DEFAULT_MAX_BODY_BYTES};
+use crate::auth::rate_limit::LoginRateLimiter;
+use crate::auth::{AuthModeStatus, LocalAuthProvider};
+use crate::config::{
+    ServerConfig, DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS, DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS,
+    DEFAULT_MAX_BODY_BYTES, DEFAULT_SESSION_ABSOLUTE_TTL_SECS, DEFAULT_SESSION_SLIDING_TTL_SECS,
+};
 use crate::db::Organization;
 
 /// Shared state cloned across HTTP request handlers.
@@ -16,6 +24,18 @@ pub struct AppState {
     pub max_body_bytes: usize,
     /// Bootstrapped default `Organization` for this instance.
     pub default_organization: Organization,
+    /// Built-in local Argon2id authentication provider.
+    pub local_auth: Arc<LocalAuthProvider>,
+    /// Anti-bruteforce login rate limiter.
+    pub login_rate_limiter: Arc<LoginRateLimiter>,
+    /// Whether session cookies emit the `Secure` attribute.
+    pub session_cookie_secure: bool,
+    /// Sliding session expiration duration.
+    pub session_sliding_ttl: Duration,
+    /// Hard maximum session duration.
+    pub session_absolute_ttl: Duration,
+    /// Optional canonical public base URL for CSRF `Origin` checks.
+    pub public_base_url: Option<String>,
 }
 
 impl AppState {
@@ -30,16 +50,50 @@ impl AppState {
             enable_swagger_ui: config.enable_swagger_ui,
             max_body_bytes: config.max_body_bytes,
             default_organization,
+            local_auth: Arc::new(LocalAuthProvider {
+                local_auth_enabled: config.local_auth_enabled,
+                break_glass_enabled: config.break_glass_enabled,
+            }),
+            login_rate_limiter: Arc::new(LoginRateLimiter::new(
+                config.login_rate_limit_max_attempts,
+                config.login_rate_limit_window,
+            )),
+            session_cookie_secure: config.session_cookie_secure,
+            session_sliding_ttl: config.session_sliding_ttl,
+            session_absolute_ttl: config.session_absolute_ttl,
+            public_base_url: config.public_base_url.clone(),
         }
     }
 
-    /// Constructs [`AppState`] with standard body limits for programmatic callers and tests.
+    /// Constructs [`AppState`] with standard defaults for programmatic callers and tests.
     pub fn new(pool: PgPool, default_organization: Organization, enable_swagger_ui: bool) -> Self {
         Self {
             pool,
             enable_swagger_ui,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             default_organization,
+            local_auth: Arc::new(LocalAuthProvider {
+                local_auth_enabled: true,
+                break_glass_enabled: true,
+            }),
+            login_rate_limiter: Arc::new(LoginRateLimiter::new(
+                DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
+                Duration::from_secs(DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS),
+            )),
+            session_cookie_secure: false,
+            session_sliding_ttl: Duration::from_secs(DEFAULT_SESSION_SLIDING_TTL_SECS),
+            session_absolute_ttl: Duration::from_secs(DEFAULT_SESSION_ABSOLUTE_TTL_SECS),
+            public_base_url: None,
+        }
+    }
+
+    /// Returns the currently active authentication modes exposed via `/api/v1/auth/modes` & `/me`.
+    pub fn auth_modes(&self) -> AuthModeStatus {
+        AuthModeStatus {
+            local_auth_enabled: self.local_auth.local_auth_enabled,
+            break_glass_enabled: self.local_auth.break_glass_enabled,
+            oidc_enabled: false,
+            ldap_enabled: false,
         }
     }
 }
