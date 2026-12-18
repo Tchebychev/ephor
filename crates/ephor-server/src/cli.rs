@@ -244,6 +244,26 @@ pub struct ServeArgs {
         default_value_t = DEFAULT_WORKER_LEASE_TIMEOUT_SECS
     )]
     pub worker_lease_timeout_secs: i64,
+
+    /// Optional active AEAD encryption key (`[key_id:]<base64-32-bytes>`) for integration secrets.
+    #[arg(long, env = "EPHOR_ENCRYPTION_KEY")]
+    pub encryption_key: Option<String>,
+
+    /// Optional comma-separated AEAD encryption/decryption keys (`v2:<b64>,v1:<b64>`).
+    #[arg(long, env = "EPHOR_ENCRYPTION_KEYS")]
+    pub encryption_keys: Option<String>,
+
+    /// Optional comma-separated private CIDRs allowlisted for outbound SCM/OIDC/webhook calls.
+    #[arg(long, env = "EPHOR_OUTBOUND_ALLOWED_CIDRS", value_delimiter = ',')]
+    pub outbound_allowed_cidrs: Vec<String>,
+
+    /// Optional comma-separated exact hostnames (`host` or `host:port`) allowlisted for outbound calls.
+    #[arg(long, env = "EPHOR_OUTBOUND_ALLOWED_HOSTS", value_delimiter = ',')]
+    pub outbound_allowed_hosts: Vec<String>,
+
+    /// Optional PEM CA certificate bundle file trusted for outbound HTTPS calls (e.g. GHES private PKI).
+    #[arg(long, env = "EPHOR_OUTBOUND_CA_BUNDLE")]
+    pub outbound_ca_bundle: Option<PathBuf>,
 }
 
 impl fmt::Debug for ServeArgs {
@@ -280,6 +300,17 @@ impl fmt::Debug for ServeArgs {
             .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("worker_poll_interval_ms", &self.worker_poll_interval_ms)
             .field("worker_lease_timeout_secs", &self.worker_lease_timeout_secs)
+            .field(
+                "encryption_key",
+                &self.encryption_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "encryption_keys",
+                &self.encryption_keys.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("outbound_allowed_cidrs", &self.outbound_allowed_cidrs)
+            .field("outbound_allowed_hosts", &self.outbound_allowed_hosts)
+            .field("outbound_ca_bundle", &self.outbound_ca_bundle)
             .finish()
     }
 }
@@ -360,6 +391,7 @@ impl Cli {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<ServerConfig> {
     let bootstrap_org_slug = args.bootstrap_org_slug.trim().to_string();
     if bootstrap_org_slug.is_empty() {
@@ -439,7 +471,41 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
 
     let web_dir = args.web_dir.clone().filter(|p| !p.as_os_str().is_empty());
 
-    Ok(ServerConfig {
+    let has_enc = args
+        .encryption_key
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || args
+            .encryption_keys
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+    let encryption_keyring = if has_enc {
+        Some(KeyRing::from_config(
+            args.encryption_key.as_deref(),
+            args.encryption_keys.as_deref(),
+        )?)
+    } else {
+        None
+    };
+
+    let outbound_allowed_cidrs: Vec<String> = args
+        .outbound_allowed_cidrs
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let outbound_allowed_hosts: Vec<String> = args
+        .outbound_allowed_hosts
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let outbound_ca_bundle_path = args
+        .outbound_ca_bundle
+        .clone()
+        .filter(|p| !p.as_os_str().is_empty());
+
+    let cfg = ServerConfig {
         role: args.role,
         bind: args.bind,
         database_url,
@@ -464,5 +530,14 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         max_ingestion_bytes: args.max_ingestion_bytes,
         worker_poll_interval: Duration::from_millis(args.worker_poll_interval_ms.max(10)),
         worker_lease_timeout_secs: args.worker_lease_timeout_secs,
-    })
+        encryption_keyring,
+        outbound_allowed_cidrs,
+        outbound_allowed_hosts,
+        outbound_ca_bundle_path,
+    };
+
+    // Validate outbound SSRF allowlists eagerly on startup so invalid CIDRs/hosts fail fast.
+    let _ = cfg.build_ssrf_policy()?;
+
+    Ok(cfg)
 }

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::error::Error as StdError;
+use std::fmt;
 use std::io::Read;
 use std::str::FromStr;
 
@@ -30,18 +31,33 @@ use crate::ingestion::{
     QualityGateStatus, ScanFormat, ScanRunMode, ScanRunStatus, INGEST_SCAN_MAX_ATTEMPTS,
     JOB_TYPE_INGEST_SCAN,
 };
+use crate::integrations::github::oidc::{
+    authorize_or_auto_provision_project, looks_like_jwt, verify_github_oidc_token,
+};
 use crate::rbac::{require_project_role, RbacRole};
 use crate::routes::projects::find_project;
 use crate::state::AppState;
 
-/// Authenticated caller on scan ingestion / status endpoints: either a scoped Bearer API token
-/// or a browser `AuthenticatedSession`.
-#[derive(Debug, Clone)]
+/// Authenticated caller on scan ingestion / status endpoints: a scoped Bearer API token,
+/// a keyless GitHub Actions OIDC JWT (`eyJ...`), or a browser `AuthenticatedSession`.
+#[derive(Clone)]
 pub enum IngestionPrincipal {
     /// Machine-to-machine `Organization`- or `Project`-scoped API token.
     ApiToken(AuthenticatedApiToken),
+    /// Keyless CI OIDC Bearer JWT (validated against org-configured GitHub OIDC installations).
+    OidcJwt(String),
     /// Authenticated human browser session.
     Session(AuthenticatedSession),
+}
+
+impl fmt::Debug for IngestionPrincipal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ApiToken(token) => f.debug_tuple("ApiToken").field(token).finish(),
+            Self::OidcJwt(_) => f.debug_tuple("OidcJwt").field(&"[REDACTED]").finish(),
+            Self::Session(session) => f.debug_tuple("Session").field(session).finish(),
+        }
+    }
 }
 
 impl IngestionPrincipal {
@@ -62,6 +78,9 @@ impl IngestionPrincipal {
                     ))
                 }
             }
+            Self::OidcJwt(_) => Err(ApiError::unauthorized(
+                "OIDC JWT must be verified against organization configuration",
+            )),
             Self::Session(session) => {
                 require_project_role(
                     pool,
@@ -78,7 +97,7 @@ impl IngestionPrincipal {
 
     fn actor_user_id(&self) -> Option<Uuid> {
         match self {
-            Self::ApiToken(_) => None,
+            Self::ApiToken(_) | Self::OidcJwt(_) => None,
             Self::Session(session) => Some(session.user.id),
         }
     }
@@ -86,6 +105,7 @@ impl IngestionPrincipal {
     fn actor_label(&self) -> String {
         match self {
             Self::ApiToken(token) => format!("token:{}:{}", token.name, token.token_prefix),
+            Self::OidcJwt(_) => "github-oidc".to_string(),
             Self::Session(session) => session.user.email.clone(),
         }
     }
@@ -109,6 +129,9 @@ impl FromRequestParts<AppState> for IngestionPrincipal {
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
                 .ok_or_else(|| ApiError::unauthorized("invalid Authorization header scheme"))?;
+            if looks_like_jwt(raw_token) {
+                return Ok(Self::OidcJwt(raw_token.to_string()));
+            }
             let verified = verify_bearer_token(&state.pool, raw_token).await?;
             return Ok(Self::ApiToken(verified));
         }
@@ -118,7 +141,7 @@ impl FromRequestParts<AppState> for IngestionPrincipal {
         }
 
         Err(ApiError::unauthorized(
-            "authentication required (Bearer API token or active session)",
+            "authentication required (Bearer API token, CI OIDC JWT, or active session)",
         ))
     }
 }
@@ -279,10 +302,27 @@ pub async fn ingest_scan(
     body: Body,
 ) -> ApiResult<(StatusCode, Json<IngestScanAcceptedResponse>)> {
     let org = db::find_organization(&state.pool, &org_ref).await?;
-    let project = find_project(&state.pool, org.id, &project_ref).await?;
-    principal
-        .authorize_project(&state.pool, org.id, project.id, RbacRole::Developer)
-        .await?;
+    let (project, actor_user_id, actor_label, oidc_claims) =
+        if let IngestionPrincipal::OidcJwt(raw_jwt) = &principal {
+            let verified =
+                verify_github_oidc_token(&state.pool, &state.github, org.id, raw_jwt).await?;
+            let project =
+                authorize_or_auto_provision_project(&state.pool, &org, &project_ref, &verified)
+                    .await?;
+            let label = verified.actor_label();
+            (project, None, label, Some(verified.claims))
+        } else {
+            let project = find_project(&state.pool, org.id, &project_ref).await?;
+            principal
+                .authorize_project(&state.pool, org.id, project.id, RbacRole::Developer)
+                .await?;
+            (
+                project,
+                principal.actor_user_id(),
+                principal.actor_label(),
+                None,
+            )
+        };
 
     let explicit_query_format = query
         .format
@@ -310,25 +350,40 @@ pub async fn ingest_scan(
         &report_value,
     )?;
 
-    let commit_sha = resolve_commit_sha(&headers, envelope_ctx.commit_sha.as_deref())?;
+    let commit_sha = resolve_commit_sha(
+        &headers,
+        envelope_ctx
+            .commit_sha
+            .as_deref()
+            .or_else(|| oidc_claims.as_ref().and_then(|c| c.sha.as_deref())),
+    )?;
     let mode = resolve_mode(&headers, envelope_ctx.mode)?;
     let pr_number = resolve_pr_number(&headers, envelope_ctx.pr_number)?;
     let ref_name = resolve_ref_name(
         &headers,
-        envelope_ctx.ref_name.as_deref(),
+        envelope_ctx
+            .ref_name
+            .as_deref()
+            .or_else(|| oidc_claims.as_ref().and_then(|c| c.git_ref.as_deref())),
         pr_number,
         &project.default_branch,
     )?;
     let pr_base_branch = resolve_pr_base_branch(
         &headers,
-        envelope_ctx.pr_base_branch.as_deref(),
+        envelope_ctx
+            .pr_base_branch
+            .as_deref()
+            .or_else(|| oidc_claims.as_ref().and_then(|c| c.base_ref.as_deref())),
         pr_number,
         &project.default_branch,
     )?;
     let ci_run_id = resolve_optional_header_or_ctx(
         &headers,
         "x-ephor-ci-run-id",
-        envelope_ctx.ci_run_id.as_deref(),
+        envelope_ctx
+            .ci_run_id
+            .as_deref()
+            .or_else(|| oidc_claims.as_ref().and_then(|c| c.run_id.as_deref())),
         256,
         "ci_run_id",
     )?;
@@ -406,13 +461,12 @@ pub async fn ingest_scan(
     tx.commit().await?;
 
     if !idempotent_replay {
-        let actor_label = principal.actor_label();
         let target_id = scan_run_id.to_string();
         let _ = audit::record_event(
             &state.pool,
             AuditEvent {
                 organization_id: org.id,
-                actor_user_id: principal.actor_user_id(),
+                actor_user_id,
                 actor_label: &actor_label,
                 action: "scan.ingested",
                 target_type: "scan_run",
@@ -493,14 +547,36 @@ pub async fn get_scan_run(
 
     let row = row.ok_or_else(|| ApiError::not_found(format!("scan_run '{scan_id}' not found")))?;
 
-    principal
-        .authorize_project(
-            &state.pool,
-            row.organization_id,
-            row.project_id,
-            RbacRole::Viewer,
-        )
-        .await?;
+    match &principal {
+        IngestionPrincipal::OidcJwt(raw_jwt) => {
+            let verified =
+                verify_github_oidc_token(&state.pool, &state.github, row.organization_id, raw_jwt)
+                    .await?;
+            let linked_repo: Option<(Uuid, i64)> = sqlx::query_as(
+                "SELECT installation_id, repository_id
+                 FROM github_project_links
+                 WHERE project_id = $1",
+            )
+            .bind(row.project_id)
+            .fetch_optional(&state.pool)
+            .await?;
+            if linked_repo != Some((verified.installation_uuid, verified.claims.repository_id)) {
+                return Err(ApiError::forbidden(
+                    "OIDC token is not authorized to inspect this scan_run",
+                ));
+            }
+        }
+        _ => {
+            principal
+                .authorize_project(
+                    &state.pool,
+                    row.organization_id,
+                    row.project_id,
+                    RbacRole::Viewer,
+                )
+                .await?;
+        }
+    }
 
     let mode = ScanRunMode::from_str(&row.mode).map_err(ApiError::internal)?;
     let format = ScanFormat::from_str(&row.format).map_err(ApiError::internal)?;

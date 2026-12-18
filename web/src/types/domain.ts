@@ -17,12 +17,22 @@ export type AuthMeResponse = components["schemas"]["AuthMeResponse"];
 export type AuthMethod = components["schemas"]["AuthMethod"];
 export type AuthModeStatus = components["schemas"]["AuthModeStatus"];
 export type CreateApiTokenRequest = components["schemas"]["CreateApiTokenRequest"];
+export type CreateGitHubInstallationRequest =
+  components["schemas"]["CreateGitHubInstallationRequest"];
 export type CreateLocalUserRequest = components["schemas"]["CreateLocalUserRequest"];
 export type CreateOrganizationRequest = components["schemas"]["CreateOrganizationRequest"];
 export type CreateProjectRequest = components["schemas"]["CreateProjectRequest"];
 export type CreateTeamRequest = components["schemas"]["CreateTeamRequest"];
 export type CreatedApiTokenResponse = components["schemas"]["CreatedApiTokenResponse"];
 export type EffectiveAlertBucket = components["schemas"]["EffectiveAlertBucket"];
+export type GitHubImportableRepoResponse = components["schemas"]["GitHubImportableRepoResponse"];
+export type GitHubInstallationResponse = components["schemas"]["GitHubInstallationResponse"];
+export type GitHubProjectLinkResponse = components["schemas"]["GitHubProjectLinkResponse"];
+export type ImportGitHubRepoItem = components["schemas"]["ImportGitHubRepoItem"];
+export type ImportGitHubRepositoriesRequest =
+  components["schemas"]["ImportGitHubRepositoriesRequest"];
+export type ImportGitHubRepositoriesResponse =
+  components["schemas"]["ImportGitHubRepositoriesResponse"];
 export type LoginRequest = components["schemas"]["LoginRequest"];
 export type Organization = components["schemas"]["Organization"];
 export type OrganizationMemberResponse = components["schemas"]["OrganizationMemberResponse"];
@@ -35,6 +45,10 @@ export type Team = components["schemas"]["Team"];
 export type TeamDetailResponse = components["schemas"]["TeamDetailResponse"];
 export type TriageAlertRequest = components["schemas"]["TriageAlertRequest"];
 export type TriageDecisionKind = components["schemas"]["TriageDecisionKind"];
+export type UpdateGitHubInstallationRequest =
+  components["schemas"]["UpdateGitHubInstallationRequest"];
+export type UpdateGitHubProjectLinkRequest =
+  components["schemas"]["UpdateGitHubProjectLinkRequest"];
 export type UpdateOrganizationRequest = components["schemas"]["UpdateOrganizationRequest"];
 export type UpdateProjectRequest = components["schemas"]["UpdateProjectRequest"];
 export type UserSummary = components["schemas"]["UserSummary"];

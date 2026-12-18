@@ -22,8 +22,10 @@ use crate::config::{
     DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS, DEFAULT_MAX_INGESTION_BYTES,
     DEFAULT_SESSION_ABSOLUTE_TTL_SECS, DEFAULT_SESSION_SLIDING_TTL_SECS,
 };
+use crate::crypto::KeyRing;
 use crate::db::{self, Organization};
-use crate::ingestion::register_ingestion_handlers;
+use crate::ingestion::register_ingestion_handlers_with_hook;
+use crate::integrations::github::{register_github_handlers, GitHubPostScanHook, GitHubRuntime};
 use crate::state::AppState;
 use crate::worker::{run_worker_loop, JobRegistry, WorkerConfig};
 
@@ -207,14 +209,25 @@ pub struct TestServerOptions {
     pub web_dir: Option<PathBuf>,
     /// Maximum decompressed scan ingestion payload size in bytes (defaults to 50 MiB).
     pub max_ingestion_bytes: usize,
-    /// Start an embedded PostgreSQL `SKIP LOCKED` worker running built-in handlers (`ingest_scan`).
+    /// Start an embedded PostgreSQL `SKIP LOCKED` worker running built-in handlers (`ingest_scan`, `github_pr_feedback`).
     pub run_worker: bool,
+    /// Optional AEAD keyring for encrypting/decrypting integration secrets in black-box tests.
+    pub encryption_keyring: Option<KeyRing>,
+    /// Optional allowlisted private CIDRs for outbound HTTP requests in tests.
+    pub outbound_allowed_cidrs: Vec<String>,
+    /// Optional allowlisted exact hosts for outbound HTTP requests in tests.
+    pub outbound_allowed_hosts: Vec<String>,
+    /// Allow plaintext `http://` outbound requests to local mock servers in tests.
+    pub allow_http_outbound: bool,
+    /// Allow loopback (`127.0.0.1` / `::1`) outbound targets when combined with allowlist in tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub allow_loopback_outbound: bool,
 }
 
 impl fmt::Debug for TestServerOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TestServerOptions")
-            .field("enable_swagger_ui", &self.enable_swagger_ui)
+        let mut dbg = f.debug_struct("TestServerOptions");
+        dbg.field("enable_swagger_ui", &self.enable_swagger_ui)
             .field("bootstrap_org_slug", &self.bootstrap_org_slug)
             .field("bootstrap_org_name", &self.bootstrap_org_name)
             .field("bootstrap_admin_email", &self.bootstrap_admin_email)
@@ -237,7 +250,13 @@ impl fmt::Debug for TestServerOptions {
             .field("web_dir", &self.web_dir)
             .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("run_worker", &self.run_worker)
-            .finish()
+            .field("encryption_keyring", &self.encryption_keyring)
+            .field("outbound_allowed_cidrs", &self.outbound_allowed_cidrs)
+            .field("outbound_allowed_hosts", &self.outbound_allowed_hosts)
+            .field("allow_http_outbound", &self.allow_http_outbound);
+        #[cfg(any(test, feature = "test-support"))]
+        dbg.field("allow_loopback_outbound", &self.allow_loopback_outbound);
+        dbg.finish()
     }
 }
 
@@ -261,6 +280,12 @@ impl Default for TestServerOptions {
             web_dir: None,
             max_ingestion_bytes: DEFAULT_MAX_INGESTION_BYTES,
             run_worker: false,
+            encryption_keyring: None,
+            outbound_allowed_cidrs: Vec::new(),
+            outbound_allowed_hosts: Vec::new(),
+            allow_http_outbound: false,
+            #[cfg(any(test, feature = "test-support"))]
+            allow_loopback_outbound: false,
         }
     }
 }
@@ -286,6 +311,7 @@ impl TestServer {
     }
 
     /// Spawns a [`TestServer`] with custom [`TestServerOptions`].
+    #[allow(clippy::too_many_lines)]
     pub async fn spawn_with_options(options: TestServerOptions) -> Option<Self> {
         let db = TestDb::with_migrations().await?;
         let default_organization = db::bootstrap_default_organization(
@@ -329,8 +355,23 @@ impl TestServer {
         cfg.public_base_url = options.public_base_url;
         cfg.web_dir = options.web_dir;
         cfg.max_ingestion_bytes = options.max_ingestion_bytes;
+        cfg.encryption_keyring = options.encryption_keyring;
+        cfg.outbound_allowed_cidrs = options.outbound_allowed_cidrs;
+        cfg.outbound_allowed_hosts = options.outbound_allowed_hosts;
 
-        let state = AppState::from_config(&cfg, db.pool().clone(), default_organization.clone());
+        let mut github_runtime =
+            GitHubRuntime::from_server_config(&cfg).expect("valid test SSRF/GitHub config");
+        if options.allow_http_outbound {
+            github_runtime.ssrf_policy = github_runtime.ssrf_policy.allow_http(true);
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if options.allow_loopback_outbound {
+            github_runtime.ssrf_policy = github_runtime.ssrf_policy.allow_loopback_for_tests();
+        }
+
+        let mut state =
+            AppState::from_config(&cfg, db.pool().clone(), default_organization.clone());
+        state.github = github_runtime.clone();
         let router = app::build_router(state);
 
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -356,7 +397,8 @@ impl TestServer {
 
         let worker_task = if options.run_worker {
             let mut registry = JobRegistry::new();
-            register_ingestion_handlers(&mut registry);
+            register_ingestion_handlers_with_hook(&mut registry, Arc::new(GitHubPostScanHook));
+            register_github_handlers(&mut registry, github_runtime);
             let worker_pool = db.pool().clone();
             let worker_shutdown = shutdown.clone();
             let worker_cfg = WorkerConfig {

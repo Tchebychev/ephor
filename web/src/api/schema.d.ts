@@ -243,6 +243,97 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{org}/integrations/github": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists configured GitHub / GHES App installations for `org` (`Admin` or `SecurityLead`). */
+        get: operations["list_github_installations"];
+        put?: never;
+        /** Creates a GitHub / GHES App installation with AEAD-encrypted private key and optional webhook secret (`Admin`). */
+        post: operations["create_github_installation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/integrations/github/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Fetches a single GitHub / GHES App installation (`Admin` or `SecurityLead`). */
+        get: operations["get_github_installation"];
+        /** Updates an existing GitHub / GHES App installation (`Admin`). */
+        put: operations["update_github_installation"];
+        post?: never;
+        /** Deletes a GitHub / GHES App installation and its encrypted secrets (`Admin`). */
+        delete: operations["delete_github_installation"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/integrations/github/{id}/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Guided import of one or more GitHub repositories, creating `Project`s + default `TrackedBranch`
+         *     + immutable `github_project_links` (`Admin` or `SecurityLead`).
+         */
+        post: operations["import_github_repositories"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/integrations/github/{id}/links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists projects linked to a GitHub installation (`Admin` or `SecurityLead`). */
+        get: operations["list_github_installation_links"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/integrations/github/{id}/repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists repositories accessible to the configured GitHub App installation (`Admin` or `SecurityLead`). */
+        get: operations["list_github_installation_repositories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{org}/members": {
         parameters: {
             query?: never;
@@ -313,6 +404,23 @@ export interface paths {
         head?: never;
         /** Updates a `Project`'s metadata, default `TrackedBranch`, or Quality Gate override (`SecurityLead` or `Admin`). */
         patch: operations["update_project"];
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/projects/{project}/integrations/github": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Updates per-project GitHub feedback and OIDC allowlist settings (`Admin` or `SecurityLead`). */
+        put: operations["update_github_project_link"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/organizations/{org}/projects/{project}/members/{user_id}": {
@@ -529,6 +637,23 @@ export interface paths {
         get: operations["token_self"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/webhooks/github/{installation_uuid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Receives incoming GitHub App webhooks verified in constant time via HMAC-SHA256 `X-Hub-Signature-256`. */
+        post: operations["receive_github_webhook"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1089,6 +1214,46 @@ export interface components {
             /** @description Optional target project slug for a project-scoped (`ephor_proj_...`) token. */
             project_slug?: string | null;
         };
+        /** @description Request payload for `POST /api/v1/organizations/{org}/integrations/github`. */
+        CreateGitHubInstallationRequest: {
+            /** @description Optional REST API base URL (defaults to `https://api.github.com`; set `https://<host>/api/v3` for GHES). */
+            api_base_url?: string | null;
+            /**
+             * Format: int64
+             * @description GitHub App numeric ID.
+             */
+            app_id: number;
+            /** @description Enable opt-in CI auto-provisioning of new `Project`s on first OIDC push (default `false`). */
+            auto_provision_enabled?: boolean | null;
+            /** @description Optional GitHub App Client ID (used as JWT `iss` when set). */
+            client_id?: string | null;
+            /** @description Optional private PEM CA certificate bundle for GHES TLS verification. */
+            custom_ca_pem?: string | null;
+            /**
+             * Format: int64
+             * @description GitHub App installation numeric ID.
+             */
+            installation_id: number;
+            /** @description Display name (defaults to `"GitHub App"`). */
+            name?: string | null;
+            /**
+             * Format: int64
+             * @description Optional immutable numeric GitHub owner/org ID restricting CI auto-provisioning.
+             */
+            oidc_allowed_owner_id?: number | null;
+            /** @description Dedicated OIDC `aud` claim required on CI JWTs (defaults to `public_base_url` if configured). */
+            oidc_audience?: string | null;
+            /** @description Optional Actions OIDC issuer URL (defaults to `https://token.actions.githubusercontent.com`). */
+            oidc_issuer_url?: string | null;
+            /** @description Optional offline pinned JWKS JSON object for air-gapped OIDC verification. */
+            pinned_jwks_json?: unknown;
+            /** @description Enable 1 idempotent PR summary comment by default on linked projects (default `true`). */
+            pr_comment_enabled_default?: boolean | null;
+            /** @description RSA private key PEM downloaded from GitHub App settings (encrypted via AEAD, write-only). */
+            private_key_pem: string;
+            /** @description Optional webhook HMAC-SHA256 secret (encrypted via AEAD, write-only). */
+            webhook_secret?: string | null;
+        };
         /** @description Request body for `POST /api/v1/organizations/{org}/users`. */
         CreateLocalUserRequest: {
             /** @description Human-readable display name. */
@@ -1142,10 +1307,226 @@ export interface components {
          * @enum {string}
          */
         EffectiveAlertBucket: "open" | "suppressed" | "triaged" | "fixed";
+        /** @description Repository discovered from GitHub `/installation/repositories` annotated with import status. */
+        GitHubImportableRepoResponse: {
+            /** @description `true` when this immutable `repository_id` is already linked to an `ephor` project. */
+            already_imported: boolean;
+            /** @description Default Git branch name. */
+            default_branch: string;
+            /** @description Full repository name (`owner/repo`). */
+            full_name: string;
+            /** @description Optional browser URL on GitHub / GHES. */
+            html_url?: string | null;
+            /** @description Slug of the linked `ephor` project if already imported in this organization. */
+            linked_project_slug?: string | null;
+            /** @description Short repository name. */
+            name: string;
+            /** @description Repository owner login. */
+            owner_login: string;
+            /** @description Whether the repository is private. */
+            private: boolean;
+            /**
+             * Format: int64
+             * @description Immutable numeric GitHub `repository_id`.
+             */
+            repository_id: number;
+            /**
+             * Format: int64
+             * @description Immutable numeric GitHub `repository_owner_id`.
+             */
+            repository_owner_id: number;
+        };
+        /** @description Non-secret API representation of a configured GitHub App / GHES installation. */
+        GitHubInstallationResponse: {
+            /** @description REST API base URL (`https://api.github.com` or GHES `https://<host>/api/v3`). */
+            api_base_url: string;
+            /**
+             * Format: int64
+             * @description GitHub App numeric ID.
+             */
+            app_id: number;
+            /** @description Whether opt-in CI auto-provisioning of new projects is enabled. */
+            auto_provision_enabled: boolean;
+            /** @description Optional GitHub App Client ID. */
+            client_id?: string | null;
+            /**
+             * Format: date-time
+             * @description Creation timestamp (UTC).
+             */
+            created_at: string;
+            /** @description `true` when a private GHES CA PEM bundle is configured. */
+            has_custom_ca: boolean;
+            /** @description `true` when offline pinned JWKS JSON is configured (air-gapped mode). */
+            has_pinned_jwks: boolean;
+            /** @description `true` when an encrypted webhook HMAC secret is configured. */
+            has_webhook_secret: boolean;
+            /**
+             * Format: uuid
+             * @description Internal installation UUID.
+             */
+            id: string;
+            /**
+             * Format: int64
+             * @description GitHub App installation numeric ID.
+             */
+            installation_id: number;
+            /**
+             * Format: int64
+             * @description Count of `ephor` projects currently linked to this installation.
+             */
+            linked_projects_count: number;
+            /** @description Display name for this installation. */
+            name: string;
+            /**
+             * Format: int64
+             * @description Optional immutable numeric GitHub owner/org ID restricting auto-provisioning.
+             */
+            oidc_allowed_owner_id?: number | null;
+            /** @description Dedicated OIDC audience (`aud`) enforced on incoming CI tokens. */
+            oidc_audience: string;
+            /** @description GitHub Actions OIDC issuer URL. */
+            oidc_issuer_url: string;
+            /**
+             * Format: uuid
+             * @description Owning organization UUID.
+             */
+            organization_id: string;
+            /** @description Default PR comment toggle inherited by linked projects. */
+            pr_comment_enabled_default: boolean;
+            /**
+             * Format: date-time
+             * @description Last modification timestamp (UTC).
+             */
+            updated_at: string;
+            /** @description Incoming webhook endpoint path (or full URL when `public_base_url` is set). */
+            webhook_url: string;
+        };
+        /** @description API representation of a project's immutable GitHub link & PR/OIDC settings. */
+        GitHubProjectLinkResponse: {
+            /** @description Configured OIDC `ref` glob allowlist. */
+            allowed_refs: string[];
+            /** @description Configured OIDC `job_workflow_ref` glob allowlist. */
+            allowed_workflow_refs: string[];
+            /**
+             * Format: date-time
+             * @description Creation timestamp (UTC).
+             */
+            created_at: string;
+            /** @description Project default tracked branch. */
+            default_branch: string;
+            /** @description Effective PR comment setting after applying installation default. */
+            effective_pr_comment_enabled: boolean;
+            /**
+             * Format: uuid
+             * @description Owning `github_installations.id`.
+             */
+            installation_id: string;
+            /** @description Optional per-project PR comment override (`null` inherits installation default). */
+            pr_comment_enabled?: boolean | null;
+            /**
+             * Format: uuid
+             * @description Linked `ephor` project UUID.
+             */
+            project_id: string;
+            /** @description Linked `ephor` project display name. */
+            project_name: string;
+            /** @description Linked `ephor` project slug. */
+            project_slug: string;
+            /** @description Current GitHub `owner/repo` full name. */
+            repo_full_name: string;
+            /**
+             * Format: int64
+             * @description Immutable numeric GitHub `repository_id`.
+             */
+            repository_id: number;
+            /**
+             * Format: int64
+             * @description Optional immutable numeric GitHub `repository_owner_id`.
+             */
+            repository_owner_id?: number | null;
+        };
+        /** @description GitHub repository owner metadata returned by `/installation/repositories`. */
+        GitHubRepoOwner: {
+            /**
+             * Format: int64
+             * @description Immutable numeric GitHub owner/organization ID.
+             */
+            id: number;
+            /** @description Owner login (`octocat` or organization slug). */
+            login: string;
+        };
+        /** @description GitHub repository metadata returned by `GET /installation/repositories`. */
+        GitHubRepository: {
+            /** @description Default Git branch name (e.g. `main`). */
+            default_branch?: string;
+            /** @description Full repository name (`owner/repo`). */
+            full_name: string;
+            /** @description Browser URL to the repository on GitHub / GHES. */
+            html_url?: string | null;
+            /**
+             * Format: int64
+             * @description Immutable numeric GitHub `repository_id`.
+             */
+            id: number;
+            /** @description Short repository name. */
+            name: string;
+            /** @description Repository owner metadata. */
+            owner: components["schemas"]["GitHubRepoOwner"];
+            /** @description Whether the repository is private. */
+            private?: boolean;
+        };
+        /** @description Response body returned by `POST /api/v1/webhooks/github/{installation_uuid}`. */
+        GitHubWebhookAckResponse: {
+            /** @description Optional `X-GitHub-Delivery` UUID. */
+            delivery_id?: string | null;
+            /** @description Received `X-GitHub-Event` name. */
+            event: string;
+            /** @description Delivery status (`"ok"` or `"accepted"`). */
+            status: string;
+        };
         /** @description Response body returned by `GET /healthz`. */
         HealthResponse: {
             /** @description Static liveness status (`"ok"`). */
             status: string;
+        };
+        /** @description Single repository specification submitted to guided repository import. */
+        ImportGitHubRepoItem: {
+            /** @description Optional OIDC `ref` glob allowlist (empty permits any ref). */
+            allowed_refs?: string[];
+            /** @description Optional OIDC `job_workflow_ref` glob allowlist (empty permits any workflow). */
+            allowed_workflow_refs?: string[];
+            /** @description Optional default branch name (defaults to `"main"`). */
+            default_branch?: string | null;
+            /** @description Optional display name override (defaults to repo name). */
+            name?: string | null;
+            /** @description Optional per-project PR comment override (`null` inherits installation default). */
+            pr_comment_enabled?: boolean | null;
+            /** @description Full repository name (`owner/repo`). */
+            repo_full_name: string;
+            /**
+             * Format: int64
+             * @description Immutable numeric GitHub `repository_id`.
+             */
+            repository_id: number;
+            /**
+             * Format: int64
+             * @description Optional immutable numeric GitHub owner/org ID.
+             */
+            repository_owner_id?: number | null;
+            /** @description Optional project slug override (defaults to normalized repo name). */
+            slug?: string | null;
+            /** @description Optional monorepo subpath. */
+            subpath?: string | null;
+        };
+        /** @description Request payload for `POST /api/v1/organizations/{org}/integrations/github/{id}/import`. */
+        ImportGitHubRepositoriesRequest: {
+            /** @description One or more GitHub repositories to import and bind by immutable `repository_id`. */
+            repositories: components["schemas"]["ImportGitHubRepoItem"][];
+        };
+        /** @description Response returned by `POST /api/v1/organizations/{org}/integrations/github/{id}/import`. */
+        ImportGitHubRepositoriesResponse: {
+            /** @description Newly imported and linked projects. */
+            imported: components["schemas"]["GitHubProjectLinkResponse"][];
         };
         /** @description Response returned immediately with `202 Accepted` when a `ScanRun` is queued (or replayed). */
         IngestScanAcceptedResponse: {
@@ -1586,6 +1967,59 @@ export interface components {
              * @description Last modification timestamp (UTC).
              */
             updated_at: string;
+        };
+        /** @description Request payload for `PUT /api/v1/organizations/{org}/integrations/github/{id}`. */
+        UpdateGitHubInstallationRequest: {
+            /** @description Updated REST API base URL. */
+            api_base_url?: string | null;
+            /**
+             * Format: int64
+             * @description Updated GitHub App numeric ID.
+             */
+            app_id?: number | null;
+            /** @description Updated opt-in CI auto-provisioning flag. */
+            auto_provision_enabled?: boolean | null;
+            /** @description Set `true` to remove `oidc_allowed_owner_id`. */
+            clear_oidc_allowed_owner_id?: boolean;
+            /** @description Set `true` to remove any stored `pinned_jwks_json`. */
+            clear_pinned_jwks?: boolean;
+            /** @description Updated optional Client ID (`""` clears). */
+            client_id?: string | null;
+            /** @description Optional replacement private CA PEM (`""` clears). */
+            custom_ca_pem?: string | null;
+            /**
+             * Format: int64
+             * @description Updated installation numeric ID.
+             */
+            installation_id?: number | null;
+            /** @description Updated display name. */
+            name?: string | null;
+            /**
+             * Format: int64
+             * @description Optional updated immutable owner/org ID restriction for auto-provisioning.
+             */
+            oidc_allowed_owner_id?: number | null;
+            /** @description Updated OIDC audience (`aud`). */
+            oidc_audience?: string | null;
+            /** @description Updated OIDC issuer URL. */
+            oidc_issuer_url?: string | null;
+            /** @description Updated offline pinned JWKS JSON (`null` when explicitly cleared via `clear_pinned_jwks`). */
+            pinned_jwks_json?: unknown;
+            /** @description Updated default PR comment toggle. */
+            pr_comment_enabled_default?: boolean | null;
+            /** @description Optional replacement RSA private key PEM (write-only; omitted preserves existing key). */
+            private_key_pem?: string | null;
+            /** @description Optional replacement webhook HMAC secret (`""` clears existing secret). */
+            webhook_secret?: string | null;
+        };
+        /** @description Request payload for `PUT /api/v1/organizations/{org}/projects/{project}/integrations/github`. */
+        UpdateGitHubProjectLinkRequest: {
+            /** @description Optional updated OIDC `ref` glob allowlist. */
+            allowed_refs?: string[] | null;
+            /** @description Optional updated OIDC `job_workflow_ref` glob allowlist. */
+            allowed_workflow_refs?: string[] | null;
+            /** @description Per-project PR comment override (`Some(Some(true/false))` sets, `Some(None)` inherits default). */
+            pr_comment_enabled?: boolean | null;
         };
         /** @description Request body for `PATCH /api/v1/organizations/{org}`. */
         UpdateOrganizationRequest: {
@@ -2368,6 +2802,383 @@ export interface operations {
             };
         };
     };
+    list_github_installations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configured GitHub installations */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubInstallationResponse"][];
+                };
+            };
+            /** @description Requires SecurityLead or Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    create_github_installation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateGitHubInstallationRequest"];
+            };
+        };
+        responses: {
+            /** @description GitHub installation created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubInstallationResponse"];
+                };
+            };
+            /** @description Invalid configuration, PEM key, or SSRF-blocked URL */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Installation already configured for this organization and API URL */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    get_github_installation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description GitHub installation UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description GitHub installation details */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubInstallationResponse"];
+                };
+            };
+            /** @description Requires SecurityLead or Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Installation not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    update_github_installation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description GitHub installation UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateGitHubInstallationRequest"];
+            };
+        };
+        responses: {
+            /** @description GitHub installation updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubInstallationResponse"];
+                };
+            };
+            /** @description Invalid configuration or SSRF-blocked URL */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Installation not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    delete_github_installation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description GitHub installation UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description GitHub installation deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Installation not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    import_github_repositories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description GitHub installation UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportGitHubRepositoriesRequest"];
+            };
+        };
+        responses: {
+            /** @description Repositories imported and linked */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportGitHubRepositoriesResponse"];
+                };
+            };
+            /** @description Invalid repository payload */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires SecurityLead or Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Installation not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Project slug or repository_id already exists */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    list_github_installation_links: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description GitHub installation UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Projects linked to this GitHub installation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubProjectLinkResponse"][];
+                };
+            };
+            /** @description Requires SecurityLead or Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Installation not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    list_github_installation_repositories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description GitHub installation UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Repositories accessible to the GitHub App installation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubImportableRepoResponse"][];
+                };
+            };
+            /** @description Requires SecurityLead or Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Installation not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
     list_org_members: {
         parameters: {
             query?: never;
@@ -2722,6 +3533,53 @@ export interface operations {
                 };
             };
             /** @description Project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    update_github_project_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Project slug or UUID */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateGitHubProjectLinkRequest"];
+            };
+        };
+        responses: {
+            /** @description GitHub project link updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubProjectLinkResponse"];
+                };
+            };
+            /** @description Requires SecurityLead or Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Project or GitHub link not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -3628,6 +4486,61 @@ export interface operations {
             };
             /** @description Invalid, expired, or revoked Bearer API token */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    receive_github_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description GitHub installation UUID */
+                installation_uuid: string;
+            };
+            cookie?: never;
+        };
+        /** @description Raw GitHub webhook JSON payload */
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Webhook signature verified and event accepted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitHubWebhookAckResponse"];
+                };
+            };
+            /** @description Malformed JSON payload */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Missing or invalid X-Hub-Signature-256 signature */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description GitHub installation not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

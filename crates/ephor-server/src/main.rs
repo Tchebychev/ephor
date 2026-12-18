@@ -3,7 +3,10 @@ use std::sync::Arc;
 
 use clap::Parser;
 use ephor_server::cli::{Action, Cli};
-use ephor_server::ingestion::register_ingestion_handlers;
+use ephor_server::ingestion::register_ingestion_handlers_with_hook;
+use ephor_server::integrations::github::{
+    register_github_handlers, GitHubPostScanHook, GitHubRuntime,
+};
 use ephor_server::openapi::ApiDoc;
 use ephor_server::runtime::{run_migrate, run_rotate_keys, run_server, wait_for_shutdown_signal};
 use ephor_server::worker::JobRegistry;
@@ -11,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 use utoipa::OpenApi;
 
+#[allow(clippy::too_many_lines)]
 #[tokio::main]
 async fn main() -> ExitCode {
     init_tracing();
@@ -91,10 +95,18 @@ async fn main() -> ExitCode {
             }
         }
         Action::Serve(config) => {
+            let github_runtime = match GitHubRuntime::from_server_config(&config) {
+                Ok(rt) => rt,
+                Err(err) => {
+                    tracing::error!(error = %err, "invalid outbound SSRF/GitHub runtime configuration");
+                    return ExitCode::FAILURE;
+                }
+            };
             let shutdown = CancellationToken::new();
             let signal_task = tokio::spawn(wait_for_shutdown_signal(shutdown.clone()));
             let mut registry = JobRegistry::new();
-            register_ingestion_handlers(&mut registry);
+            register_ingestion_handlers_with_hook(&mut registry, Arc::new(GitHubPostScanHook));
+            register_github_handlers(&mut registry, github_runtime);
             let registry = Arc::new(registry);
 
             let result = run_server(config, registry, shutdown.clone()).await;

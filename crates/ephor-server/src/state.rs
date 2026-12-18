@@ -14,6 +14,7 @@ use crate::config::{
     DEFAULT_SESSION_SLIDING_TTL_SECS,
 };
 use crate::db::Organization;
+use crate::integrations::github::GitHubRuntime;
 
 /// Shared state cloned across HTTP request handlers.
 #[derive(Debug, Clone)]
@@ -42,6 +43,8 @@ pub struct AppState {
     pub public_base_url: Option<String>,
     /// Optional directory containing the built Web Console SPA assets.
     pub web_dir: Option<PathBuf>,
+    /// Shared GitHub / GHES integration runtime (AEAD keyring, SSRF client config, IAT & JWKS caches).
+    pub github: GitHubRuntime,
 }
 
 impl AppState {
@@ -51,6 +54,14 @@ impl AppState {
         pool: PgPool,
         default_organization: Organization,
     ) -> Self {
+        let github = GitHubRuntime::from_server_config(config).unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "falling back to default GitHubRuntime SSRF policy");
+            GitHubRuntime {
+                encryption_keyring: config.encryption_keyring.clone().map(Arc::new),
+                public_base_url: config.public_base_url.clone(),
+                ..GitHubRuntime::default()
+            }
+        });
         Self {
             pool,
             enable_swagger_ui: config.enable_swagger_ui,
@@ -70,6 +81,7 @@ impl AppState {
             session_absolute_ttl: config.session_absolute_ttl,
             public_base_url: config.public_base_url.clone(),
             web_dir: config.web_dir.clone(),
+            github,
         }
     }
 
@@ -94,6 +106,7 @@ impl AppState {
             session_absolute_ttl: Duration::from_secs(DEFAULT_SESSION_ABSOLUTE_TTL_SECS),
             public_base_url: None,
             web_dir: None,
+            github: GitHubRuntime::default(),
         }
     }
 
