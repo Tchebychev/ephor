@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 use crate::app;
 use crate::auth;
 use crate::config::{Role, ServerConfig};
+use crate::crypto::{self, KeyRing, RotateStats};
 use crate::db;
 use crate::error::ServerResult;
 use crate::state::AppState;
@@ -22,12 +23,25 @@ pub async fn run_migrate(database_url: &str) -> ServerResult<()> {
     result
 }
 
+/// Connects to PostgreSQL, rotates stale `encrypted_secrets` rows to the active key in batches, and closes the pool.
+pub async fn run_rotate_keys(
+    database_url: &str,
+    keyring: &KeyRing,
+    batch_size: i64,
+) -> ServerResult<RotateStats> {
+    let pool = db::connect_pool(database_url, 4).await?;
+    let result = crypto::rotate_encrypted_secrets_with_batch_size(&pool, keyring, batch_size).await;
+    pool.close().await;
+    result
+}
+
 /// Runs `ephor-server` according to [`ServerConfig::role`] until `shutdown` is cancelled.
 pub async fn run_server(
     config: ServerConfig,
     registry: Arc<JobRegistry>,
     shutdown: CancellationToken,
 ) -> ServerResult<()> {
+    crate::net::ensure_rustls_crypto_provider();
     let pool = db::connect_pool(&config.database_url, config.max_db_connections).await?;
 
     if config.auto_migrate {

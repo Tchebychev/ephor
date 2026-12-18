@@ -14,6 +14,7 @@ use crate::config::{
     DEFAULT_SESSION_ABSOLUTE_TTL_SECS, DEFAULT_SESSION_SLIDING_TTL_SECS,
     DEFAULT_WORKER_LEASE_TIMEOUT_SECS, DEFAULT_WORKER_POLL_INTERVAL_MS,
 };
+use crate::crypto::{KeyRing, DEFAULT_ROTATION_BATCH_SIZE};
 use crate::error::{ServerError, ServerResult};
 
 /// Top-level CLI parser for the `ephor-server` binary.
@@ -45,6 +46,40 @@ pub enum Command {
     Serve(ServeArgs),
     /// Run embedded PostgreSQL migrations serialized by `pg_advisory_lock` and exit.
     Migrate,
+    /// Re-encrypt `encrypted_secrets` rows to the active AEAD key in zero-downtime batches.
+    RotateKeys(RotateKeysArgs),
+}
+
+/// Flags for the `ephor-server rotate-keys` subcommand.
+#[derive(Clone, Args)]
+pub struct RotateKeysArgs {
+    /// Active encryption key (`[key_id:]<base64-32-bytes>`).
+    #[arg(long, env = "EPHOR_ENCRYPTION_KEY")]
+    pub encryption_key: Option<String>,
+
+    /// Comma-separated encryption/decryption keys (`v2:<b64>,v1:<b64>`).
+    #[arg(long, env = "EPHOR_ENCRYPTION_KEYS")]
+    pub encryption_keys: Option<String>,
+
+    /// Number of secret rows rotated per PostgreSQL transaction batch.
+    #[arg(long, default_value_t = DEFAULT_ROTATION_BATCH_SIZE)]
+    pub batch_size: i64,
+}
+
+impl fmt::Debug for RotateKeysArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RotateKeysArgs")
+            .field(
+                "encryption_key",
+                &self.encryption_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "encryption_keys",
+                &self.encryption_keys.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("batch_size", &self.batch_size)
+            .finish()
+    }
 }
 
 /// Flags controlling `ephor-server` runtime serving behavior.
@@ -234,6 +269,15 @@ pub enum Action {
         /// PostgreSQL connection string.
         database_url: String,
     },
+    /// Rotate encrypted integration secrets to the active key and exit.
+    RotateKeys {
+        /// PostgreSQL connection string.
+        database_url: String,
+        /// Validated active + previous decryption keyring.
+        keyring: KeyRing,
+        /// Rows rotated per transaction batch.
+        batch_size: i64,
+    },
 }
 
 impl Cli {
@@ -252,6 +296,22 @@ impl Cli {
 
         match self.command {
             Some(Command::Migrate) => Ok(Action::Migrate { database_url }),
+            Some(Command::RotateKeys(args)) => {
+                if args.batch_size <= 0 {
+                    return Err(ServerError::Config(
+                        "--batch-size must be greater than zero".to_string(),
+                    ));
+                }
+                let keyring = KeyRing::from_config(
+                    args.encryption_key.as_deref(),
+                    args.encryption_keys.as_deref(),
+                )?;
+                Ok(Action::RotateKeys {
+                    database_url,
+                    keyring,
+                    batch_size: args.batch_size,
+                })
+            }
             Some(Command::Serve(args)) => {
                 Ok(Action::Serve(build_serve_config(database_url, &args)?))
             }
