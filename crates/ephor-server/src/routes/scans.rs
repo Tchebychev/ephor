@@ -32,19 +32,29 @@ use crate::ingestion::{
     JOB_TYPE_INGEST_SCAN,
 };
 use crate::integrations::github::oidc::{
-    authorize_or_auto_provision_project, looks_like_jwt, verify_github_oidc_token,
+    authorize_or_auto_provision_project, looks_like_jwt, normalize_url_base,
+    peek_unverified_issuer, verify_github_oidc_token,
 };
+use crate::integrations::gitlab::oidc::verify_and_authorize_gitlab_oidc;
 use crate::rbac::{require_project_role, RbacRole};
 use crate::routes::projects::find_project;
 use crate::state::AppState;
 
-/// Authenticated caller on scan ingestion / status endpoints: a scoped Bearer API token,
-/// a keyless GitHub Actions OIDC JWT (`eyJ...`), or a browser `AuthenticatedSession`.
+#[derive(Debug, Default)]
+struct OidcScanHints {
+    sha: Option<String>,
+    ref_name: Option<String>,
+    base_ref: Option<String>,
+    ci_run_id: Option<String>,
+}
+
+/// Authenticated caller on scan ingestion / status endpoints: scoped Bearer API token,
+/// keyless CI OIDC JWT (`GitHub Actions` / `GitLab CI`), or browser `AuthenticatedSession`.
 #[derive(Clone)]
 pub enum IngestionPrincipal {
     /// Machine-to-machine `Organization`- or `Project`-scoped API token.
     ApiToken(AuthenticatedApiToken),
-    /// Keyless CI OIDC Bearer JWT (validated against org-configured GitHub OIDC installations).
+    /// Raw compact OIDC JWT (verified against organization GitHub/GitLab OIDC configs).
     OidcJwt(String),
     /// Authenticated human browser session.
     Session(AuthenticatedSession),
@@ -79,7 +89,7 @@ impl IngestionPrincipal {
                 }
             }
             Self::OidcJwt(_) => Err(ApiError::unauthorized(
-                "OIDC JWT must be verified against organization configuration",
+                "OIDC upload tokens are single-use for scan ingestion; use an API token or session to query scan status",
             )),
             Self::Session(session) => {
                 require_project_role(
@@ -105,7 +115,7 @@ impl IngestionPrincipal {
     fn actor_label(&self) -> String {
         match self {
             Self::ApiToken(token) => format!("token:{}:{}", token.name, token.token_prefix),
-            Self::OidcJwt(_) => "github-oidc".to_string(),
+            Self::OidcJwt(_) => "oidc:ci".to_string(),
             Self::Session(session) => session.user.email.clone(),
         }
     }
@@ -302,15 +312,57 @@ pub async fn ingest_scan(
     body: Body,
 ) -> ApiResult<(StatusCode, Json<IngestScanAcceptedResponse>)> {
     let org = db::find_organization(&state.pool, &org_ref).await?;
-    let (project, actor_user_id, actor_label, oidc_claims) =
+    let (project, oidc_hints, actor_user_id, actor_label) =
         if let IngestionPrincipal::OidcJwt(raw_jwt) = &principal {
-            let verified =
-                verify_github_oidc_token(&state.pool, &state.github, org.id, raw_jwt).await?;
-            let project =
-                authorize_or_auto_provision_project(&state.pool, &org, &project_ref, &verified)
-                    .await?;
-            let label = verified.actor_label();
-            (project, None, label, Some(verified.claims))
+            let is_github_issuer = if let Some(iss) = peek_unverified_issuer(raw_jwt) {
+                let norm = normalize_url_base(&iss);
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (
+                        SELECT 1 FROM github_installations
+                        WHERE organization_id = $1 AND rtrim(oidc_issuer_url, '/') = $2
+                    )",
+                )
+                .bind(org.id)
+                .bind(&norm)
+                .fetch_one(&state.pool)
+                .await?
+            } else {
+                false
+            };
+
+            if is_github_issuer {
+                let verified =
+                    verify_github_oidc_token(&state.pool, &state.github, org.id, raw_jwt).await?;
+                let project =
+                    authorize_or_auto_provision_project(&state.pool, &org, &project_ref, &verified)
+                        .await?;
+                let label = verified.actor_label();
+                let hints = OidcScanHints {
+                    sha: verified.claims.sha,
+                    ref_name: verified.claims.git_ref,
+                    base_ref: verified.claims.base_ref,
+                    ci_run_id: verified.claims.run_id,
+                };
+                (project, hints, None, label)
+            } else {
+                let verified = verify_and_authorize_gitlab_oidc(
+                    &state.pool,
+                    &state.jwks_cache,
+                    &state.outbound_http_base,
+                    &org,
+                    &project_ref,
+                    raw_jwt,
+                )
+                .await?;
+                let label = format!("oidc:gitlab:project:{}", verified.claims.project_id);
+                let hints = OidcScanHints {
+                    sha: verified.claims.sha,
+                    ref_name: verified.claims.ref_name,
+                    base_ref: None,
+                    ci_run_id: verified.claims.pipeline_id,
+                };
+                (verified.project, hints, None, label)
+            }
         } else {
             let project = find_project(&state.pool, org.id, &project_ref).await?;
             principal
@@ -318,9 +370,9 @@ pub async fn ingest_scan(
                 .await?;
             (
                 project,
+                OidcScanHints::default(),
                 principal.actor_user_id(),
                 principal.actor_label(),
-                None,
             )
         };
 
@@ -355,7 +407,7 @@ pub async fn ingest_scan(
         envelope_ctx
             .commit_sha
             .as_deref()
-            .or_else(|| oidc_claims.as_ref().and_then(|c| c.sha.as_deref())),
+            .or(oidc_hints.sha.as_deref()),
     )?;
     let mode = resolve_mode(&headers, envelope_ctx.mode)?;
     let pr_number = resolve_pr_number(&headers, envelope_ctx.pr_number)?;
@@ -364,7 +416,7 @@ pub async fn ingest_scan(
         envelope_ctx
             .ref_name
             .as_deref()
-            .or_else(|| oidc_claims.as_ref().and_then(|c| c.git_ref.as_deref())),
+            .or(oidc_hints.ref_name.as_deref()),
         pr_number,
         &project.default_branch,
     )?;
@@ -373,7 +425,7 @@ pub async fn ingest_scan(
         envelope_ctx
             .pr_base_branch
             .as_deref()
-            .or_else(|| oidc_claims.as_ref().and_then(|c| c.base_ref.as_deref())),
+            .or(oidc_hints.base_ref.as_deref()),
         pr_number,
         &project.default_branch,
     )?;
@@ -383,7 +435,7 @@ pub async fn ingest_scan(
         envelope_ctx
             .ci_run_id
             .as_deref()
-            .or_else(|| oidc_claims.as_ref().and_then(|c| c.run_id.as_deref())),
+            .or(oidc_hints.ci_run_id.as_deref()),
         256,
         "ci_run_id",
     )?;

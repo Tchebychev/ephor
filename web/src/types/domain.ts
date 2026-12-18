@@ -36,6 +36,15 @@ export type ImportGitHubRepositoriesRequest =
   components["schemas"]["ImportGitHubRepositoriesRequest"];
 export type ImportGitHubRepositoriesResponse =
   components["schemas"]["ImportGitHubRepositoriesResponse"];
+export type GitLabAuthKind = components["schemas"]["GitLabAuthKind"];
+export type GitLabBrowseProject = components["schemas"]["GitLabBrowseProject"];
+export type GitLabConnectionResponse = components["schemas"]["GitLabConnectionResponse"];
+export type CreateGitLabConnectionRequest = components["schemas"]["CreateGitLabConnectionRequest"];
+export type UpdateGitLabConnectionRequest = components["schemas"]["UpdateGitLabConnectionRequest"];
+export type ImportGitLabProjectItem = components["schemas"]["ImportGitLabProjectItem"];
+export type ImportGitLabProjectsRequest = components["schemas"]["ImportGitLabProjectsRequest"];
+export type ImportedGitLabProjectResponse = components["schemas"]["ImportedGitLabProjectResponse"];
+export type ImportGitLabProjectsResponse = components["schemas"]["ImportGitLabProjectsResponse"];
 export type LdapGroupMapping = components["schemas"]["LdapGroupMapping"];
 export type LdapLoginRequest = components["schemas"]["LdapLoginRequest"];
 export type LdapProviderResponse = components["schemas"]["LdapProviderResponse"];

@@ -328,15 +328,15 @@ impl PostScanHook for NoopPostScanHook {
     }
 }
 
-/// Composes multiple [`PostScanHook`] listeners (e.g. GitHub PR feedback, GitLab MR feedback,
-/// outbound Standard Webhooks) so every hook runs independently after a `ScanRun` completes.
+/// Composes multiple [`PostScanHook`] implementations so independent integrations (GitHub, GitLab,
+/// outbound webhooks) run after each completed `ScanRun` without colliding.
 #[derive(Debug, Default, Clone)]
 pub struct CompositePostScanHook {
     hooks: Vec<Arc<dyn PostScanHook>>,
 }
 
 impl CompositePostScanHook {
-    /// Creates a [`CompositePostScanHook`] executing `hooks` in order.
+    /// Creates a composite hook from an ordered list of [`PostScanHook`] implementations.
     pub fn new(hooks: Vec<Arc<dyn PostScanHook>>) -> Self {
         Self { hooks }
     }

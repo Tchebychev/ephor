@@ -17,6 +17,7 @@ use crate::crypto::KeyRing;
 use crate::db::Organization;
 use crate::error::ServerResult;
 use crate::integrations::github::GitHubRuntime;
+use crate::integrations::gitlab::oidc::JwksCache;
 use crate::net::{OutboundHttpClient, OutboundHttpConfig, RedirectMode};
 use crate::webhooks::DEFAULT_WEBHOOK_MAX_ATTEMPTS;
 
@@ -43,7 +44,7 @@ pub struct AppState {
     pub session_sliding_ttl: Duration,
     /// Hard maximum session duration.
     pub session_absolute_ttl: Duration,
-    /// Optional canonical public base URL for CSRF `Origin` checks and deep links.
+    /// Optional canonical public base URL for CSRF `Origin` checks and SCM/webhook deep links.
     pub public_base_url: Option<String>,
     /// Optional directory containing the built Web Console SPA assets.
     pub web_dir: Option<PathBuf>,
@@ -55,6 +56,10 @@ pub struct AppState {
     pub webhook_max_attempts: i32,
     /// Shared GitHub / GHES integration runtime (AEAD keyring, SSRF client config, IAT & JWKS caches).
     pub github: GitHubRuntime,
+    /// Base SSRF-hardened outbound HTTP configuration shared across SCM and OIDC clients.
+    pub outbound_http_base: OutboundHttpConfig,
+    /// Shared in-memory JWKS cache for GitLab CI OIDC verification.
+    pub jwks_cache: JwksCache,
 }
 
 impl AppState {
@@ -90,6 +95,8 @@ impl AppState {
             webhook_http_client,
             webhook_max_attempts: config.webhook_max_attempts.max(1),
             github,
+            outbound_http_base: config.outbound_http_config(),
+            jwks_cache: JwksCache::new(),
         })
     }
 
@@ -134,6 +141,8 @@ impl AppState {
             webhook_http_client,
             webhook_max_attempts: DEFAULT_WEBHOOK_MAX_ATTEMPTS,
             github: GitHubRuntime::default(),
+            outbound_http_base: OutboundHttpConfig::default(),
+            jwks_cache: JwksCache::new(),
         }
     }
 

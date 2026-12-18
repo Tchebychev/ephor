@@ -9,7 +9,7 @@ use clap::ValueEnum;
 
 use crate::crypto::KeyRing;
 use crate::error::{ServerError, ServerResult};
-use crate::net::{OutboundHttpClient, OutboundHttpConfig, RedirectMode, SsrfPolicy};
+use crate::net::{OutboundHttpClient, OutboundHttpConfig, ProxyMode, RedirectMode, SsrfPolicy};
 use crate::webhooks::DEFAULT_WEBHOOK_MAX_ATTEMPTS;
 
 /// Operational role executed by a running `ephor-server` process.
@@ -131,12 +131,14 @@ pub struct ServerConfig {
     pub worker_lease_timeout_secs: i64,
     /// Optional rotatable AEAD encryption keyring (`EPHOR_ENCRYPTION_KEY` / `EPHOR_ENCRYPTION_KEYS`) for storing & signing integration secrets.
     pub keyring: Option<KeyRing>,
-    /// Outbound HTTP SSRF policy applied to webhooks and external integrations.
+    /// Outbound HTTP SSRF policy applied to webhooks, SCM, and OIDC/JWKS integrations.
     pub outbound_ssrf_policy: SsrfPolicy,
     /// Optional path to a PEM CA bundle file trusted by outbound TLS clients.
     pub outbound_ca_cert_path: Option<PathBuf>,
     /// Additional in-memory PEM CA bundles trusted by outbound TLS clients.
     pub outbound_ca_certs_pem: Vec<Vec<u8>>,
+    /// Proxy routing policy (`Env`, `Explicit`, or `Disabled`) for outbound HTTP requests.
+    pub outbound_proxy: ProxyMode,
     /// Default maximum delivery attempts for queued outbound webhooks before `dead_letter`.
     pub webhook_max_attempts: i32,
 }
@@ -181,12 +183,24 @@ impl fmt::Debug for ServerConfig {
                 "outbound_ca_certs_pem_count",
                 &self.outbound_ca_certs_pem.len(),
             )
+            .field("outbound_proxy", &self.outbound_proxy)
             .field("webhook_max_attempts", &self.webhook_max_attempts)
             .finish()
     }
 }
 
 impl ServerConfig {
+    /// Builds the base [`OutboundHttpConfig`] shared across outbound SCM, OIDC, and webhook clients.
+    pub fn outbound_http_config(&self) -> OutboundHttpConfig {
+        OutboundHttpConfig {
+            ssrf_policy: self.outbound_ssrf_policy.clone(),
+            extra_ca_certs_pem: self.outbound_ca_certs_pem.clone(),
+            extra_ca_certs_path: self.outbound_ca_cert_path.clone(),
+            proxy: self.outbound_proxy.clone(),
+            ..OutboundHttpConfig::default()
+        }
+    }
+
     /// Constructs a [`ServerConfig`] with standard defaults for the given database URL.
     pub fn with_defaults(database_url: impl Into<String>) -> Self {
         Self {
@@ -218,6 +232,7 @@ impl ServerConfig {
             outbound_ssrf_policy: SsrfPolicy::new(),
             outbound_ca_cert_path: None,
             outbound_ca_certs_pem: Vec::new(),
+            outbound_proxy: ProxyMode::Env,
             webhook_max_attempts: DEFAULT_WEBHOOK_MAX_ATTEMPTS,
         }
     }
@@ -225,14 +240,9 @@ impl ServerConfig {
     /// Builds an SSRF-hardened [`OutboundHttpClient`] configured for outbound webhook delivery
     /// (`RedirectMode::None` is unconditionally enforced).
     pub fn build_webhook_http_client(&self) -> ServerResult<OutboundHttpClient> {
-        let mut http_cfg = OutboundHttpConfig::with_ssrf_policy(self.outbound_ssrf_policy.clone())
+        let http_cfg = self
+            .outbound_http_config()
             .with_redirect_mode(RedirectMode::None);
-        http_cfg
-            .extra_ca_certs_pem
-            .clone_from(&self.outbound_ca_certs_pem);
-        http_cfg
-            .extra_ca_certs_path
-            .clone_from(&self.outbound_ca_cert_path);
         OutboundHttpClient::new(http_cfg).map_err(|err| {
             ServerError::Config(format!("failed to build webhook HTTP client: {err}"))
         })

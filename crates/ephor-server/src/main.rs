@@ -3,10 +3,16 @@ use std::sync::Arc;
 
 use clap::Parser;
 use ephor_server::cli::{Action, Cli};
-use ephor_server::ingestion::{register_ingestion_handlers_with_hook, CompositePostScanHook};
+use ephor_server::ingestion::{
+    register_ingestion_handlers_with_hook, CompositePostScanHook, PostScanHook,
+};
 use ephor_server::integrations::github::{
     register_github_handlers, GitHubPostScanHook, GitHubRuntime,
 };
+use ephor_server::integrations::gitlab::feedback::{
+    register_gitlab_feedback_handler, GitLabPostScanHook, GitLabWorkerContext,
+};
+use ephor_server::net::OutboundHttpClient;
 use ephor_server::openapi::ApiDoc;
 use ephor_server::runtime::{run_migrate, run_rotate_keys, run_server, wait_for_shutdown_signal};
 use ephor_server::webhooks::{
@@ -114,25 +120,7 @@ async fn main() -> ExitCode {
             };
             let shutdown = CancellationToken::new();
             let signal_task = tokio::spawn(wait_for_shutdown_signal(shutdown.clone()));
-            let mut registry = JobRegistry::new();
-            let post_scan_hook = Arc::new(CompositePostScanHook::new(vec![
-                Arc::new(WebhookPostScanHook::new(
-                    config.public_base_url.clone(),
-                    config.webhook_max_attempts,
-                )),
-                Arc::new(GitHubPostScanHook),
-            ]));
-            register_ingestion_handlers_with_hook(&mut registry, post_scan_hook);
-            register_webhook_handlers(
-                &mut registry,
-                WebhookDeliveryContext {
-                    keyring: config.keyring.clone().map(Arc::new),
-                    http_client: webhook_http_client,
-                    base_retry_backoff: WorkerConfig::default().base_retry_backoff,
-                },
-            );
-            register_github_handlers(&mut registry, github_runtime);
-            let registry = Arc::new(registry);
+            let registry = build_job_registry(&config, webhook_http_client, github_runtime);
 
             let result = run_server(config, registry, shutdown.clone()).await;
             shutdown.cancel();
@@ -150,6 +138,39 @@ async fn main() -> ExitCode {
             }
         }
     }
+}
+
+fn build_job_registry(
+    config: &ephor_server::config::ServerConfig,
+    webhook_http_client: Arc<OutboundHttpClient>,
+    github_runtime: GitHubRuntime,
+) -> Arc<JobRegistry> {
+    let mut registry = JobRegistry::new();
+    let post_scan_hook: Arc<dyn PostScanHook> = Arc::new(CompositePostScanHook::new(vec![
+        Arc::new(WebhookPostScanHook::new(
+            config.public_base_url.clone(),
+            config.webhook_max_attempts,
+        )),
+        Arc::new(GitHubPostScanHook),
+        Arc::new(GitLabPostScanHook),
+    ]));
+    register_ingestion_handlers_with_hook(&mut registry, post_scan_hook);
+    register_webhook_handlers(
+        &mut registry,
+        WebhookDeliveryContext {
+            keyring: config.keyring.clone().map(Arc::new),
+            http_client: webhook_http_client,
+            base_retry_backoff: WorkerConfig::default().base_retry_backoff,
+        },
+    );
+    register_github_handlers(&mut registry, github_runtime);
+    let gitlab_ctx = Arc::new(GitLabWorkerContext::new(
+        config.keyring.clone().map(Arc::new),
+        config.outbound_http_config(),
+        config.public_base_url.clone(),
+    ));
+    register_gitlab_feedback_handler(&mut registry, gitlab_ctx);
+    Arc::new(registry)
 }
 
 fn init_tracing() {

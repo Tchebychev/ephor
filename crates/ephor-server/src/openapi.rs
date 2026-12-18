@@ -82,6 +82,13 @@ use utoipa::OpenApi;
         crate::routes::webhooks::test_webhook,
         crate::routes::webhooks::list_webhook_deliveries,
         crate::routes::webhooks::replay_webhook_delivery,
+        crate::routes::gitlab::list_gitlab_connections,
+        crate::routes::gitlab::create_gitlab_connection,
+        crate::routes::gitlab::update_gitlab_connection,
+        crate::routes::gitlab::delete_gitlab_connection,
+        crate::routes::gitlab::browse_gitlab_projects,
+        crate::routes::gitlab::import_gitlab_projects,
+        crate::routes::gitlab::receive_gitlab_webhook,
     ),
     components(schemas(
         crate::routes::HealthResponse,
@@ -142,6 +149,16 @@ use utoipa::OpenApi;
         crate::routes::alerts::TriageAlertRequest,
         crate::routes::alerts::ReopenAlertRequest,
         crate::routes::alerts::CreateAlertCommentRequest,
+        crate::integrations::gitlab::models::GitLabAuthKind,
+        crate::integrations::gitlab::models::GitLabConnectionResponse,
+        crate::integrations::gitlab::models::CreateGitLabConnectionRequest,
+        crate::integrations::gitlab::models::UpdateGitLabConnectionRequest,
+        crate::integrations::gitlab::models::GitLabBrowseProject,
+        crate::integrations::gitlab::models::ImportGitLabProjectItem,
+        crate::integrations::gitlab::models::ImportGitLabProjectsRequest,
+        crate::integrations::gitlab::models::ImportedGitLabProjectResponse,
+        crate::integrations::gitlab::models::ImportGitLabProjectsResponse,
+        crate::integrations::gitlab::models::GitLabWebhookAckResponse,
         crate::auth::ldap::LdapTlsMode,
         crate::auth::ldap::LdapGroupMapping,
         crate::auth::ldap::LdapProviderResponse,
@@ -185,6 +202,7 @@ use utoipa::OpenApi;
         (name = "alerts", description = "Alert search/filtering, detail timeline, collaborative triage, and comments"),
         (name = "github", description = "GitHub & GHES App integration, guided repo import, webhooks, and PR feedback"),
         (name = "webhooks", description = "Standard Webhooks v1.0.0 outbound endpoints, deliveries, and dead-letter replay"),
+        (name = "gitlab", description = "GitLab & Self-Managed CE/EE connections, guided project import, and webhooks"),
     )
 )]
 pub struct ApiDoc;
