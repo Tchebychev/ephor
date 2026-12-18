@@ -4,7 +4,7 @@ use std::sync::Arc;
 use clap::Parser;
 use ephor_server::cli::{Action, Cli};
 use ephor_server::ingestion::register_ingestion_handlers;
-use ephor_server::runtime::{run_migrate, run_server, wait_for_shutdown_signal};
+use ephor_server::runtime::{run_migrate, run_rotate_keys, run_server, wait_for_shutdown_signal};
 use ephor_server::worker::JobRegistry;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
@@ -12,6 +12,7 @@ use tracing_subscriber::EnvFilter;
 #[tokio::main]
 async fn main() -> ExitCode {
     init_tracing();
+    ephor_server::net::ensure_rustls_crypto_provider();
 
     let cli = Cli::parse();
     let action = match cli.into_action() {
@@ -32,6 +33,32 @@ async fn main() -> ExitCode {
                 }
                 Err(err) => {
                     tracing::error!(error = %err, "database migrations failed");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Action::RotateKeys {
+            database_url,
+            keyring,
+            batch_size,
+        } => {
+            tracing::info!(
+                active_key_id = %keyring.active_key_id(),
+                batch_size,
+                "rotating encrypted integration secrets"
+            );
+            match run_rotate_keys(&database_url, &keyring, batch_size).await {
+                Ok(stats) => {
+                    tracing::info!(
+                        active_key_id = %stats.active_key_id,
+                        rotated = stats.rotated,
+                        batches = stats.batches,
+                        "encrypted secret key rotation completed"
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    tracing::error!(error = %err, "encrypted secret key rotation failed");
                     ExitCode::FAILURE
                 }
             }
