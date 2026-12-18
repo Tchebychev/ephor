@@ -9,7 +9,7 @@ Contributions are welcome under the Apache 2.0 license. You do not need to know 
 3. **Rust core, adapters, and reporters**: see [docs/writing-adapters.md](./docs/writing-adapters.md) and [docs/architecture.md](./docs/architecture.md).
 4. **False-positive reports**: open an issue with a minimal reproducible snippet using the False Positive template.
 
-## Local Development (Rust 1.82+)
+## Local Development (Rust 1.94+)
 
 ```bash
 cargo fmt --all -- --check
