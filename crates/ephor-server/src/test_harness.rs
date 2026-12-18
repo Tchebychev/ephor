@@ -22,9 +22,15 @@ use crate::config::{
     DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS, DEFAULT_MAX_INGESTION_BYTES,
     DEFAULT_SESSION_ABSOLUTE_TTL_SECS, DEFAULT_SESSION_SLIDING_TTL_SECS,
 };
+use crate::crypto::KeyRing;
 use crate::db::{self, Organization};
-use crate::ingestion::register_ingestion_handlers;
+use crate::ingestion::register_ingestion_handlers_with_hook;
+use crate::net::{OutboundHttpClient, SsrfPolicy};
 use crate::state::AppState;
+use crate::webhooks::{
+    register_webhook_handlers, WebhookDeliveryContext, WebhookPostScanHook,
+    DEFAULT_WEBHOOK_MAX_ATTEMPTS,
+};
 use crate::worker::{run_worker_loop, JobRegistry, WorkerConfig};
 
 /// Environment variable pointing to an administrative PostgreSQL connection URL
@@ -207,8 +213,18 @@ pub struct TestServerOptions {
     pub web_dir: Option<PathBuf>,
     /// Maximum decompressed scan ingestion payload size in bytes (defaults to 50 MiB).
     pub max_ingestion_bytes: usize,
-    /// Start an embedded PostgreSQL `SKIP LOCKED` worker running built-in handlers (`ingest_scan`).
+    /// Start an embedded PostgreSQL `SKIP LOCKED` worker running built-in handlers (`ingest_scan`, `deliver_webhook`).
     pub run_worker: bool,
+    /// Optional AEAD keyring for encrypting/signing outbound webhook secrets (defaults to a test key).
+    pub keyring: Option<KeyRing>,
+    /// SSRF policy for outbound webhooks (defaults to strict production `SsrfPolicy::new()`).
+    pub outbound_ssrf_policy: SsrfPolicy,
+    /// Additional private PEM CA bundles trusted by outbound TLS webhook deliveries.
+    pub outbound_ca_certs_pem: Vec<Vec<u8>>,
+    /// Optional pre-built [`OutboundHttpClient`] override (e.g. with custom mock [`crate::net::DnsLookup`]).
+    pub webhook_http_client: Option<OutboundHttpClient>,
+    /// Maximum delivery attempts for outbound webhooks before moving to `dead_letter`.
+    pub webhook_max_attempts: i32,
 }
 
 impl fmt::Debug for TestServerOptions {
@@ -237,6 +253,17 @@ impl fmt::Debug for TestServerOptions {
             .field("web_dir", &self.web_dir)
             .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("run_worker", &self.run_worker)
+            .field("keyring", &self.keyring)
+            .field("outbound_ssrf_policy", &self.outbound_ssrf_policy)
+            .field(
+                "outbound_ca_certs_pem_count",
+                &self.outbound_ca_certs_pem.len(),
+            )
+            .field(
+                "webhook_http_client_override",
+                &self.webhook_http_client.is_some(),
+            )
+            .field("webhook_max_attempts", &self.webhook_max_attempts)
             .finish()
     }
 }
@@ -261,6 +288,13 @@ impl Default for TestServerOptions {
             web_dir: None,
             max_ingestion_bytes: DEFAULT_MAX_INGESTION_BYTES,
             run_worker: false,
+            keyring: Some(
+                KeyRing::from_raw_key("test-v1", [0x5Au8; 32]).expect("valid default test keyring"),
+            ),
+            outbound_ssrf_policy: SsrfPolicy::new(),
+            outbound_ca_certs_pem: Vec::new(),
+            webhook_http_client: None,
+            webhook_max_attempts: DEFAULT_WEBHOOK_MAX_ATTEMPTS,
         }
     }
 }
@@ -285,6 +319,7 @@ impl TestServer {
         Self::spawn_with_options(TestServerOptions::default()).await
     }
 
+    #[allow(clippy::too_many_lines)]
     /// Spawns a [`TestServer`] with custom [`TestServerOptions`].
     pub async fn spawn_with_options(options: TestServerOptions) -> Option<Self> {
         let db = TestDb::with_migrations().await?;
@@ -329,8 +364,20 @@ impl TestServer {
         cfg.public_base_url = options.public_base_url;
         cfg.web_dir = options.web_dir;
         cfg.max_ingestion_bytes = options.max_ingestion_bytes;
+        cfg.keyring = options.keyring;
+        cfg.outbound_ssrf_policy = options.outbound_ssrf_policy;
+        cfg.outbound_ca_certs_pem = options.outbound_ca_certs_pem;
+        cfg.webhook_max_attempts = options.webhook_max_attempts.max(1);
 
-        let state = AppState::from_config(&cfg, db.pool().clone(), default_organization.clone());
+        let mut state =
+            AppState::from_config(&cfg, db.pool().clone(), default_organization.clone());
+        if let Some(custom_http) = options.webhook_http_client {
+            state = state.with_webhook_http_client(custom_http);
+        }
+        let worker_keyring = state.keyring.clone();
+        let worker_http_client = Arc::clone(&state.webhook_http_client);
+        let worker_public_base_url = state.public_base_url.clone();
+        let worker_webhook_max_attempts = state.webhook_max_attempts;
         let router = app::build_router(state);
 
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -355,16 +402,28 @@ impl TestServer {
         });
 
         let worker_task = if options.run_worker {
-            let mut registry = JobRegistry::new();
-            register_ingestion_handlers(&mut registry);
-            let worker_pool = db.pool().clone();
-            let worker_shutdown = shutdown.clone();
             let worker_cfg = WorkerConfig {
                 poll_interval: Duration::from_millis(15),
                 base_retry_backoff: Duration::from_millis(25),
                 triage_expiration_interval: Duration::from_millis(50),
                 ..WorkerConfig::default()
             };
+            let mut registry = JobRegistry::new();
+            let post_scan_hook = Arc::new(WebhookPostScanHook::new(
+                worker_public_base_url,
+                worker_webhook_max_attempts,
+            ));
+            register_ingestion_handlers_with_hook(&mut registry, post_scan_hook);
+            register_webhook_handlers(
+                &mut registry,
+                WebhookDeliveryContext {
+                    keyring: worker_keyring,
+                    http_client: worker_http_client,
+                    base_retry_backoff: worker_cfg.base_retry_backoff,
+                },
+            );
+            let worker_pool = db.pool().clone();
+            let worker_shutdown = shutdown.clone();
             Some(tokio::spawn(async move {
                 let _ =
                     run_worker_loop(worker_pool, Arc::new(registry), worker_cfg, worker_shutdown)

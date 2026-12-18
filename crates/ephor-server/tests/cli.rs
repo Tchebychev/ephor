@@ -259,3 +259,46 @@ fn parses_openapi_subcommand_without_database_url() {
         other => panic!("expected Openapi, got {other:?}"),
     }
 }
+
+#[test]
+fn parses_serve_outbound_webhook_and_encryption_flags_with_redacted_debug() {
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use base64::Engine as _;
+
+    let k1 = BASE64.encode([0x33u8; 32]);
+    let cli = Cli::try_parse_from([
+        "ephor-server",
+        "serve",
+        "--database-url",
+        "postgres://postgres@127.0.0.1:5432/ephor",
+        "--encryption-key",
+        &format!("v1:{k1}"),
+        "--outbound-allowed-cidr",
+        "10.20.0.0/16",
+        "--outbound-allowed-host",
+        "siem.corp.local:8443",
+        "--outbound-allow-http",
+        "false",
+        "--webhook-max-attempts",
+        "7",
+    ])
+    .expect("serve webhook flags should parse");
+
+    let cli_debug = format!("{cli:?}");
+    assert!(
+        !cli_debug.contains(&k1),
+        "ServeArgs Debug must redact encryption keys"
+    );
+
+    match cli.into_action().expect("serve action resolves") {
+        Action::Serve(cfg) => {
+            let keyring = cfg.keyring.as_ref().expect("keyring must be populated");
+            assert_eq!(keyring.active_key_id(), "v1");
+            assert!(!cfg.outbound_ssrf_policy.allows_http());
+            assert_eq!(cfg.webhook_max_attempts, 7);
+            let cfg_debug = format!("{cfg:?}");
+            assert!(!cfg_debug.contains(&k1));
+        }
+        other => panic!("expected Serve, got {other:?}"),
+    }
+}

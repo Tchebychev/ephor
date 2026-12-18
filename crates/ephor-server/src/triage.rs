@@ -1415,6 +1415,28 @@ pub async fn triage_alert(
     actor: TriageActor<'_>,
     input: TriageAlertInput,
 ) -> ApiResult<AlertDetailResponse> {
+    triage_alert_with_webhook_options(
+        pool,
+        alert_id,
+        actor,
+        input,
+        None,
+        crate::webhooks::DEFAULT_WEBHOOK_MAX_ATTEMPTS,
+    )
+    .await
+}
+
+/// Records a collaborative `(Project, Fingerprint)` `TriageDecision`, propagates across branches
+/// and PRs, recalculates Quality Gates, and enqueues matching `alert.triaged` outbound webhooks.
+#[allow(clippy::too_many_lines)]
+pub async fn triage_alert_with_webhook_options(
+    pool: &PgPool,
+    alert_id: Uuid,
+    actor: TriageActor<'_>,
+    input: TriageAlertInput,
+    public_base_url: Option<&str>,
+    webhook_max_attempts: i32,
+) -> ApiResult<AlertDetailResponse> {
     let ctx = load_alert_target_context(pool, alert_id).await?;
     let org = ctx.organization();
 
@@ -1579,7 +1601,43 @@ pub async fn triage_alert(
 
     tx.commit().await?;
 
-    get_alert_detail(pool, alert_id, actor.user_id).await
+    let detail = get_alert_detail(pool, alert_id, actor.user_id).await?;
+    let webhook_event = crate::webhooks::AlertTriagedWebhookEvent {
+        organization_id: detail.organization_id,
+        organization_slug: detail.organization_slug.clone(),
+        organization_name: ctx.org_name,
+        project_id: detail.project_id,
+        project_slug: detail.project_slug.clone(),
+        project_name: detail.project_name.clone(),
+        alert_id: detail.id,
+        rule_id: detail.rule_id.clone(),
+        title: detail.title.clone(),
+        pillar: detail.pillar.as_str().to_string(),
+        severity: detail.severity.as_str().to_string(),
+        file_path: detail.file_path.clone(),
+        start_line: detail.start_line,
+        decision: input.decision,
+        actor_label: actor.actor_label.to_string(),
+        reason: reason.to_string(),
+        expires_at: input.expires_at,
+        affected_alerts: affected_alerts.len(),
+    };
+    if let Err(err) = crate::webhooks::delivery::enqueue_alert_triaged_webhooks(
+        pool,
+        &webhook_event,
+        public_base_url,
+        webhook_max_attempts,
+    )
+    .await
+    {
+        tracing::warn!(
+            %alert_id,
+            error = %err,
+            "failed to enqueue alert.triaged outbound webhooks after triage committed"
+        );
+    }
+
+    Ok(detail)
 }
 
 /// Deactivates the active `(Project, Fingerprint)` `TriageDecision` for `alert_id`,

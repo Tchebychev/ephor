@@ -39,6 +39,9 @@ async fn concurrent_migrations_succeed_idempotently_via_advisory_lock() {
         "alerts",
         "alert_events",
         "triage_decisions",
+        "encrypted_secrets",
+        "outbound_webhooks",
+        "webhook_deliveries",
     ];
     for table in expected_tables {
         let exists: bool = sqlx::query_scalar(
