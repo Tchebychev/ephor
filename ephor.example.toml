@@ -36,6 +36,13 @@ provider = "osv"
 provider = "native"
 config = "builtin:default"
 
+# Opt-in ephor-server target for `ephor scan --upload` and `ephor push`
+# (never contacted during default offline `ephor scan`).
+# [server]
+# url = "https://ephor.corp.example"
+# project = "default/my-service"
+# ca_cert = "certs/internal-ca.pem"
+
 # Level-3 extensibility: external CLI tools emitting SARIF 2.1.0.
 # [[plugins]]
 # name = "custom-sarif-tool"

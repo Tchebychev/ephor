@@ -1,0 +1,346 @@
+import { useEffect, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+
+import { api, ApiClientError, setCsrfToken } from "./api/client";
+import type { AlertBucketCounts, AlertBucketFilter, AuthMeResponse } from "./types/domain";
+import type { AppView, ProjectRiskSummary } from "./components/LeftRail";
+import { AdminPage } from "./pages/AdminPage";
+import { LoginPage } from "./pages/LoginPage";
+import { WorkbenchPage } from "./pages/WorkbenchPage";
+
+function parseInitialView(): AppView {
+  const path = window.location.pathname;
+  if (path.startsWith("/admin/")) {
+    const tabId = path.slice("/admin/".length).split("/")[0] || "organizations";
+    return { kind: "admin", tabId };
+  }
+  if (path === "/admin") {
+    return { kind: "admin", tabId: "organizations" };
+  }
+  return { kind: "workbench" };
+}
+
+interface DeepLinkState {
+  org: string | null;
+  project: string | null;
+  scopeMode: "global" | "pr";
+  prNumber: number | null;
+  alertId: string | null;
+}
+
+function parseDeepLinkFromSearch(search: string): DeepLinkState {
+  const params = new URLSearchParams(search);
+  const org = params.get("org")?.trim() || null;
+  const project = params.get("project")?.trim() || null;
+  const rawPr = params.get("pr")?.trim() ?? "";
+  const parsedPr = /^\d+$/.test(rawPr) ? Number.parseInt(rawPr, 10) : null;
+  const prNumber = parsedPr !== null && parsedPr > 0 ? parsedPr : null;
+  const scopeMode: "global" | "pr" = prNumber !== null ? "pr" : "global";
+  const alertId = params.get("alert")?.trim() || null;
+  return { org, project, scopeMode, prNumber, alertId };
+}
+
+function buildWorkbenchSearch(state: DeepLinkState): string {
+  const params = new URLSearchParams();
+  if (state.org) params.set("org", state.org);
+  if (state.project) params.set("project", state.project);
+  if (state.scopeMode === "pr" && state.prNumber && state.prNumber > 0) {
+    params.set("pr", String(state.prNumber));
+  }
+  if (state.alertId) params.set("alert", state.alertId);
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
+
+function syncPathForView(view: AppView, search = "") {
+  const target = view.kind === "admin" ? `/admin/${view.tabId}` : `/${search}`;
+  const current = `${window.location.pathname}${window.location.search}`;
+  if (current !== target) {
+    window.history.pushState(null, "", target);
+  }
+}
+
+const EMPTY_COUNTS: AlertBucketCounts = {
+  open: 0,
+  suppressed: 0,
+  triaged: 0,
+  fixed: 0,
+  all: 0,
+};
+
+export function App() {
+  const queryClient = useQueryClient();
+  const [initialDeepLink] = useState<DeepLinkState>(() =>
+    parseDeepLinkFromSearch(window.location.search),
+  );
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [activeView, setActiveView] = useState<AppView>(parseInitialView);
+  const [selectedOrgSlug, setSelectedOrgSlug] = useState<string | null>(initialDeepLink.org);
+  const [selectedProject, setSelectedProject] = useState<string | null>(initialDeepLink.project);
+  const [scopeMode, setScopeMode] = useState<"global" | "pr">(initialDeepLink.scopeMode);
+  const [prNumber, setPrNumber] = useState<number | null>(initialDeepLink.prNumber);
+  const [selectedAlertId, setSelectedAlertId] = useState<string | null>(initialDeepLink.alertId);
+  const [deepLinkAlertId, setDeepLinkAlertId] = useState<string | null>(initialDeepLink.alertId);
+  const [bucket, setBucket] = useState<AlertBucketFilter>("open");
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setActiveView(parseInitialView());
+      const parsed = parseDeepLinkFromSearch(window.location.search);
+      setSelectedOrgSlug(parsed.org);
+      setSelectedProject(parsed.project);
+      setScopeMode(parsed.scopeMode);
+      setPrNumber(parsed.prNumber);
+      setSelectedAlertId(parsed.alertId);
+      setDeepLinkAlertId(parsed.alertId);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  const meQuery = useQuery({
+    queryKey: ["auth-me"],
+    queryFn: () => api.getMe(),
+    retry: false,
+  });
+
+  const me: AuthMeResponse | null = meQuery.isError ? null : (meQuery.data ?? null);
+
+  const orgsQuery = useQuery({
+    queryKey: ["organizations"],
+    queryFn: () => api.listOrganizations(),
+    enabled: Boolean(me),
+  });
+
+  const organizations = orgsQuery.data ?? [];
+  const selectedOrg =
+    organizations.find((o) => o.slug === selectedOrgSlug) ?? organizations[0] ?? null;
+
+  useEffect(() => {
+    if (!me || !selectedOrg || activeView.kind !== "workbench") {
+      return;
+    }
+    const nextSearch = buildWorkbenchSearch({
+      org: selectedOrg.slug,
+      project: selectedProject,
+      scopeMode,
+      prNumber,
+      alertId: selectedAlertId,
+    });
+    const nextUrl = `/${nextSearch}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (currentUrl !== nextUrl) {
+      window.history.replaceState(null, "", nextUrl);
+    }
+  }, [me, selectedOrg, activeView.kind, selectedProject, scopeMode, prNumber, selectedAlertId]);
+
+  const projectsQuery = useQuery({
+    queryKey: ["projects", selectedOrg?.slug],
+    queryFn: () => api.listProjects(selectedOrg!.slug),
+    enabled: Boolean(me && selectedOrg),
+  });
+
+  const projects = projectsQuery.data ?? [];
+
+  // Org-wide open alerts summary powers left-rail risk dots & open counts across projects.
+  const projectRisksQuery = useQuery({
+    queryKey: ["project-risks", selectedOrg?.slug],
+    queryFn: () =>
+      api.listOrgAlerts(selectedOrg!.slug, {
+        bucket: "open",
+        limit: 200,
+        offset: 0,
+      }),
+    enabled: Boolean(me && selectedOrg),
+  });
+
+  const projectRisks = useMemo<Record<string, ProjectRiskSummary>>(() => {
+    const map: Record<string, ProjectRiskSummary> = {};
+    for (const proj of projects) {
+      map[proj.slug] = { openCount: 0, hasCritical: false };
+    }
+    for (const alert of projectRisksQuery.data?.items ?? []) {
+      const prev = map[alert.project_slug] ?? { openCount: 0, hasCritical: false };
+      prev.openCount += 1;
+      if (alert.severity === "critical") prev.hasCritical = true;
+      map[alert.project_slug] = prev;
+    }
+    return map;
+  }, [projects, projectRisksQuery.data]);
+
+  function handleNavigate(view: AppView) {
+    setActiveView(view);
+    if (view.kind === "workbench" && selectedOrg) {
+      syncPathForView(
+        view,
+        buildWorkbenchSearch({
+          org: selectedOrg.slug,
+          project: selectedProject,
+          scopeMode,
+          prNumber,
+          alertId: selectedAlertId,
+        }),
+      );
+    } else {
+      syncPathForView(view);
+    }
+  }
+
+  function handleSelectOrg(slug: string) {
+    setSelectedOrgSlug(slug);
+    setSelectedProject(null);
+    setScopeMode("global");
+    setPrNumber(null);
+    setSelectedAlertId(null);
+    setDeepLinkAlertId(null);
+  }
+
+  function handleSelectProject(slug: string | null) {
+    setSelectedProject(slug);
+    setSelectedAlertId(null);
+    setDeepLinkAlertId(null);
+  }
+
+  function handleChangeScope(mode: "global" | "pr", pr: number | null) {
+    setScopeMode(mode);
+    setPrNumber(pr);
+    setSelectedAlertId(null);
+    setDeepLinkAlertId(null);
+  }
+
+  function handleAuthenticated(authenticatedMe: AuthMeResponse) {
+    queryClient.setQueryData(["auth-me"], authenticatedMe);
+    void queryClient.invalidateQueries({ queryKey: ["organizations"] });
+    if (window.location.pathname === "/login") {
+      syncPathForView({ kind: "workbench" }, window.location.search);
+      setActiveView({ kind: "workbench" });
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await api.logout();
+    } catch (err) {
+      if (!(err instanceof ApiClientError && err.status === 401)) {
+        // Always clear client session state even if cookie was already revoked.
+      }
+    } finally {
+      setCsrfToken(null);
+      setSelectedOrgSlug(null);
+      setSelectedProject(null);
+      setScopeMode("global");
+      setPrNumber(null);
+      setSelectedAlertId(null);
+      setDeepLinkAlertId(null);
+      setBucket("open");
+      setActiveView({ kind: "workbench" });
+      syncPathForView({ kind: "workbench" });
+      queryClient.setQueryData(["auth-me"], null);
+      queryClient.removeQueries({
+        predicate: (query) => query.queryKey[0] !== "auth-me",
+      });
+    }
+  }
+
+  if (meQuery.isLoading) {
+    return (
+      <div
+        style={{
+          minHeight: "100vh",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          color: "var(--text-muted)",
+          fontSize: 13,
+        }}
+      >
+        Initialisation d&apos;ephor Server…
+      </div>
+    );
+  }
+
+  if (!me) {
+    return (
+      <LoginPage
+        onAuthenticated={handleAuthenticated}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+      />
+    );
+  }
+
+  if (orgsQuery.isLoading || !selectedOrg) {
+    return (
+      <div
+        style={{
+          minHeight: "100vh",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          color: "var(--text-muted)",
+          fontSize: 13,
+        }}
+      >
+        {orgsQuery.isLoading
+          ? "Chargement des Organizations…"
+          : "Aucune Organization accessible pour ce compte."}
+      </div>
+    );
+  }
+
+  if (activeView.kind === "admin") {
+    return (
+      <AdminPage
+        me={me}
+        organizations={organizations}
+        selectedOrg={selectedOrg}
+        onSelectOrg={handleSelectOrg}
+        projects={projects}
+        projectRisks={projectRisks}
+        selectedProject={selectedProject}
+        onSelectProject={handleSelectProject}
+        scopeMode={scopeMode}
+        prNumber={prNumber}
+        onChangeScope={handleChangeScope}
+        bucket={bucket}
+        onSelectBucket={setBucket}
+        bucketCounts={projectRisksQuery.data?.bucket_counts ?? EMPTY_COUNTS}
+        tabId={activeView.tabId}
+        onNavigate={handleNavigate}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+        onLogout={() => void handleLogout()}
+      />
+    );
+  }
+
+  return (
+    <WorkbenchPage
+      me={me}
+      organizations={organizations}
+      selectedOrg={selectedOrg}
+      onSelectOrg={handleSelectOrg}
+      projects={projects}
+      projectRisks={projectRisks}
+      selectedProject={selectedProject}
+      onSelectProject={handleSelectProject}
+      scopeMode={scopeMode}
+      prNumber={prNumber}
+      onChangeScope={handleChangeScope}
+      bucket={bucket}
+      onSelectBucket={setBucket}
+      selectedAlertId={selectedAlertId}
+      onSelectAlert={setSelectedAlertId}
+      deepLinkAlertId={deepLinkAlertId}
+      activeView={activeView}
+      onNavigate={handleNavigate}
+      theme={theme}
+      onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+      onLogout={() => void handleLogout()}
+    />
+  );
+}

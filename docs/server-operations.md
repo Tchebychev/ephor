@@ -1,0 +1,180 @@
+# ephor Server Production Operations Runbook
+
+This runbook covers production High Availability (HA) Kubernetes deployment, PostgreSQL backup and restore, `EPHOR_ENCRYPTION_KEY` lifecycle management, air-gapped operation, observability, and retention governance for **`ephor-server`**.
+
+---
+
+## 1. Deployment Topologies
+
+### Quickstart (Local Evaluation)
+
+Run the standalone stack (API + PG `SKIP LOCKED` worker + embedded SPA + PostgreSQL 16) in one command:
+
+```bash
+docker compose up --build
+```
+
+Open `http://localhost:8080` and inspect internal Prometheus metrics at `http://127.0.0.1:9090/metrics`.
+
+### Kubernetes HA Production (Default Helm Chart Mode)
+
+The official Helm chart (`oci://ghcr.io/tchebychev/charts/ephor-server`) deploys **`mode: ha`** by default:
+
+- **`api` Deployment** (`--role api`, >= 2 replicas, `HPA`, `PodDisruptionBudget`, `topologySpreadConstraints`, `/healthz` + `/readyz` probes).
+- **`worker` Deployment** (`--role worker`, >= 2 replicas, `PodDisruptionBudget`, graceful `SIGTERM` job lease drainage).
+- **`migrate` Job** (`helm.sh/hook: pre-install,pre-upgrade`, runs `ephor-server migrate` serialized by `pg_advisory_lock`).
+- **External PostgreSQL** (CloudNativePG, Patroni, RDS, Cloud SQL, Azure Flexible Server) — single stateful datastore; zero Redis/NATS dependency.
+- **Strict Pod Security**: `runAsNonRoot: true`, `UID/GID 65532`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]`, `seccompProfile: RuntimeDefault`.
+
+```bash
+helm upgrade --install ephor-server oci://ghcr.io/tchebychev/charts/ephor-server \
+  --version 0.3.0 \
+  --namespace ephor --create-namespace \
+  --set secrets.existingSecret=ephor-server-secrets \
+  --set config.publicBaseUrl=https://ephor.example.com \
+  --set ingress.enabled=true \
+  --set ingress.hosts[0].host=ephor.example.com
+```
+
+For single-replica development clusters, pass `--set mode=standalone --set postgresql.devBundled.enabled=true` (explicitly non-HA).
+
+---
+
+## 2. Backup & Restore
+
+`ephor Server` maintains **only two stateful assets**:
+
+1. **PostgreSQL database** (all organizations, projects, alerts, alert events, triage decisions, sessions, tokens, encrypted secrets, audit logs, job queue).
+2. **`EPHOR_ENCRYPTION_KEY`** (the 32-byte AES-256-GCM master key encrypting OIDC/LDAP/SCM/webhook secrets stored in `encrypted_secrets`).
+
+> **Critical:** A PostgreSQL backup without the matching `EPHOR_ENCRYPTION_KEY` (or historical keys in `EPHOR_ENCRYPTION_KEYS`) cannot decrypt stored integration secrets. Back up the master key offline in a dedicated HSM, KMS, or break-glass vault separate from database dumps.
+
+### Logical Backup & Restore (`pg_dump` / `pg_restore`)
+
+```bash
+# Consistent logical backup in PostgreSQL custom format
+pg_dump --format=custom --no-owner --no-acl "$DATABASE_URL" > ephor-$(date -u +%Y%m%dT%H%M%SZ).dump
+
+# Restore into a fresh database
+createdb -h "$PGHOST" -U "$PGUSER" ephor_restore
+pg_restore --no-owner --no-acl --single-transaction -d ephor_restore ephor-20261218T000000Z.dump
+```
+
+### Continuous Archiving & PITR (CloudNativePG / Managed PostgreSQL)
+
+For HA production clusters, prefer continuous WAL archiving with Point-In-Time Recovery (PITR) — e.g. CloudNativePG `ScheduledBackup` + Barman object-store WAL shipping, or cloud-managed automated backups with PITR enabled:
+
+1. Enable continuous WAL archiving (`archive_mode = on`) with at least 14–30 days of PITR retention.
+2. Perform quarterly restore drills into an isolated staging namespace and verify:
+   - `ephor-server migrate` succeeds idempotently.
+   - `GET /readyz` returns `200 {"status":"ready","database":"ok"}`.
+   - Stored integration secrets decrypt cleanly using the vaulted `EPHOR_ENCRYPTION_KEY`.
+
+---
+
+## 3. `EPHOR_ENCRYPTION_KEY` Generation & Zero-Downtime Rotation
+
+Generate a 32-byte versioned AES-256-GCM key:
+
+```bash
+echo "v1:$(openssl rand -base64 32)"
+```
+
+Store `DATABASE_URL`, `EPHOR_ENCRYPTION_KEY` (and optional `EPHOR_BOOTSTRAP_ADMIN_PASSWORD`) in a Kubernetes Secret managed by External Secrets Operator, Vault, or Sealed Secrets, and reference it via `secrets.existingSecret`.
+
+### Zero-Downtime Key Rotation (`v1` -> `v2`)
+
+1. Generate the new key: `v2:$(openssl rand -base64 32)`.
+2. Update your Secret to provide BOTH keys, with the new active key first:
+   - `EPHOR_ENCRYPTION_KEY="v2:<new-base64>"`
+   - `EPHOR_ENCRYPTION_KEYS="v1:<old-base64>"`
+3. Roll out `ephor-server` pods so all API and worker replicas can encrypt with `v2` and decrypt both `v2` and `v1`.
+4. Run the batched re-encryption CLI command (safe online):
+   ```bash
+   ephor-server rotate-keys \
+     --database-url "$DATABASE_URL" \
+     --encryption-key "$EPHOR_ENCRYPTION_KEY" \
+     --encryption-keys "$EPHOR_ENCRYPTION_KEYS" \
+     --batch-size 100
+   ```
+5. Verify zero rows remain on `v1` (`SELECT key_id, COUNT(*) FROM encrypted_secrets GROUP BY key_id;`), then remove `v1` from `EPHOR_ENCRYPTION_KEYS` and roll out pods.
+
+---
+
+## 4. Air-Gapped Operations & Private PKI
+
+`ephor-server` requires **zero outbound internet access** at runtime: the Web Console SPA, `@fontsource` fonts, `lucide-react` icons, and vendored Swagger UI are bundled inside the single OCI image, and OIDC providers support offline pinned JWKS (`pinned_jwks_json`).
+
+### Registry Mirroring
+
+Mirror the single OCI image into your private registry:
+
+```bash
+crane copy ghcr.io/tchebychev/ephor-server:0.3.0 registry.internal:5000/tchebychev/ephor-server:0.3.0
+```
+
+Deploy with `global.imageRegistry` and `imagePullSecrets`:
+
+```bash
+helm upgrade --install ephor-server ./charts/ephor-server \
+  --set global.imageRegistry=registry.internal:5000 \
+  --set imagePullSecrets[0].name=regcred \
+  --set extraCaCerts.configMapName=corp-root-ca \
+  --set extraCaCerts.key=ca-certificates.crt \
+  --set networkPolicy.enabled=true
+```
+
+### Private TLS CAs & Corporate Proxies
+
+- **`extraCaCerts`**: Mounts a `ConfigMap` or `Secret` containing PEM CA certificates read-only at `/etc/ephor/certs` and sets `EPHOR_EXTRA_CA_CERTS` so `rustls` trusts internal GHES, GitLab Self-Managed, OIDC IdP, LDAP, and webhook endpoints.
+- **Proxies**: Configure `config.proxy.httpsProxy`, `config.proxy.httpProxy`, and `config.proxy.noProxy` to populate `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY`.
+
+---
+
+## 5. Observability (Logs, Prometheus & Opt-In OTLP)
+
+### Structured JSON Logs
+
+- Emitted to `stdout` via `tracing-subscriber` JSON formatter with `request_id` (`X-Request-Id` propagation) and W3C `trace_id` (`traceparent`).
+- Control verbosity via `RUST_LOG` (default `info`).
+- Request/response headers (`Authorization`, `Cookie`, `Set-Cookie`, `X-CSRF-Token`, webhook secrets), query strings, and request bodies are **never** logged.
+
+### Prometheus Metrics (`:9090/metrics`)
+
+- Served exclusively on the dedicated internal metrics listener (`--metrics-bind 0.0.0.0:9090`, disableable with `--metrics-bind none`).
+- **Never** mounted on the public `:8080` API Service, `Ingress`, or `HTTPRoute`.
+- Enable `metrics.serviceMonitor.enabled=true` in Helm to auto-register a Prometheus Operator `ServiceMonitor` scraping the internal `<release>-metrics` service.
+- Exported metrics:
+  - `ephor_http_requests_total{method,path,status}`
+  - `ephor_http_request_duration_seconds_{bucket,sum,count}{method,path}`
+  - `ephor_db_pool_connections`, `ephor_db_pool_idle`
+  - `ephor_jobs_pending`, `ephor_jobs_dead_letter`, `ephor_jobs_oldest_pending_seconds`
+  - `ephor_scans_ingested_total{format,status}`
+  - `ephor_outbound_errors_total{target}`
+
+Recommended Prometheus alerts:
+
+- `ephor_jobs_dead_letter > 0` (failed ingestion / SCM / webhook jobs requiring triage).
+- `ephor_jobs_oldest_pending_seconds > 300` (worker starvation or PostgreSQL saturation).
+- `rate(ephor_outbound_errors_total[5m]) > 0` (SCM or webhook delivery errors).
+
+### Opt-In OpenTelemetry OTLP Traces
+
+- Disabled by default (zero network traffic when unset).
+- Set `OTEL_EXPORTER_OTLP_ENDPOINT` (or Helm `config.otelExporterOtlpEndpoint`) to enable OTLP/HTTP trace export via `rustls`.
+
+---
+
+## 6. Retention Policies & Audit Governance
+
+The background worker runs an advisory-locked PostgreSQL retention sweep (`pg_advisory_xact_lock`) every `EPHOR_RETENTION_SWEEP_INTERVAL_SECS` (default `3600` seconds).
+
+Per-organization defaults (configurable by `Admin` via `GET/PUT /api/v1/organizations/{org}/retention`):
+
+| Category | Default | Behavior |
+|---|---|---|
+| Failed scan `raw_payload` | `7` days | Sets `raw_payload = NULL` on `status = 'failed'` scans (successful scan payloads are already purged immediately after correlation). |
+| Ephemeral PR `scan_runs` | `90` days | Deletes completed/failed PR or non-tracked-branch `scan_runs`. |
+| `Fixed` `alerts` | `365` days | Deletes only `presence = 'fixed'` alerts past `fixed_at` without active triage. **Active alerts (`open`, `suppressed_in_code`, triaged) are NEVER automatically purged.** |
+| `audit_logs` | `365` days | Pruned only inside the advisory-locked retention transaction; normal `UPDATE`/`DELETE` remains blocked by PostgreSQL trigger. Export to SIEM via `GET /api/v1/organizations/{org}/audit-logs/export` before expiry. |
+| Expired `sessions`, `oidc_jti_replay`, `oidc_auth_states` | Immediate | Purged automatically once expired. |

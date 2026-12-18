@@ -1,0 +1,276 @@
+# Default production values for ephor-server.
+# Deploys in High Availability mode (`mode: ha`) with decoupled `api` and `worker` Deployments.
+
+global:
+  # Optional private registry override for air-gapped environments (e.g. "registry.internal:5000").
+  imageRegistry: ""
+  # Global imagePullSecrets merged with top-level imagePullSecrets.
+  imagePullSecrets: []
+
+# Deployment topology:
+# - "ha" (default): decoupled `api` (--role api) + `worker` (--role worker) Deployments with HPA & PDBs.
+# - "standalone": single Deployment running `--role all` for dev / small clusters.
+mode: ha
+
+image:
+  registry: ghcr.io
+  repository: tchebychev/ephor-server
+  # Overrides image tag; defaults to Chart appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  automountServiceAccountToken: false
+  annotations: {}
+  name: ""
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+api:
+  replicaCount: 2
+  port: 8080
+  podAnnotations: {}
+  podLabels: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 1000m
+      memory: 512Mi
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 75
+    targetMemoryUtilizationPercentage: 80
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: ScheduleAnyway
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: ScheduleAnyway
+  livenessProbe:
+    initialDelaySeconds: 5
+    periodSeconds: 15
+    timeoutSeconds: 3
+    failureThreshold: 3
+  readinessProbe:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  extraEnv: []
+
+worker:
+  replicaCount: 2
+  podAnnotations: {}
+  podLabels: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 1000m
+      memory: 512Mi
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: ScheduleAnyway
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  extraEnv: []
+
+standalone:
+  replicaCount: 1
+  port: 8080
+  podAnnotations: {}
+  podLabels: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 1000m
+      memory: 512Mi
+  livenessProbe:
+    initialDelaySeconds: 5
+    periodSeconds: 15
+    timeoutSeconds: 3
+    failureThreshold: 3
+  readinessProbe:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  extraEnv: []
+
+migrate:
+  enabled: true
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 600
+  annotations: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+postgresql:
+  # External HA PostgreSQL connection string (required in HA production when not supplied via existingSecret).
+  externalUrl: ""
+  # Optional dedicated Kubernetes Secret containing DATABASE_URL.
+  existingSecret: ""
+  existingSecretKey: DATABASE_URL
+  # Explicit dev-only, non-HA bundled PostgreSQL Pod for quickstart evaluation.
+  devBundled:
+    enabled: false
+    image:
+      registry: docker.io
+      repository: library/postgres
+      tag: "16-alpine"
+      pullPolicy: IfNotPresent
+    database: ephor
+    username: ephor
+    password: ""
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+secrets:
+  # Pre-existing Kubernetes Secret holding DATABASE_URL, EPHOR_ENCRYPTION_KEY,
+  # optional EPHOR_ENCRYPTION_KEYS (for zero-downtime key rotation),
+  # and/or EPHOR_BOOTSTRAP_ADMIN_PASSWORD (compatible with External Secrets / Vault / Sealed Secrets).
+  existingSecret: ""
+  databaseUrlKey: DATABASE_URL
+  encryptionKeyKey: EPHOR_ENCRYPTION_KEY
+  encryptionKeysKey: EPHOR_ENCRYPTION_KEYS
+  bootstrapAdminPasswordKey: EPHOR_BOOTSTRAP_ADMIN_PASSWORD
+  # Inline values (used ONLY when existingSecret is empty; prefer existingSecret in production).
+  encryptionKey: ""
+  encryptionKeys: ""
+  bootstrapAdminEmail: ""
+  bootstrapAdminPassword: ""
+
+config:
+  publicBaseUrl: ""
+  bootstrapOrgSlug: default
+  bootstrapOrgName: Default Organization
+  enableSwaggerUi: false
+  localAuthEnabled: true
+  breakGlassEnabled: true
+  sessionCookieSecure: true
+  maxDbConnections: 16
+  maxIngestionBytes: 52428800
+  workerPollIntervalMs: 500
+  workerLeaseTimeoutSecs: 300
+  retentionSweepIntervalSecs: 3600
+  outboundAllowedCidrs: ""
+  outboundAllowedHosts: ""
+  logLevel: info
+  # Opt-in OpenTelemetry OTLP HTTP endpoint (empty = disabled, zero network noise).
+  otelExporterOtlpEndpoint: ""
+  proxy:
+    httpsProxy: ""
+    httpProxy: ""
+    noProxy: ""
+
+# Custom private PEM CA certificates mounted read-only and wired to EPHOR_EXTRA_CA_CERTS for air-gapped PKI.
+extraCaCerts:
+  configMapName: ""
+  secretName: ""
+  key: ca-certificates.crt
+  mountPath: /etc/ephor/certs
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8080
+  annotations: {}
+
+metrics:
+  # Dedicated internal Prometheus metrics listener (:9090/metrics), NEVER exposed on public Ingress.
+  enabled: true
+  port: 9090
+  serviceAnnotations: {}
+  serviceMonitor:
+    enabled: false
+    namespace: ""
+    interval: 30s
+    scrapeTimeout: 10s
+    labels: {}
+    annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: ephor.example.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+gatewayApi:
+  enabled: false
+  annotations: {}
+  parentRefs: []
+  hostnames: []
+  rules: []
+
+networkPolicy:
+  enabled: false
+  allowDnsEgress: true
+  ingressAllowedNamespaces: []
+  metricsAllowedNamespaces: []
+  egressPostgresCidrs: []
+  egressExtraRules: []
