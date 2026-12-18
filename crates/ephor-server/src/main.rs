@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use clap::Parser;
 use ephor_server::cli::{Action, Cli};
+use ephor_server::ingestion::register_ingestion_handlers;
 use ephor_server::runtime::{run_migrate, run_server, wait_for_shutdown_signal};
 use ephor_server::worker::JobRegistry;
 use tokio_util::sync::CancellationToken;
@@ -38,7 +39,9 @@ async fn main() -> ExitCode {
         Action::Serve(config) => {
             let shutdown = CancellationToken::new();
             let signal_task = tokio::spawn(wait_for_shutdown_signal(shutdown.clone()));
-            let registry = Arc::new(JobRegistry::new());
+            let mut registry = JobRegistry::new();
+            register_ingestion_handlers(&mut registry);
+            let registry = Arc::new(registry);
 
             let result = run_server(config, registry, shutdown.clone()).await;
             shutdown.cancel();
