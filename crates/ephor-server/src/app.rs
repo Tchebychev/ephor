@@ -1,7 +1,8 @@
 //! `axum` HTTP router and middleware composition.
 
 use axum::extract::DefaultBodyLimit;
-use axum::routing::get;
+use axum::middleware::from_fn_with_state;
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
@@ -11,19 +12,21 @@ use tower_http::trace::TraceLayer;
 use utoipa::OpenApi;
 use utoipa_swagger_ui::SwaggerUi;
 
+use crate::middleware::{security_headers_middleware, session_and_csrf_middleware};
 use crate::openapi::ApiDoc;
 use crate::routes;
 use crate::state::AppState;
 
-/// Builds the complete `ephor-server` HTTP [`Router`] with probes, `OpenAPI` 3.1,
-/// optional vendored Swagger UI, and standard `tower-http` middleware.
+/// Builds the complete `ephor-server` HTTP [`Router`] with probes, authentication, RBAC CRUD,
+/// `OpenAPI` 3.1, optional vendored Swagger UI, security headers, CSRF guard, and `tower-http`.
 pub fn build_router(state: AppState) -> Router {
     let enable_swagger_ui = state.enable_swagger_ui;
     let max_body_bytes = state.max_body_bytes;
 
     let mut router = Router::new()
         .route("/healthz", get(routes::healthz))
-        .route("/readyz", get(routes::readyz));
+        .route("/readyz", get(routes::readyz))
+        .merge(api_v1_router());
 
     if enable_swagger_ui {
         router = router
@@ -33,6 +36,14 @@ pub fn build_router(state: AppState) -> Router {
     }
 
     router
+        .layer(from_fn_with_state(
+            state.clone(),
+            session_and_csrf_middleware,
+        ))
+        .layer(from_fn_with_state(
+            state.clone(),
+            security_headers_middleware,
+        ))
         .with_state(state)
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(RequestBodyLimitLayer::new(max_body_bytes))
@@ -40,4 +51,86 @@ pub fn build_router(state: AppState) -> Router {
         .layer(CompressionLayer::new())
         .layer(CorsLayer::new())
         .layer(TraceLayer::new_for_http())
+}
+
+fn api_v1_router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/auth/modes", get(routes::auth::auth_modes))
+        .route("/api/v1/auth/login", post(routes::auth::login))
+        .route("/api/v1/auth/logout", post(routes::auth::logout))
+        .route("/api/v1/auth/me", get(routes::auth::me))
+        .route(
+            "/api/v1/organizations",
+            get(routes::organizations::list_organizations)
+                .post(routes::organizations::create_organization),
+        )
+        .route(
+            "/api/v1/organizations/{org}",
+            get(routes::organizations::get_organization)
+                .patch(routes::organizations::update_organization),
+        )
+        .route(
+            "/api/v1/organizations/{org}/users",
+            post(routes::organizations::create_local_user),
+        )
+        .route(
+            "/api/v1/organizations/{org}/members",
+            get(routes::organizations::list_org_members),
+        )
+        .route(
+            "/api/v1/organizations/{org}/members/{user_id}",
+            put(routes::organizations::upsert_org_member)
+                .delete(routes::organizations::remove_org_member),
+        )
+        .route(
+            "/api/v1/organizations/{org}/teams",
+            get(routes::teams::list_teams).post(routes::teams::create_team),
+        )
+        .route(
+            "/api/v1/organizations/{org}/teams/{team}",
+            get(routes::teams::get_team)
+                .patch(routes::teams::update_team)
+                .delete(routes::teams::delete_team),
+        )
+        .route(
+            "/api/v1/organizations/{org}/teams/{team}/members/{user_id}",
+            put(routes::teams::add_team_member).delete(routes::teams::remove_team_member),
+        )
+        .route(
+            "/api/v1/organizations/{org}/teams/{team}/projects/{project}",
+            put(routes::teams::upsert_team_project_role)
+                .delete(routes::teams::remove_team_project_role),
+        )
+        .route(
+            "/api/v1/organizations/{org}/projects",
+            get(routes::projects::list_projects).post(routes::projects::create_project),
+        )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}",
+            get(routes::projects::get_project)
+                .patch(routes::projects::update_project)
+                .delete(routes::projects::delete_project),
+        )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/members/{user_id}",
+            put(routes::projects::upsert_project_member)
+                .delete(routes::projects::remove_project_member),
+        )
+        .route(
+            "/api/v1/organizations/{org}/tokens",
+            get(routes::tokens::list_api_tokens).post(routes::tokens::create_api_token),
+        )
+        .route(
+            "/api/v1/organizations/{org}/tokens/{token_id}",
+            delete(routes::tokens::revoke_api_token),
+        )
+        .route("/api/v1/tokens/self", get(routes::tokens::token_self))
+        .route(
+            "/api/v1/organizations/{org}/audit-logs",
+            get(routes::audit::list_audit_logs),
+        )
+        .route(
+            "/api/v1/organizations/{org}/audit-logs/export",
+            get(routes::audit::export_audit_logs),
+        )
 }

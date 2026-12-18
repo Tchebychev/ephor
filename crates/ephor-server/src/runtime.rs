@@ -1,11 +1,13 @@
 //! Multi-role server runtime orchestration (`all`, `api`, `worker`, `migrate`) and graceful shutdown.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use crate::app;
+use crate::auth;
 use crate::config::{Role, ServerConfig};
 use crate::db;
 use crate::error::ServerResult;
@@ -49,6 +51,25 @@ pub async fn run_server(
             return Err(err);
         }
     };
+
+    if let (Some(email), Some(password)) = (
+        config.bootstrap_admin_email.as_deref(),
+        config.bootstrap_admin_password.as_deref(),
+    ) {
+        if let Err(err) = auth::bootstrap_admin_user(
+            &pool,
+            default_org.id,
+            email,
+            password,
+            &config.bootstrap_admin_name,
+            true,
+        )
+        .await
+        {
+            pool.close().await;
+            return Err(err);
+        }
+    }
 
     tracing::info!(
         role = ?config.role,
@@ -133,12 +154,15 @@ async fn serve_http_on_listener(
     shutdown: CancellationToken,
 ) -> ServerResult<()> {
     let router = app::build_router(state);
-    axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            shutdown.cancelled().await;
-            tracing::info!("HTTP API draining connections for graceful shutdown");
-        })
-        .await?;
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown.cancelled().await;
+        tracing::info!("HTTP API draining connections for graceful shutdown");
+    })
+    .await?;
     Ok(())
 }
 
