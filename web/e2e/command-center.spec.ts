@@ -1,0 +1,245 @@
+import { expect, test } from "@playwright/test";
+
+import { startE2eServer, type E2eServerContext } from "./helpers/server-harness";
+
+let server: E2eServerContext;
+
+test.beforeAll(async () => {
+  server = await startE2eServer();
+});
+
+test.afterAll(async () => {
+  if (server) {
+    await server.stop();
+  }
+});
+
+test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live triage, QG update, and admin views", async ({
+  page,
+}) => {
+  const externalRequests: string[] = [];
+  const pageErrors: string[] = [];
+
+  page.on("request", (req) => {
+    const rawUrl = req.url();
+    if (rawUrl.startsWith("data:") || rawUrl.startsWith("blob:")) return;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost") {
+        externalRequests.push(rawUrl);
+      }
+    } catch {
+      externalRequests.push(rawUrl);
+    }
+  });
+
+  page.on("pageerror", (err) => {
+    pageErrors.push(err.message);
+  });
+
+  // 1. Unauthenticated visit renders LoginPage
+  await page.goto(server.baseUrl, { waitUntil: "networkidle" });
+  await expect(page.getByTestId("login-page")).toBeVisible();
+
+  // Verify invalid credentials surface an inline error
+  await page.getByTestId("login-email-input").fill(server.adminEmail);
+  await page.getByTestId("login-password-input").fill("Wrong-Password-000");
+  await page.getByTestId("login-submit-btn").click();
+  await expect(page.getByTestId("login-error")).toBeVisible();
+
+  // 2. Authenticate with real Argon2id credentials -> opaque HttpOnly session cookie
+  await page.getByTestId("login-password-input").fill(server.adminPassword);
+  await page.getByTestId("login-submit-btn").click();
+  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+
+  // Verify ZERO auth/session/CSRF tokens stored in localStorage or sessionStorage
+  const storageAudit = await page.evaluate(() => ({
+    localKeys: Object.keys(window.localStorage),
+    sessionKeys: Object.keys(window.sessionStorage),
+  }));
+  expect(storageAudit.localKeys).toEqual([]);
+  expect(storageAudit.sessionKeys).toEqual([]);
+
+  // Verify dark theme default & light/dark toggle works
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.getByTestId("theme-toggle").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.getByTestId("theme-toggle").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+  // 3. Initial Command Center state: 3 Open alerts, 1 SuppressedInCode, Quality Gate FAIL (3)
+  await expect(page.getByTestId("bucket-count-open")).toHaveText("3");
+  await expect(page.getByTestId("bucket-count-suppressed")).toHaveText("1");
+  await expect(page.getByTestId("bucket-count-triaged")).toHaveText("0");
+  await expect(page.getByTestId("quality-gate-badge")).toContainText("FAIL");
+  await expect(page.getByTestId("quality-gate-badge")).toContainText("3");
+
+  // 4. Multi-pillar filtering (SAST / SCA / Secrets) + Severity + Search
+  await page.getByTestId("filter-pillar-sast").click();
+  await expect(page.locator('[data-pillar="sast"]')).toHaveCount(1);
+  await expect(page.locator('[data-pillar="sca"]')).toHaveCount(0);
+  await expect(page.locator('[data-pillar="secrets"]')).toHaveCount(0);
+
+  await page.getByTestId("filter-pillar-sca").click();
+  await expect(page.locator('[data-pillar="sca"]')).toHaveCount(1);
+  await expect(page.getByTestId("inspector-fixed-version")).toContainText("2.3.1");
+  await expect(page.getByTestId("inspector-remediation-card")).toContainText("Upgrade urllib3");
+
+  await page.getByTestId("filter-pillar-secrets").click();
+  await expect(page.locator('[data-pillar="secrets"]')).toHaveCount(1);
+
+  // 5. Right-hand inspector: Secrets redaction guarantee & ZERO raw secret anywhere in DOM!
+  await expect(page.getByTestId("secrets-redaction-notice")).toBeVisible();
+  await expect(page.getByTestId("inspector-snippet")).toContainText("REDACTED");
+  await expect(page.getByTestId("alert-event-timeline")).toBeVisible();
+
+  const domSnapshot = await page.evaluate(() => ({
+    text: document.body.innerText,
+    html: document.body.innerHTML,
+  }));
+  expect(domSnapshot.text).not.toContain(server.rawSecretValue);
+  expect(domSnapshot.html).not.toContain(server.rawSecretValue);
+
+  // Reset filters, test Severity + Search filtering
+  await page.getByTestId("reset-filters-btn").click();
+  await page.getByTestId("filter-severity-critical").click();
+  await expect(page.locator('[data-severity="critical"]')).toHaveCount(1);
+  await page.getByTestId("filter-severity-all").click();
+
+  await page.getByTestId("workbench-search-input").fill("urllib3");
+  await expect(page.locator('[data-pillar="sca"]')).toHaveCount(1);
+  await page.getByTestId("workbench-search-input").fill("");
+  await expect(page.locator('[data-testid^="alert-row-"]')).toHaveCount(3);
+
+  // 6. Live Triage: empty reason validation, then triage all 3 blocking alerts -> Quality Gate PASS
+  await page.locator('[data-pillar="secrets"]').first().click();
+  await expect(page.getByTestId("triage-btn-mitigated")).toHaveText("Mitigated (Revoked)");
+  await page.getByTestId("triage-btn-mitigated").click();
+  await expect(page.getByTestId("triage-error")).toBeVisible();
+
+  await page
+    .getByTestId("triage-reason-input")
+    .fill("IAM key revoked and rotated in AWS Secrets Manager");
+  await page.getByTestId("triage-btn-mitigated").click();
+
+  await expect(page.getByTestId("bucket-count-open")).toHaveText("2");
+  await expect(page.getByTestId("bucket-count-triaged")).toHaveText("1");
+  await expect(page.getByTestId("quality-gate-badge")).toContainText("2");
+
+  // Triage SAST finding as FalsePositive
+  await page.locator('[data-pillar="sast"]').first().click();
+  await page
+    .getByTestId("triage-reason-input")
+    .fill("Internal validated constant; parameterized in wrapper");
+  await page.getByTestId("triage-btn-false_positive").click();
+
+  await expect(page.getByTestId("bucket-count-open")).toHaveText("1");
+  await expect(page.getByTestId("bucket-count-triaged")).toHaveText("2");
+
+  // Triage SCA finding as AcceptedRisk with expiration date -> Quality Gate flips to PASS!
+  await page.locator('[data-pillar="sca"]').first().click();
+  await page.getByTestId("triage-reason-input").fill("Upgrade scheduled for next maintenance window");
+  await page.getByTestId("triage-expires-input").fill("2027-06-30");
+  await page.getByTestId("triage-btn-accepted_risk").click();
+
+  await expect(page.getByTestId("bucket-count-open")).toHaveText("0");
+  await expect(page.getByTestId("bucket-count-triaged")).toHaveText("3");
+  await expect(page.getByTestId("quality-gate-badge")).toHaveText("PASS");
+
+  // Inspect Triées bucket & verify immutable AlertEvent timeline + live comment
+  await page.getByTestId("bucket-nav-triaged").click();
+  await expect(page.locator('[data-testid^="alert-row-"]')).toHaveCount(3);
+  await page.locator('[data-pillar="secrets"]').first().click();
+  await expect(page.getByTestId("active-triage-summary")).toContainText("Mitigated (Revoked)");
+  await expect(page.getByTestId("alert-event-triaged").first()).toBeVisible();
+
+  await page.getByTestId("comment-input").fill("Confirmed zero active sessions on old IAM key.");
+  await page.getByTestId("comment-submit").click();
+  await expect(page.getByTestId("alert-event-commented").first()).toContainText(
+    "Confirmed zero active sessions on old IAM key.",
+  );
+
+  // Full page reload confirms PostgreSQL session + triage state + Quality Gate persist!
+  await page.reload({ waitUntil: "networkidle" });
+  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await expect(page.getByTestId("bucket-count-open")).toHaveText("0");
+  await expect(page.getByTestId("bucket-count-triaged")).toHaveText("3");
+  await expect(page.getByTestId("quality-gate-badge")).toHaveText("PASS");
+
+  // 7. Admin Views: Team CRUD, Project CRUD, One-Time API Token, and AuditLog
+  await page.getByTestId("admin-nav-organizations").click();
+  await expect(page.getByTestId("admin-page")).toBeVisible();
+  await page.getByTestId("team-slug-input").fill("appsec-core");
+  await page.getByTestId("team-name-input").fill("AppSec Core");
+  await page.getByTestId("create-team-btn").click();
+  await expect(page.getByTestId("team-item-appsec-core")).toBeVisible();
+
+  await page.getByTestId("admin-tab-projects").click();
+  await page.getByTestId("project-slug-input").fill("checkout-web");
+  await page.getByTestId("project-name-input").fill("Checkout Web");
+  await page.getByTestId("create-project-btn").click();
+  await expect(page.getByTestId("project-row-checkout-web")).toBeVisible();
+
+  await page.getByTestId("admin-tab-tokens").click();
+  await page.getByTestId("token-name-input").fill("ci-e2e-runner");
+  await page.getByTestId("create-token-btn").click();
+  await expect(page.getByTestId("one-time-token-banner")).toBeVisible();
+  const rawToken = (await page.getByTestId("one-time-raw-token").innerText()).trim();
+  expect(rawToken.startsWith("ephor_org_")).toBe(true);
+
+  await page.getByTestId("dismiss-token-banner").click();
+  await expect(page.getByTestId("one-time-token-banner")).toHaveCount(0);
+  const bodyAfterDismiss = await page.evaluate(() => document.body.innerText);
+  expect(bodyAfterDismiss).not.toContain(rawToken);
+  await expect(page.getByTestId("tokens-table-card")).toContainText("ci-e2e-runner");
+
+  // Revoke API token and verify status flips to Révoqué
+  await page.locator('[data-testid^="revoke-token-"]').first().click();
+  await expect(page.getByTestId("tokens-table-card")).toContainText("Révoqué");
+
+  // AuditLog verification & JSON export
+  await page.getByTestId("admin-tab-audit").click();
+  await expect(page.getByTestId("audit-log-table")).toContainText("api_token.revoked");
+  await expect(page.getByTestId("audit-log-table")).toContainText("api_token.created");
+  await expect(page.getByTestId("audit-log-table")).toContainText("alert.triaged");
+  await expect(page.getByTestId("audit-log-table")).toContainText("project.created");
+  await page.getByTestId("audit-export-btn").click();
+  await expect(page.getByTestId("audit-export-status")).toContainText("exporté(s)");
+
+  // 8. Verify PR/MR Delta scope toggle isolates PR #184 alerts and logout revokes session
+  await page.getByTestId("back-to-workbench-btn").click();
+  await page.getByTestId("scope-pr-btn").click();
+  await page.getByTestId("pr-number-input").fill(String(server.prNumber));
+  await page.getByTestId("pr-number-input").press("Enter");
+  await expect(page.getByTestId("bucket-count-open")).toHaveText("1");
+  await expect(
+    page.getByTestId("quality-gate-bar").getByTestId("quality-gate-badge"),
+  ).toContainText("FAIL (1 bloquant)");
+  await expect(page.getByTestId("scope-pr-btn").getByTestId("quality-gate-badge")).toHaveText(
+    "FAIL",
+  );
+  await expect(page.getByTestId("inspector-title")).toContainText("PR #184");
+
+  // Logout clears HttpOnly session cleanly
+  await page.getByTestId("logout-button").click();
+  await expect(page.getByTestId("login-page")).toBeVisible();
+
+  // 9. Developer RBAC gating: AcceptedRisk disabled by default & Admin navigation hidden
+  await page.getByTestId("login-email-input").fill(server.devEmail);
+  await page.getByTestId("login-password-input").fill(server.devPassword);
+  await page.getByTestId("login-submit-btn").click();
+  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await expect(page.getByTestId("user-role-badge")).toHaveText("Developer");
+  await expect(page.getByTestId("admin-nav-organizations")).toHaveCount(0);
+  await expect(page.getByTestId("admin-nav-audit")).toHaveCount(0);
+
+  await page.getByTestId("scope-pr-btn").click();
+  await page.getByTestId("pr-number-input").fill(String(server.prNumber));
+  await page.getByTestId("pr-number-input").press("Enter");
+  await expect(page.getByTestId("triage-btn-accepted_risk")).toBeDisabled();
+  await expect(page.getByTestId("triage-btn-false_positive")).toBeEnabled();
+
+  // 10. Final zero-CDN & zero-runtime-error guarantees
+  expect(externalRequests).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
