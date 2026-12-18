@@ -92,6 +92,7 @@ fn api_v1_router() -> Router<AppState> {
         .route("/api/v1/auth/logout", post(routes::auth::logout))
         .route("/api/v1/auth/me", get(routes::auth::me))
         .merge(oidc_router())
+        .merge(ldap_router())
         .route(
             "/api/v1/organizations",
             get(routes::organizations::list_organizations)
@@ -197,6 +198,32 @@ fn oidc_router() -> Router<AppState> {
             get(routes::oidc::get_oidc_provider)
                 .put(routes::oidc::update_oidc_provider)
                 .delete(routes::oidc::delete_oidc_provider),
+        )
+}
+
+fn ldap_router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/auth/ldap/providers",
+            get(routes::ldap::list_public_ldap_providers),
+        )
+        .route(
+            "/api/v1/auth/ldap/{slug}/login",
+            post(routes::ldap::ldap_login),
+        )
+        .route(
+            "/api/v1/organizations/{org}/auth/ldap",
+            get(routes::ldap::list_ldap_providers).post(routes::ldap::create_ldap_provider),
+        )
+        .route(
+            "/api/v1/organizations/{org}/auth/ldap/{id}",
+            get(routes::ldap::get_ldap_provider)
+                .put(routes::ldap::update_ldap_provider)
+                .delete(routes::ldap::delete_ldap_provider),
+        )
+        .route(
+            "/api/v1/organizations/{org}/auth/ldap/{id}/test",
+            post(routes::ldap::test_ldap_provider),
         )
 }
 

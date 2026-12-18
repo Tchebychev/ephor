@@ -1,5 +1,6 @@
 //! Pluggable authentication boundary (`AuthProvider`), local Argon2id provider, and identity resolution.
 
+pub mod ldap;
 pub mod oidc;
 pub mod password;
 pub mod rate_limit;
@@ -154,6 +155,13 @@ pub enum AuthCredentials {
         /// Plaintext password.
         password: String,
     },
+    /// LDAP username/email/sAMAccountName + plaintext password verified via LDAP user re-bind.
+    LdapPassword {
+        /// User-supplied directory identifier (escaped strictly via RFC 4515 before LDAP search).
+        username: String,
+        /// Plaintext user password (never persisted or logged).
+        password: String,
+    },
     /// Pre-verified external identity (from OIDC callback or LDAP re-bind).
     ExternalIdentity(AuthIdentity),
 }
@@ -164,6 +172,11 @@ impl fmt::Debug for AuthCredentials {
             Self::LocalPassword { email, .. } => f
                 .debug_struct("LocalPassword")
                 .field("email", email)
+                .field("password", &"[REDACTED]")
+                .finish(),
+            Self::LdapPassword { username, .. } => f
+                .debug_struct("LdapPassword")
+                .field("username", username)
                 .field("password", &"[REDACTED]")
                 .finish(),
             Self::ExternalIdentity(id) => f.debug_tuple("ExternalIdentity").field(id).finish(),

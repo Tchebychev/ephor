@@ -245,11 +245,11 @@ pub struct ServeArgs {
     )]
     pub worker_lease_timeout_secs: i64,
 
-    /// Active AEAD encryption key (`[key_id:]<base64-32-bytes>`) for integration & SSO secrets.
+    /// Optional active AEAD encryption key (`[key_id:]<base64-32-bytes>`) for integration & SSO/LDAP secrets.
     #[arg(long, env = "EPHOR_ENCRYPTION_KEY")]
     pub encryption_key: Option<String>,
 
-    /// Comma-separated AEAD encryption/decryption keys (`v2:<b64>,v1:<b64>`) for rotation.
+    /// Optional comma-separated AEAD encryption/decryption keys (`v2:<b64>,v1:<b64>`) for rotation.
     #[arg(long, env = "EPHOR_ENCRYPTION_KEYS")]
     pub encryption_keys: Option<String>,
 
@@ -391,25 +391,6 @@ impl Cli {
     }
 }
 
-fn parse_optional_keyring(args: &ServeArgs) -> ServerResult<Option<KeyRing>> {
-    let has_enc_key = args
-        .encryption_key
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty());
-    let has_enc_keys = args
-        .encryption_keys
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty());
-    if has_enc_key || has_enc_keys {
-        Ok(Some(KeyRing::from_config(
-            args.encryption_key.as_deref(),
-            args.encryption_keys.as_deref(),
-        )?))
-    } else {
-        Ok(None)
-    }
-}
-
 fn trim_non_empty_list(values: &[String]) -> Vec<String> {
     values
         .iter()
@@ -497,7 +478,10 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         .map(str::to_string);
 
     let web_dir = args.web_dir.clone().filter(|p| !p.as_os_str().is_empty());
-    let keyring = parse_optional_keyring(args)?;
+    let keyring = parse_optional_keyring(
+        args.encryption_key.as_deref(),
+        args.encryption_keys.as_deref(),
+    )?;
     let extra_ca_certs_path = args
         .extra_ca_certs
         .clone()
@@ -535,4 +519,17 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         ssrf_allowed_cidrs,
         ssrf_allowed_hosts,
     })
+}
+
+fn parse_optional_keyring(
+    encryption_key: Option<&str>,
+    encryption_keys: Option<&str>,
+) -> ServerResult<Option<KeyRing>> {
+    let has_config = encryption_key.is_some_and(|s| !s.trim().is_empty())
+        || encryption_keys.is_some_and(|s| !s.trim().is_empty());
+    if has_config {
+        Ok(Some(KeyRing::from_config(encryption_key, encryption_keys)?))
+    } else {
+        Ok(None)
+    }
 }

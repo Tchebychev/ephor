@@ -1,12 +1,14 @@
 import type { ComponentType } from "react";
 import type { LucideIcon } from "lucide-react";
-import { Building2, FolderKanban, KeyRound, ScrollText, Shield } from "lucide-react";
+import { Building2, FolderKanban, KeyRound, ScrollText, Server, Shield } from "lucide-react";
 
 import type { AuthMeResponse, AuthModeStatus, Organization, RbacRole } from "../types/domain";
 import { OrganizationsTeamsTab } from "../components/admin/OrganizationsTeamsTab";
 import { ProjectsTab } from "../components/admin/ProjectsTab";
 import { ApiTokensTab } from "../components/admin/ApiTokensTab";
 import { AuditLogTab } from "../components/admin/AuditLogTab";
+import { LdapAdminTab } from "../components/admin/LdapAdminTab";
+import { LdapLoginExtension } from "../components/auth/LdapLoginExtension";
 import { SsoOidcTab } from "../components/admin/SsoOidcTab";
 import { OidcLoginButtons } from "../components/auth/OidcLoginButtons";
 
@@ -71,6 +73,14 @@ export const ADMIN_TABS: AdminTabDefinition[] = [
     component: ApiTokensTab,
   },
   {
+    id: "ldap",
+    label: "LDAP / AD",
+    shortLabel: "LDAP / AD",
+    icon: Server,
+    minRole: "admin",
+    component: LdapAdminTab,
+  },
+  {
     id: "audit",
     label: "AuditLog",
     shortLabel: "AuditLog",
@@ -94,5 +104,11 @@ export const AUTH_PROVIDER_EXTENSIONS: AuthProviderExtension[] = [
     label: "SSO (OIDC)",
     isEnabled: (modes) => modes.oidc_enabled,
     component: OidcLoginButtons,
+  },
+  {
+    id: "ldap",
+    label: "LDAP / AD",
+    isEnabled: (modes) => modes.ldap_enabled,
+    component: LdapLoginExtension,
   },
 ];
