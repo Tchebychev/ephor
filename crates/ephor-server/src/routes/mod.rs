@@ -3,6 +3,7 @@
 pub mod alerts;
 pub mod audit;
 pub mod auth;
+pub mod ldap;
 pub mod organizations;
 pub mod projects;
 pub mod scans;
