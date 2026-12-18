@@ -58,7 +58,11 @@ export function AdminPage({
   const userRole = highestRoleInOrg(me, selectedOrg);
   const availableTabs = ADMIN_TABS.filter((tab) => roleSatisfies(userRole, tab.minRole));
   const activeTab = availableTabs.find((tab) => tab.id === tabId) ?? availableTabs[0] ?? null;
+  const activeCategory = activeTab
+    ? ADMIN_CATEGORIES.find((cat) => cat.id === activeTab.category) ?? null
+    : null;
   const ActiveTabComponent = activeTab?.component ?? null;
+  const ActiveIcon = activeTab?.icon ?? null;
 
   return (
     <div className="cc-admin-shell" data-testid="admin-page">
@@ -108,51 +112,26 @@ export function AdminPage({
               <ArrowLeft size={13} /> Workbench
             </button>
             <div>
-              <h1 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: "var(--text-strong)" }}>
-                Administration — {selectedOrg.name}
+              <h1
+                style={{
+                  margin: 0,
+                  fontSize: 15,
+                  fontWeight: 700,
+                  color: "var(--text-strong)",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 7,
+                }}
+              >
+                {ActiveIcon ? <ActiveIcon size={15} /> : null}
+                {activeTab ? activeTab.label : "Administration"}
               </h1>
               <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                Gouvernance RBAC, Projets, Jetons API & AuditLog
+                Administration · {selectedOrg.name}
+                {activeCategory ? ` · ${activeCategory.label}` : ""}
               </div>
             </div>
           </div>
-
-          <nav style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-            {ADMIN_CATEGORIES.map((category, idx) => {
-              const categoryTabs = availableTabs.filter((tab) => tab.category === category.id);
-              if (categoryTabs.length === 0) return null;
-              return (
-                <div
-                  key={category.id}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 5,
-                    paddingLeft: idx > 0 ? 10 : 0,
-                    borderLeft: idx > 0 ? "1px solid var(--border-subtle)" : "none",
-                  }}
-                >
-                  {categoryTabs.map((tab) => {
-                    const Icon = tab.icon;
-                    const isSelected = activeTab?.id === tab.id;
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        data-testid={`admin-tab-${tab.id}`}
-                        className={`cc-chip ${isSelected ? "cc-chip-active" : ""}`}
-                        onClick={() => onNavigate({ kind: "admin", tabId: tab.id })}
-                        style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-                      >
-                        <Icon size={13} />
-                        {tab.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </nav>
         </header>
 
         <div style={{ flex: 1, overflowY: "auto", padding: "18px 22px 32px" }}>
