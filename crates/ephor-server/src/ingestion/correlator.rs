@@ -257,6 +257,8 @@ async fn correlate_scan_run(
 
     tx.commit().await?;
 
+    crate::observability::record_scan_ingested(&scan_run.format, "completed");
+
     Ok(Some(ScanCompletedEvent {
         scan_run_id: scan_run.id,
         organization_id: scan_run.organization_id,
@@ -305,20 +307,22 @@ async fn mark_scan_run_failed(
 ) -> Result<(), sqlx::Error> {
     // Keep error message bounded and safe; keep raw_payload for 7 days for failure debugging.
     let truncated: String = reason.chars().take(1024).collect();
-    sqlx::query(
+    let format: Option<String> = sqlx::query_scalar(
         "UPDATE scan_runs
          SET status = 'failed',
              error_message = $2,
              raw_payload_expires_at = now() + ($3::bigint * INTERVAL '1 day'),
              completed_at = now(),
              updated_at = now()
-         WHERE id = $1",
+         WHERE id = $1
+         RETURNING format",
     )
     .bind(scan_run_id)
     .bind(&truncated)
     .bind(FAILED_PAYLOAD_RETENTION_DAYS)
-    .execute(pool)
+    .fetch_optional(pool)
     .await?;
+    crate::observability::record_scan_ingested(format.as_deref().unwrap_or("unknown"), "failed");
     Ok(())
 }
 

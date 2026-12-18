@@ -1,0 +1,8 @@
+.git
+.github
+target
+web/node_modules
+web/dist
+web/test-results
+web/playwright-report
+*.log

@@ -1,0 +1,24 @@
+{{- if .Values.metrics.enabled -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ephor-server.fullname" . }}-metrics
+  labels:
+    {{- include "ephor-server.labels" . | nindent 4 }}
+    app.kubernetes.io/component: metrics
+  {{- with .Values.metrics.serviceAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  clusterIP: None
+  ports:
+    - name: http-metrics
+      port: {{ .Values.metrics.port }}
+      targetPort: http-metrics
+      protocol: TCP
+  selector:
+    {{- include "ephor-server.selectorLabels" . | nindent 4 }}
+    ephor.io/metrics: "true"
+{{- end }}

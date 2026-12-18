@@ -14,11 +14,12 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::config::{
-    DEFAULT_TRIAGE_EXPIRATION_INTERVAL_SECS, DEFAULT_WORKER_LEASE_TIMEOUT_SECS,
-    DEFAULT_WORKER_POLL_INTERVAL_MS,
+    DEFAULT_RETENTION_SWEEP_INTERVAL_SECS, DEFAULT_TRIAGE_EXPIRATION_INTERVAL_SECS,
+    DEFAULT_WORKER_LEASE_TIMEOUT_SECS, DEFAULT_WORKER_POLL_INTERVAL_MS,
 };
 use crate::error::{ServerError, ServerResult};
 use crate::integrations::github::oidc::purge_expired_oidc_jtis;
+use crate::retention::run_retention_sweep;
 use crate::triage::expire_accepted_risk_decisions;
 
 /// Maximum exponential backoff cap for retried jobs (1 hour).
@@ -111,6 +112,8 @@ pub struct WorkerConfig {
     pub base_retry_backoff: Duration,
     /// Interval between periodic `AcceptedRisk` expiration sweeps (`pg_advisory_xact_lock`).
     pub triage_expiration_interval: Duration,
+    /// Interval between periodic PostgreSQL retention sweeps (`pg_advisory_xact_lock`).
+    pub retention_sweep_interval: Duration,
 }
 
 impl Default for WorkerConfig {
@@ -123,6 +126,7 @@ impl Default for WorkerConfig {
             triage_expiration_interval: Duration::from_secs(
                 DEFAULT_TRIAGE_EXPIRATION_INTERVAL_SECS,
             ),
+            retention_sweep_interval: Duration::from_secs(DEFAULT_RETENTION_SWEEP_INTERVAL_SECS),
         }
     }
 }
@@ -223,10 +227,40 @@ pub async fn run_worker_loop(
     );
 
     let mut last_triage_sweep: Option<tokio::time::Instant> = None;
+    let mut last_retention_sweep: Option<tokio::time::Instant> = None;
 
     loop {
         if shutdown.is_cancelled() {
             break;
+        }
+
+        let due_for_retention_sweep = last_retention_sweep
+            .is_none_or(|prev| prev.elapsed() >= config.retention_sweep_interval);
+        if due_for_retention_sweep {
+            last_retention_sweep = Some(tokio::time::Instant::now());
+            match run_retention_sweep(&pool).await {
+                Ok(report) if report.total_affected() > 0 => {
+                    tracing::info!(
+                        worker_id = %config.worker_id,
+                        failed_payloads_purged = report.failed_payloads_purged,
+                        ephemeral_scan_runs_deleted = report.ephemeral_scan_runs_deleted,
+                        fixed_alerts_deleted = report.fixed_alerts_deleted,
+                        audit_logs_deleted = report.audit_logs_deleted,
+                        expired_sessions_deleted = report.expired_sessions_deleted,
+                        expired_oidc_jtis_deleted = report.expired_oidc_jtis_deleted,
+                        expired_oidc_auth_states_deleted = report.expired_oidc_auth_states_deleted,
+                        "completed scheduled PostgreSQL retention sweep"
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::error!(
+                        worker_id = %config.worker_id,
+                        error = %err,
+                        "scheduled PostgreSQL retention sweep failed"
+                    );
+                }
+            }
         }
 
         let due_for_triage_sweep = last_triage_sweep
@@ -313,6 +347,12 @@ async fn process_claimed_job(
             tracing::debug!(%job_id, %job_type, attempts, "job completed");
         }
         Err(err) => {
+            match job_type.as_str() {
+                "deliver_webhook" => crate::observability::record_outbound_error("webhook"),
+                "github_pr_feedback" => crate::observability::record_outbound_error("github"),
+                "gitlab_mr_feedback" => crate::observability::record_outbound_error("gitlab"),
+                _ => {}
+            }
             if attempts >= max_attempts {
                 tracing::warn!(
                     %job_id,

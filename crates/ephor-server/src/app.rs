@@ -12,12 +12,12 @@ use tower_http::cors::CorsLayer;
 use tower_http::decompression::RequestDecompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::services::{ServeDir, ServeFile};
-use tower_http::trace::TraceLayer;
 use utoipa::OpenApi;
 use utoipa_swagger_ui::SwaggerUi;
 
 use crate::error::ApiError;
 use crate::middleware::{security_headers_middleware, session_and_csrf_middleware};
+use crate::observability::request_observability_middleware;
 use crate::openapi::ApiDoc;
 use crate::routes;
 use crate::state::AppState;
@@ -51,13 +51,16 @@ pub fn build_router(state: AppState) -> Router {
             state.clone(),
             security_headers_middleware,
         ))
+        .layer(from_fn_with_state(
+            state.clone(),
+            request_observability_middleware,
+        ))
         .with_state(state)
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(RequestBodyLimitLayer::new(max_body_bytes))
         .layer(RequestDecompressionLayer::new())
         .layer(CompressionLayer::new())
         .layer(CorsLayer::new())
-        .layer(TraceLayer::new_for_http())
 }
 
 async fn spa_or_api_fallback(State(state): State<AppState>, req: Request) -> Response {
@@ -102,6 +105,11 @@ fn api_v1_router() -> Router<AppState> {
             "/api/v1/organizations/{org}",
             get(routes::organizations::get_organization)
                 .patch(routes::organizations::update_organization),
+        )
+        .route(
+            "/api/v1/organizations/{org}/retention",
+            get(routes::retention::get_retention_policy)
+                .put(routes::retention::update_retention_policy),
         )
         .route(
             "/api/v1/organizations/{org}/users",
