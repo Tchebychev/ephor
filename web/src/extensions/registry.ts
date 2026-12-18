@@ -1,12 +1,21 @@
 import type { ComponentType } from "react";
 import type { LucideIcon } from "lucide-react";
-import { Building2, FolderKanban, KeyRound, ScrollText, Server, Webhook } from "lucide-react";
+import {
+  Building2,
+  FolderKanban,
+  GitBranch,
+  KeyRound,
+  ScrollText,
+  Server,
+  Webhook,
+} from "lucide-react";
 
 import type { AuthMeResponse, AuthModeStatus, Organization, RbacRole } from "../types/domain";
 import { OrganizationsTeamsTab } from "../components/admin/OrganizationsTeamsTab";
 import { ProjectsTab } from "../components/admin/ProjectsTab";
 import { ApiTokensTab } from "../components/admin/ApiTokensTab";
 import { AuditLogTab } from "../components/admin/AuditLogTab";
+import { GitLabIntegrationTab } from "../components/admin/GitLabIntegrationTab";
 import { LdapAdminTab } from "../components/admin/LdapAdminTab";
 import { LdapLoginExtension } from "../components/auth/LdapLoginExtension";
 import { WebhooksTab } from "../components/admin/WebhooksTab";
@@ -70,6 +79,14 @@ export const ADMIN_TABS: AdminTabDefinition[] = [
     icon: KeyRound,
     minRole: "security_lead",
     component: ApiTokensTab,
+  },
+  {
+    id: "gitlab",
+    label: "GitLab & Import",
+    shortLabel: "GitLab",
+    icon: GitBranch,
+    minRole: "security_lead",
+    component: GitLabIntegrationTab,
   },
   {
     id: "ldap",

@@ -341,6 +341,79 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{org}/integrations/gitlab": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists GitLab connections configured for an `Organization` (non-secret metadata only; `Admin` or `SecurityLead`). */
+        get: operations["list_gitlab_connections"];
+        put?: never;
+        /** Creates a GitLab (`gitlab.com` or Self-Managed CE/EE) integration connection (`Admin` only). */
+        post: operations["create_gitlab_connection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/integrations/gitlab/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Updates an existing GitLab connection (`Admin` only). */
+        put: operations["update_gitlab_connection"];
+        post?: never;
+        /** Deletes a GitLab connection and its encrypted secrets (`Admin` only). */
+        delete: operations["delete_gitlab_connection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/integrations/gitlab/{id}/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Guided import of one or more GitLab projects, binding immutable `gitlab_project_id` and default
+         *     `TrackedBranch` (`Admin` or `SecurityLead`).
+         */
+        post: operations["import_gitlab_projects"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/integrations/gitlab/{id}/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Browses remote GitLab projects accessible to a configured connection (`Admin` or `SecurityLead`). */
+        get: operations["browse_gitlab_projects"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{org}/members": {
         parameters: {
             query?: never;
@@ -721,6 +794,27 @@ export interface paths {
         get: operations["token_self"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/webhooks/gitlab/{connection_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Incoming GitLab webhook receiver (`POST /api/v1/webhooks/gitlab/{connection_id}`).
+         * @description Authenticates deliveries via Standard Webhooks v1.0.0 (`webhook-id`, `webhook-timestamp`,
+         *     `webhook-signature: v1,<HMAC-SHA256>`) OR constant-time `X-Gitlab-Token` fallback.
+         */
+        post: operations["receive_gitlab_webhook"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1281,6 +1375,33 @@ export interface components {
             /** @description Optional target project slug for a project-scoped (`ephor_proj_...`) token. */
             project_slug?: string | null;
         };
+        /** @description Request payload for `POST /api/v1/organizations/{org}/integrations/gitlab`. */
+        CreateGitLabConnectionRequest: {
+            /** @description Raw GitLab bot token (encrypted immediately with AEAD `AES-256-GCM`; never returned). */
+            access_token: string;
+            /** @description Optional list of approved immutable GitLab `namespace_id`s for auto-provisioning. */
+            allowed_namespace_ids?: number[];
+            /** @description Bot credential kind (`project_token`, `group_token`, or `service_account`). */
+            auth_kind: components["schemas"]["GitLabAuthKind"];
+            /** @description Enable opt-in project auto-provisioning on first authorized GitLab CI OIDC push. */
+            auto_provision_enabled?: boolean;
+            /** @description Base URL of the GitLab instance (defaults to `"https://gitlab.com"`). */
+            base_url?: string | null;
+            /** @description Human-readable display name (e.g. `"GitLab Self-Managed Prod"`). */
+            display_name: string;
+            /** @description Optional custom PEM CA bundle for Self-Managed TLS verification. */
+            extra_ca_pem?: string | null;
+            /** @description Default setting for posting MR notes on linked projects (defaults to `true`). */
+            mr_note_enabled_default?: boolean;
+            /** @description Dedicated OIDC `aud` claim (defaults to server `public_base_url` if set, otherwise required). */
+            oidc_audience?: string | null;
+            /** @description Optional OIDC issuer URL (defaults to normalized `base_url`). */
+            oidc_issuer_url?: string | null;
+            /** @description Optional offline JWKS JSON (`{ "keys": [...] }`) for air-gapped OIDC verification. */
+            pinned_jwks_json?: unknown;
+            /** @description Optional incoming webhook secret (supports Standard Webhooks signing secret or `X-Gitlab-Token`). */
+            webhook_secret?: string | null;
+        };
         /** @description Request payload for `POST /api/v1/organizations/{org}/auth/ldap`. */
         CreateLdapProviderRequest: {
             /** @description Service account bind DN used to search users. */
@@ -1394,10 +1515,163 @@ export interface components {
          * @enum {string}
          */
         EffectiveAlertBucket: "open" | "suppressed" | "triaged" | "fixed";
+        /**
+         * @description Supported GitLab bot authentication token types (100% available on GitLab Free & Self-Managed CE).
+         * @enum {string}
+         */
+        GitLabAuthKind: "project_token" | "group_token" | "service_account";
+        /** @description Remote GitLab project item returned by `GET /api/v1/organizations/{org}/integrations/gitlab/{id}/projects`. */
+        GitLabBrowseProject: {
+            /** @description `true` if this `gitlab_project_id` is already linked in `ephor Server`. */
+            already_imported: boolean;
+            /** @description Default branch reported by GitLab (falls back to `"main"` if empty). */
+            default_branch: string;
+            /**
+             * Format: int64
+             * @description Immutable numeric GitLab project ID.
+             */
+            gitlab_project_id: number;
+            /**
+             * Format: uuid
+             * @description Linked `ephor` project UUID when `already_imported == true`.
+             */
+            linked_project_id?: string | null;
+            /** @description Linked `ephor` project slug when `already_imported == true`. */
+            linked_project_slug?: string | null;
+            /** @description Project display name in GitLab. */
+            name: string;
+            /**
+             * Format: int64
+             * @description Optional immutable numeric GitLab namespace ID.
+             */
+            namespace_id?: number | null;
+            /** @description Project path segment in GitLab. */
+            path: string;
+            /** @description Full path with namespace (e.g. `"platform/payments-api"`). */
+            path_with_namespace: string;
+            /** @description Optional GitLab visibility (`private`, `internal`, `public`). */
+            visibility?: string | null;
+            /** @description Optional web URL on the GitLab instance. */
+            web_url?: string | null;
+        };
+        /** @description Public API representation of a `GitLabConnection` (never exposes decrypted secrets). */
+        GitLabConnectionResponse: {
+            /** @description Optional list of immutable GitLab `namespace_id`s permitted for auto-provisioning. */
+            allowed_namespace_ids: number[];
+            /** @description Bot credential type. */
+            auth_kind: components["schemas"]["GitLabAuthKind"];
+            /** @description Whether opt-in CI auto-provisioning is enabled. */
+            auto_provision_enabled: boolean;
+            /** @description Normalized base URL of the GitLab instance. */
+            base_url: string;
+            /**
+             * Format: date-time
+             * @description Creation timestamp (UTC).
+             */
+            created_at: string;
+            /** @description Human-readable display name. */
+            display_name: string;
+            /** @description Whether a custom private PEM CA bundle is configured for this connection. */
+            has_extra_ca_pem: boolean;
+            /** @description Whether offline pinned JWKS JSON is configured for air-gapped OIDC verification. */
+            has_pinned_jwks: boolean;
+            /** @description Whether an incoming webhook secret is configured on this connection. */
+            has_webhook_secret: boolean;
+            /**
+             * Format: uuid
+             * @description Unique connection identifier.
+             */
+            id: string;
+            /**
+             * Format: int64
+             * @description Number of `ephor` projects currently linked to this GitLab connection.
+             */
+            linked_projects_count: number;
+            /** @description Default setting for posting MR summary notes. */
+            mr_note_enabled_default: boolean;
+            /** @description Dedicated GitLab CI OIDC `aud` claim. */
+            oidc_audience: string;
+            /** @description Expected GitLab CI OIDC `iss` claim. */
+            oidc_issuer_url: string;
+            /**
+             * Format: uuid
+             * @description Owning organization identifier.
+             */
+            organization_id: string;
+            /**
+             * Format: date-time
+             * @description Last modification timestamp (UTC).
+             */
+            updated_at: string;
+            /** @description Relative incoming webhook path (`POST /api/v1/webhooks/gitlab/{id}`). */
+            webhook_path: string;
+        };
+        /** @description Response returned by `POST /api/v1/webhooks/gitlab/{connection_id}`. */
+        GitLabWebhookAckResponse: {
+            /** @description GitLab event type parsed from `X-Gitlab-Event` or JSON `object_kind`. */
+            event: string;
+            /**
+             * Format: int64
+             * @description Optional numeric GitLab project ID extracted from the event payload.
+             */
+            gitlab_project_id?: number | null;
+            /** @description Always `true` when the webhook signature/token verified cleanly. */
+            received: boolean;
+            /** @description Verification mechanism used (`standard_webhooks` or `x_gitlab_token`). */
+            verification_mode: string;
+        };
         /** @description Response body returned by `GET /healthz`. */
         HealthResponse: {
             /** @description Static liveness status (`"ok"`). */
             status: string;
+        };
+        /** @description Single project item in `POST /api/v1/organizations/{org}/integrations/gitlab/{id}/import`. */
+        ImportGitLabProjectItem: {
+            /** @description Optional list of additional GitLab numeric project IDs permitted as `source_project_id`. */
+            allowed_source_project_ids?: number[];
+            /**
+             * Format: int64
+             * @description Immutable numeric GitLab project ID to import.
+             */
+            gitlab_project_id: number;
+            /** @description Optional per-project MR note override (`null` inherits connection default). */
+            mr_note_enabled?: boolean | null;
+            /** @description Optional explicit display name (defaults to GitLab project `name`). */
+            name?: string | null;
+            /** @description Require `ref_protected == true` on GitLab CI OIDC uploads (default `false`). */
+            require_protected_ref?: boolean;
+            /** @description Optional explicit `ephor` project slug (auto-derived from `path_with_namespace` when omitted). */
+            slug?: string | null;
+            /** @description Optional relative monorepo subpath. */
+            subpath?: string | null;
+        };
+        /** @description Request body for `POST /api/v1/organizations/{org}/integrations/gitlab/{id}/import`. */
+        ImportGitLabProjectsRequest: {
+            /** @description One or more GitLab projects to import and link to immutable `gitlab_project_id`s. */
+            projects: components["schemas"]["ImportGitLabProjectItem"][];
+        };
+        /** @description Response returned with `201 Created` by `POST /api/v1/organizations/{org}/integrations/gitlab/{id}/import`. */
+        ImportGitLabProjectsResponse: {
+            /** @description Successfully imported and linked GitLab projects. */
+            imported: components["schemas"]["ImportedGitLabProjectResponse"][];
+        };
+        /** @description Details of one imported GitLab project. */
+        ImportedGitLabProjectResponse: {
+            /** @description Additional allowed `source_project_id`s for fork MRs. */
+            allowed_source_project_ids: number[];
+            /**
+             * Format: int64
+             * @description Bound immutable GitLab project ID.
+             */
+            gitlab_project_id: number;
+            /** @description Effective MR note setting (`None` inherits connection default). */
+            mr_note_enabled?: boolean | null;
+            /** @description Current GitLab `path_with_namespace`. */
+            path_with_namespace: string;
+            /** @description Created `ephor` project including its default `TrackedBranch`. */
+            project: components["schemas"]["ProjectResponse"];
+            /** @description Whether protected ref is required for GitLab CI OIDC uploads. */
+            require_protected_ref: boolean;
         };
         /** @description Response returned immediately with `202 Accepted` when a `ScanRun` is queued (or replayed). */
         IngestScanAcceptedResponse: {
@@ -1989,6 +2263,38 @@ export interface components {
              * @description Last modification timestamp (UTC).
              */
             updated_at: string;
+        };
+        /** @description Request payload for `PUT /api/v1/organizations/{org}/integrations/gitlab/{id}`. */
+        UpdateGitLabConnectionRequest: {
+            /** @description Optional rotated GitLab bot token (re-encrypted in place when provided). */
+            access_token?: string | null;
+            /** @description Updated list of approved immutable GitLab `namespace_id`s for auto-provisioning. */
+            allowed_namespace_ids?: number[] | null;
+            auth_kind?: components["schemas"]["GitLabAuthKind"] | null;
+            /** @description Updated opt-in CI auto-provisioning flag. */
+            auto_provision_enabled?: boolean | null;
+            /** @description Updated GitLab base URL. */
+            base_url?: string | null;
+            /** @description When `true`, clears the custom private PEM CA bundle. */
+            clear_extra_ca_pem?: boolean;
+            /** @description When `true`, clears offline pinned JWKS JSON and reverts to live JWKS discovery. */
+            clear_pinned_jwks?: boolean;
+            /** @description When `true`, removes the configured webhook secret. */
+            clear_webhook_secret?: boolean;
+            /** @description Updated display name. */
+            display_name?: string | null;
+            /** @description Optional updated private PEM CA bundle. */
+            extra_ca_pem?: string | null;
+            /** @description Updated default MR note toggle. */
+            mr_note_enabled_default?: boolean | null;
+            /** @description Updated OIDC audience. */
+            oidc_audience?: string | null;
+            /** @description Updated OIDC issuer URL. */
+            oidc_issuer_url?: string | null;
+            /** @description Updated offline pinned JWKS JSON. */
+            pinned_jwks_json?: unknown;
+            /** @description Optional rotated incoming webhook secret. */
+            webhook_secret?: string | null;
         };
         /** @description Request payload for `PUT /api/v1/organizations/{org}/auth/ldap/{id}`. */
         UpdateLdapProviderRequest: {
@@ -3283,6 +3589,322 @@ export interface operations {
                 };
             };
             /** @description Organization or LDAP provider not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    list_gitlab_connections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configured GitLab connections */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitLabConnectionResponse"][];
+                };
+            };
+            /** @description Insufficient permissions */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    create_gitlab_connection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateGitLabConnectionRequest"];
+            };
+        };
+        responses: {
+            /** @description GitLab connection created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitLabConnectionResponse"];
+                };
+            };
+            /** @description Invalid configuration, SSRF violation, or missing encryption key */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    update_gitlab_connection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description GitLab connection UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateGitLabConnectionRequest"];
+            };
+        };
+        responses: {
+            /** @description GitLab connection updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitLabConnectionResponse"];
+                };
+            };
+            /** @description Invalid configuration or SSRF violation */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or connection not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    delete_gitlab_connection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description GitLab connection UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description GitLab connection deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or connection not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    import_gitlab_projects: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description GitLab connection UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportGitLabProjectsRequest"];
+            };
+        };
+        responses: {
+            /** @description GitLab projects imported and linked */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportGitLabProjectsResponse"];
+                };
+            };
+            /** @description Invalid import request or GitLab API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Admin or SecurityLead role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization, connection, or remote GitLab project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description GitLab project or slug already imported */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    browse_gitlab_projects: {
+        parameters: {
+            query?: {
+                /** @description Optional search query forwarded to GitLab `GET /api/v4/projects?search=...`. */
+                search?: string | null;
+                /** @description 1-based page number (default `1`). */
+                page?: number | null;
+                /** @description Results per page (`1..=100`, default `50`). */
+                per_page?: number | null;
+            };
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description GitLab connection UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accessible remote GitLab projects */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitLabBrowseProject"][];
+                };
+            };
+            /** @description Upstream GitLab API or SSRF error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Admin or SecurityLead role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or connection not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -5046,6 +5668,65 @@ export interface operations {
             };
             /** @description Invalid, expired, or revoked Bearer API token */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    receive_gitlab_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description GitLab connection UUID */
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Webhook verified and acknowledged */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitLabWebhookAckResponse"];
+                };
+            };
+            /** @description Malformed JSON webhook payload */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Invalid or missing webhook signature/token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description GitLab connection not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Webhook payload exceeds maximum allowed size */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };

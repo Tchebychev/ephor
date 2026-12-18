@@ -169,7 +169,7 @@ pub async fn find_project(
     row.ok_or_else(|| ApiError::not_found(format!("project '{project_ref}' not found")))
 }
 
-async fn hydrate_project(
+pub(crate) async fn hydrate_project(
     pool: &PgPool,
     org: &Organization,
     row: ProjectRow,
