@@ -302,3 +302,56 @@ fn parses_serve_outbound_webhook_and_encryption_flags_with_redacted_debug() {
         other => panic!("expected Serve, got {other:?}"),
     }
 }
+
+#[test]
+fn parses_metrics_bind_default_ephemeral_and_disabled() {
+    let default_cli = Cli::try_parse_from([
+        "ephor-server",
+        "serve",
+        "--database-url",
+        "postgres://postgres@127.0.0.1:5432/ephor",
+    ])
+    .expect("default metrics-bind parses");
+    match default_cli.into_action().expect("default resolves") {
+        Action::Serve(cfg) => {
+            assert_eq!(
+                cfg.metrics_bind.map(|addr| addr.to_string()).as_deref(),
+                Some("0.0.0.0:9090")
+            );
+        }
+        other => panic!("expected Serve, got {other:?}"),
+    }
+
+    let disabled_cli = Cli::try_parse_from([
+        "ephor-server",
+        "serve",
+        "--database-url",
+        "postgres://postgres@127.0.0.1:5432/ephor",
+        "--metrics-bind",
+        "none",
+    ])
+    .expect("metrics-bind=none parses");
+    match disabled_cli.into_action().expect("disabled resolves") {
+        Action::Serve(cfg) => assert!(cfg.metrics_bind.is_none()),
+        other => panic!("expected Serve, got {other:?}"),
+    }
+
+    let ephemeral_cli = Cli::try_parse_from([
+        "ephor-server",
+        "serve",
+        "--database-url",
+        "postgres://postgres@127.0.0.1:5432/ephor",
+        "--metrics-bind",
+        "127.0.0.1:0",
+    ])
+    .expect("ephemeral metrics-bind parses");
+    match ephemeral_cli.into_action().expect("ephemeral resolves") {
+        Action::Serve(cfg) => {
+            assert_eq!(
+                cfg.metrics_bind.map(|addr| addr.to_string()).as_deref(),
+                Some("127.0.0.1:0")
+            );
+        }
+        other => panic!("expected Serve, got {other:?}"),
+    }
+}

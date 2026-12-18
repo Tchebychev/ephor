@@ -500,6 +500,8 @@ export async function startE2eServer(): Promise<E2eServerContext> {
         "all",
         "--bind",
         `127.0.0.1:${port}`,
+        "--metrics-bind",
+        "127.0.0.1:0",
         "--database-url",
         dbUrl,
         "--auto-migrate",

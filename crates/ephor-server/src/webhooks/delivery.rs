@@ -633,6 +633,7 @@ pub async fn deliver_test_webhook(
             .await?
         }
         DeliveryAttemptOutcome::Failed { http_status, error } => {
+            crate::observability::record_outbound_error("webhook");
             let truncated_err = truncate_error(&error);
             sqlx::query_as(
                 "UPDATE webhook_deliveries

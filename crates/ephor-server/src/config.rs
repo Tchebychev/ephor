@@ -38,6 +38,10 @@ impl Role {
 /// Default bind address (`0.0.0.0:8080`).
 pub const DEFAULT_BIND_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080);
 
+/// Default bind address for the dedicated internal Prometheus `/metrics` listener (`0.0.0.0:9090`).
+pub const DEFAULT_METRICS_BIND_ADDR: SocketAddr =
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 9090);
+
 /// Default slug for the bootstrapped `Organization`.
 pub const DEFAULT_BOOTSTRAP_ORG_SLUG: &str = "default";
 
@@ -65,6 +69,9 @@ pub const DEFAULT_WORKER_LEASE_TIMEOUT_SECS: i64 = 300;
 /// Default periodic interval in seconds between `AcceptedRisk` expiration sweeps in workers.
 pub const DEFAULT_TRIAGE_EXPIRATION_INTERVAL_SECS: u64 = 30;
 
+/// Default periodic interval in seconds between PostgreSQL retention sweeps in workers (1 hour).
+pub const DEFAULT_RETENTION_SWEEP_INTERVAL_SECS: u64 = 3600;
+
 /// Default sliding session TTL in seconds (8 hours).
 pub const DEFAULT_SESSION_SLIDING_TTL_SECS: u64 = 8 * 60 * 60;
 
@@ -85,6 +92,8 @@ pub struct ServerConfig {
     pub role: Role,
     /// Socket address bound by the HTTP API server.
     pub bind: SocketAddr,
+    /// Optional bind address for the dedicated internal Prometheus `/metrics` listener (`None` disables it).
+    pub metrics_bind: Option<SocketAddr>,
     /// PostgreSQL connection string (`postgres://...`).
     pub database_url: String,
     /// Run embedded SQL migrations automatically on startup (dev/standalone convenience).
@@ -129,6 +138,8 @@ pub struct ServerConfig {
     pub worker_poll_interval: Duration,
     /// Seconds after which a `running` job whose worker disappeared may be reclaimed.
     pub worker_lease_timeout_secs: i64,
+    /// Interval between periodic PostgreSQL retention sweeps in workers.
+    pub retention_sweep_interval: Duration,
     /// Optional rotatable AEAD encryption keyring (`EPHOR_ENCRYPTION_KEY` / `EPHOR_ENCRYPTION_KEYS`) for storing & signing integration secrets.
     pub keyring: Option<KeyRing>,
     /// Outbound HTTP SSRF policy applied to OIDC/JWKS, webhooks, SCM, and external integrations.
@@ -148,6 +159,7 @@ impl fmt::Debug for ServerConfig {
         f.debug_struct("ServerConfig")
             .field("role", &self.role)
             .field("bind", &self.bind)
+            .field("metrics_bind", &self.metrics_bind)
             .field("database_url", &"[REDACTED]")
             .field("auto_migrate", &self.auto_migrate)
             .field("enable_swagger_ui", &self.enable_swagger_ui)
@@ -176,6 +188,7 @@ impl fmt::Debug for ServerConfig {
             .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("worker_poll_interval", &self.worker_poll_interval)
             .field("worker_lease_timeout_secs", &self.worker_lease_timeout_secs)
+            .field("retention_sweep_interval", &self.retention_sweep_interval)
             .field("keyring", &self.keyring)
             .field("outbound_ssrf_policy", &self.outbound_ssrf_policy)
             .field("outbound_ca_cert_path", &self.outbound_ca_cert_path)
@@ -206,6 +219,7 @@ impl ServerConfig {
         Self {
             role: Role::All,
             bind: DEFAULT_BIND_ADDR,
+            metrics_bind: None,
             database_url: database_url.into(),
             auto_migrate: false,
             enable_swagger_ui: false,
@@ -228,6 +242,7 @@ impl ServerConfig {
             max_ingestion_bytes: DEFAULT_MAX_INGESTION_BYTES,
             worker_poll_interval: Duration::from_millis(DEFAULT_WORKER_POLL_INTERVAL_MS),
             worker_lease_timeout_secs: DEFAULT_WORKER_LEASE_TIMEOUT_SECS,
+            retention_sweep_interval: Duration::from_secs(DEFAULT_RETENTION_SWEEP_INTERVAL_SECS),
             keyring: None,
             outbound_ssrf_policy: SsrfPolicy::new(),
             outbound_ca_cert_path: None,
