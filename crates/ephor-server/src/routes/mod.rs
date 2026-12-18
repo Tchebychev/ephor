@@ -10,6 +10,7 @@ pub mod projects;
 pub mod scans;
 pub mod teams;
 pub mod tokens;
+pub mod webhooks;
 
 use axum::extract::State;
 use axum::http::StatusCode;
