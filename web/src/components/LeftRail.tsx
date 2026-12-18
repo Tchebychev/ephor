@@ -8,7 +8,7 @@ import {
   Sun,
 } from "lucide-react";
 
-import { ADMIN_TABS } from "../extensions/registry";
+import { ADMIN_CATEGORIES, ADMIN_TABS } from "../extensions/registry";
 import type {
   AlertBucketCounts,
   AlertBucketFilter,
@@ -404,26 +404,54 @@ export function LeftRail({
         );
       })}
 
-      {/* Admin Navigation (role-gated & extensible via ADMIN_TABS) */}
+      {/* Admin Navigation (role-gated & categorized under Administration) */}
       {visibleAdminTabs.length > 0 && (
         <>
           <SectionLabel>Administration</SectionLabel>
-          {visibleAdminTabs.map((tab) => {
-            const Icon = tab.icon;
-            const isActive = activeView.kind === "admin" && activeView.tabId === tab.id;
+          {ADMIN_CATEGORIES.map((category) => {
+            const categoryTabs = visibleAdminTabs.filter((tab) => tab.category === category.id);
+            if (categoryTabs.length === 0) return null;
             return (
-              <button
-                key={tab.id}
-                type="button"
-                data-testid={`admin-nav-${tab.id}`}
-                className={`cc-nav-btn ${isActive ? "cc-nav-btn-active" : ""}`}
-                onClick={() => onNavigate({ kind: "admin", tabId: tab.id })}
+              <div
+                key={category.id}
+                data-testid={`admin-group-${category.id}`}
+                style={{
+                  marginTop: 4,
+                  marginBottom: 4,
+                  paddingLeft: 6,
+                  borderLeft: "1px solid var(--border-subtle)",
+                }}
               >
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
-                  <Icon size={13} />
-                  {tab.shortLabel}
-                </span>
-              </button>
+                <div
+                  style={{
+                    fontSize: 10,
+                    color: "var(--text-dim)",
+                    fontWeight: 600,
+                    padding: "2px 6px 3px",
+                    letterSpacing: "0.03em",
+                  }}
+                >
+                  {category.label}
+                </div>
+                {categoryTabs.map((tab) => {
+                  const Icon = tab.icon;
+                  const isActive = activeView.kind === "admin" && activeView.tabId === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      data-testid={`admin-nav-${tab.id}`}
+                      className={`cc-nav-btn ${isActive ? "cc-nav-btn-active" : ""}`}
+                      onClick={() => onNavigate({ kind: "admin", tabId: tab.id })}
+                    >
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                        <Icon size={13} />
+                        {tab.shortLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             );
           })}
         </>

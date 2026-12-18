@@ -1,6 +1,6 @@
 import { ArrowLeft } from "lucide-react";
 
-import { ADMIN_TABS } from "../extensions/registry";
+import { ADMIN_CATEGORIES, ADMIN_TABS } from "../extensions/registry";
 import type {
   AlertBucketCounts,
   AlertBucketFilter,
@@ -117,22 +117,39 @@ export function AdminPage({
             </div>
           </div>
 
-          <nav style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-            {availableTabs.map((tab) => {
-              const Icon = tab.icon;
-              const isSelected = activeTab?.id === tab.id;
+          <nav style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+            {ADMIN_CATEGORIES.map((category, idx) => {
+              const categoryTabs = availableTabs.filter((tab) => tab.category === category.id);
+              if (categoryTabs.length === 0) return null;
               return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  data-testid={`admin-tab-${tab.id}`}
-                  className={`cc-chip ${isSelected ? "cc-chip-active" : ""}`}
-                  onClick={() => onNavigate({ kind: "admin", tabId: tab.id })}
-                  style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                <div
+                  key={category.id}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 5,
+                    paddingLeft: idx > 0 ? 10 : 0,
+                    borderLeft: idx > 0 ? "1px solid var(--border-subtle)" : "none",
+                  }}
                 >
-                  <Icon size={13} />
-                  {tab.label}
-                </button>
+                  {categoryTabs.map((tab) => {
+                    const Icon = tab.icon;
+                    const isSelected = activeTab?.id === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        data-testid={`admin-tab-${tab.id}`}
+                        className={`cc-chip ${isSelected ? "cc-chip-active" : ""}`}
+                        onClick={() => onNavigate({ kind: "admin", tabId: tab.id })}
+                        style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                      >
+                        <Icon size={13} />
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
               );
             })}
           </nav>

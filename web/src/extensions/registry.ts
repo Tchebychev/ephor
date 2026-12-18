@@ -35,8 +35,23 @@ export interface AdminTabProps {
   onSelectOrganization: (orgSlug: string) => void;
 }
 
+export type AdminCategoryId = "organization" | "scm" | "identity" | "governance";
+
+export interface AdminCategoryDefinition {
+  id: AdminCategoryId;
+  label: string;
+}
+
+export const ADMIN_CATEGORIES: AdminCategoryDefinition[] = [
+  { id: "organization", label: "Organisation" },
+  { id: "scm", label: "Intégrations SCM" },
+  { id: "identity", label: "Identité & Accès" },
+  { id: "governance", label: "Automatisations & Audit" },
+];
+
 export interface AdminTabDefinition {
   id: string;
+  category: AdminCategoryId;
   label: string;
   shortLabel: string;
   icon: LucideIcon;
@@ -60,8 +75,10 @@ export interface AuthProviderExtension {
 }
 
 export const ADMIN_TABS: AdminTabDefinition[] = [
+  // 1. Organisation
   {
     id: "organizations",
+    category: "organization",
     label: "Organizations & Teams",
     shortLabel: "Orgs & Teams",
     icon: Building2,
@@ -70,46 +87,17 @@ export const ADMIN_TABS: AdminTabDefinition[] = [
   },
   {
     id: "projects",
+    category: "organization",
     label: "Projects",
     shortLabel: "Projects",
     icon: FolderKanban,
     minRole: "security_lead",
     component: ProjectsTab,
   },
-  {
-    id: "tokens",
-    label: "API Tokens",
-    shortLabel: "API Tokens",
-    icon: KeyRound,
-    minRole: "security_lead",
-    component: ApiTokensTab,
-  },
-  {
-    id: "gitlab",
-    label: "GitLab & Import",
-    shortLabel: "GitLab",
-    icon: GitBranch,
-    minRole: "security_lead",
-    component: GitLabIntegrationTab,
-  },
-  {
-    id: "ldap",
-    label: "LDAP / AD",
-    shortLabel: "LDAP / AD",
-    icon: Server,
-    minRole: "admin",
-    component: LdapAdminTab,
-  },
-  {
-    id: "audit",
-    label: "AuditLog",
-    shortLabel: "AuditLog",
-    icon: ScrollText,
-    minRole: "admin",
-    component: AuditLogTab,
-  },
+  // 2. Intégrations SCM
   {
     id: "github",
+    category: "scm",
     label: "GitHub & GHES",
     shortLabel: "GitHub",
     icon: GitBranch,
@@ -117,20 +105,60 @@ export const ADMIN_TABS: AdminTabDefinition[] = [
     component: GitHubIntegrationTab,
   },
   {
+    id: "gitlab",
+    category: "scm",
+    label: "GitLab & Import",
+    shortLabel: "GitLab",
+    icon: GitBranch,
+    minRole: "security_lead",
+    component: GitLabIntegrationTab,
+  },
+  // 3. Identité & Accès
+  {
     id: "sso",
+    category: "identity",
     label: "SSO (OIDC)",
-    shortLabel: "SSO",
+    shortLabel: "SSO (OIDC)",
     icon: Shield,
     minRole: "admin",
     component: SsoOidcTab,
   },
   {
+    id: "ldap",
+    category: "identity",
+    label: "LDAP / AD",
+    shortLabel: "LDAP / AD",
+    icon: Server,
+    minRole: "admin",
+    component: LdapAdminTab,
+  },
+  {
+    id: "tokens",
+    category: "identity",
+    label: "API Tokens",
+    shortLabel: "API Tokens",
+    icon: KeyRound,
+    minRole: "security_lead",
+    component: ApiTokensTab,
+  },
+  // 4. Automatisations & Audit
+  {
     id: "webhooks",
+    category: "governance",
     label: "Webhooks & DLQ",
     shortLabel: "Webhooks",
     icon: Webhook,
     minRole: "admin",
     component: WebhooksTab,
+  },
+  {
+    id: "audit",
+    category: "governance",
+    label: "AuditLog",
+    shortLabel: "AuditLog",
+    icon: ScrollText,
+    minRole: "admin",
+    component: AuditLogTab,
   },
 ];
 
