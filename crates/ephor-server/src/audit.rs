@@ -89,6 +89,28 @@ pub async fn record_event(pool: &PgPool, event: AuditEvent<'_>) -> Result<Uuid, 
     .await
 }
 
+/// Appends a single immutable audit record inside an active PostgreSQL transaction.
+pub async fn record_event_tx(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    event: AuditEvent<'_>,
+) -> Result<Uuid, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO audit_logs
+            (organization_id, actor_user_id, actor_label, action, target_type, target_id, metadata)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING id",
+    )
+    .bind(event.organization_id)
+    .bind(event.actor_user_id)
+    .bind(event.actor_label)
+    .bind(event.action)
+    .bind(event.target_type)
+    .bind(event.target_id)
+    .bind(event.metadata)
+    .fetch_one(&mut **tx)
+    .await
+}
+
 /// Queries filtered `audit_logs` for an `Organization`, returning `(items, total_count)`.
 pub async fn query_logs(
     pool: &PgPool,

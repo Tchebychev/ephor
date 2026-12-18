@@ -50,6 +50,12 @@ use utoipa::OpenApi;
         crate::routes::audit::export_audit_logs,
         crate::routes::scans::ingest_scan,
         crate::routes::scans::get_scan_run,
+        crate::routes::alerts::list_org_alerts,
+        crate::routes::alerts::list_project_alerts,
+        crate::routes::alerts::get_alert,
+        crate::routes::alerts::triage_alert,
+        crate::routes::alerts::reopen_alert,
+        crate::routes::alerts::create_alert_comment,
     ),
     components(schemas(
         crate::routes::HealthResponse,
@@ -96,6 +102,20 @@ use utoipa::OpenApi;
         crate::routes::scans::IngestScanContext,
         crate::routes::scans::IngestScanAcceptedResponse,
         crate::routes::scans::ScanRunResponse,
+        crate::triage::AlertPillar,
+        crate::triage::AlertBucketFilter,
+        crate::triage::AlertEventType,
+        crate::triage::CodeSuppressionInfo,
+        crate::triage::TriageDecisionResponse,
+        crate::triage::AlertEventResponse,
+        crate::triage::AlertBucketCounts,
+        crate::triage::QualityGateOverview,
+        crate::triage::AlertSummary,
+        crate::triage::AlertListResponse,
+        crate::triage::AlertDetailResponse,
+        crate::routes::alerts::TriageAlertRequest,
+        crate::routes::alerts::ReopenAlertRequest,
+        crate::routes::alerts::CreateAlertCommentRequest,
     )),
     tags(
         (name = "health", description = "Liveness and readiness probes"),
@@ -106,6 +126,7 @@ use utoipa::OpenApi;
         (name = "tokens", description = "Scoped SHA-256 ingestion API tokens"),
         (name = "audit", description = "Append-only security AuditLog query and export"),
         (name = "scans", description = "Asynchronous ScanReport & SARIF 2.1.0 ingestion and ScanRun status"),
+        (name = "alerts", description = "Alert search/filtering, detail timeline, collaborative triage, and comments"),
     )
 )]
 pub struct ApiDoc;
