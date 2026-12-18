@@ -126,7 +126,7 @@ fn build_job_registry(config: &ephor_server::config::ServerConfig) -> Arc<JobReg
         )]));
     register_ingestion_handlers_with_hook(&mut registry, post_scan_hook);
     let gitlab_ctx = Arc::new(GitLabWorkerContext::new(
-        config.encryption_keyring.clone().map(Arc::new),
+        config.keyring.clone().map(Arc::new),
         config.outbound_http_config(),
         config.public_base_url.clone(),
     ));

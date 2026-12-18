@@ -593,7 +593,7 @@ async fn gitlab_commit_status_409_retry_and_idempotent_sanitized_mr_note_e2e() {
     let Some(server) = TestServer::spawn_with_options(TestServerOptions {
         bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
         bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
-        encryption_keyring: Some(test_keyring()),
+        keyring: Some(test_keyring()),
         ssrf_policy: Some(loopback_test_ssrf_policy()),
         run_worker: true,
         ..TestServerOptions::default()
@@ -797,7 +797,7 @@ async fn gitlab_ci_oidc_immutable_project_fork_guard_jti_replay_and_auto_provisi
     let Some(server) = TestServer::spawn_with_options(TestServerOptions {
         bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
         bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
-        encryption_keyring: Some(test_keyring()),
+        keyring: Some(test_keyring()),
         ssrf_policy: Some(loopback_test_ssrf_policy()),
         run_worker: false,
         ..TestServerOptions::default()
@@ -1240,7 +1240,7 @@ async fn gitlab_webhooks_standard_hmac_legacy_token_rbac_and_custom_ca_self_mana
     let Some(server) = TestServer::spawn_with_options(TestServerOptions {
         bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
         bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
-        encryption_keyring: Some(test_keyring()),
+        keyring: Some(test_keyring()),
         ssrf_policy: Some(loopback_test_ssrf_policy()),
         run_worker: false,
         ..TestServerOptions::default()
