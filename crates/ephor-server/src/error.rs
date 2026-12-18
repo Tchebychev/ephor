@@ -117,6 +117,16 @@ impl ApiError {
         }
     }
 
+    /// Returns `413 Payload Too Large`.
+    pub fn payload_too_large(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            code: "payload_too_large",
+            message: message.into(),
+            retry_after_secs: None,
+        }
+    }
+
     /// Returns `429 Too Many Requests` with a `Retry-After` header.
     pub fn rate_limited(retry_after_secs: u64) -> Self {
         Self {
