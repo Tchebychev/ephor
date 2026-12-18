@@ -6,6 +6,9 @@ use ephor_server::cli::{Action, Cli};
 use ephor_server::ingestion::{
     register_ingestion_handlers_with_hook, CompositePostScanHook, PostScanHook,
 };
+use ephor_server::integrations::github::{
+    register_github_handlers, GitHubPostScanHook, GitHubRuntime,
+};
 use ephor_server::integrations::gitlab::feedback::{
     register_gitlab_feedback_handler, GitLabPostScanHook, GitLabWorkerContext,
 };
@@ -20,8 +23,8 @@ use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 use utoipa::OpenApi;
 
-#[tokio::main]
 #[allow(clippy::too_many_lines)]
+#[tokio::main]
 async fn main() -> ExitCode {
     init_tracing();
     ephor_server::net::ensure_rustls_crypto_provider();
@@ -108,9 +111,16 @@ async fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            let github_runtime = match GitHubRuntime::from_server_config(&config) {
+                Ok(rt) => rt,
+                Err(err) => {
+                    tracing::error!(error = %err, "invalid outbound SSRF/GitHub runtime configuration");
+                    return ExitCode::FAILURE;
+                }
+            };
             let shutdown = CancellationToken::new();
             let signal_task = tokio::spawn(wait_for_shutdown_signal(shutdown.clone()));
-            let registry = build_job_registry(&config, webhook_http_client);
+            let registry = build_job_registry(&config, webhook_http_client, github_runtime);
 
             let result = run_server(config, registry, shutdown.clone()).await;
             shutdown.cancel();
@@ -133,6 +143,7 @@ async fn main() -> ExitCode {
 fn build_job_registry(
     config: &ephor_server::config::ServerConfig,
     webhook_http_client: Arc<OutboundHttpClient>,
+    github_runtime: GitHubRuntime,
 ) -> Arc<JobRegistry> {
     let mut registry = JobRegistry::new();
     let post_scan_hook: Arc<dyn PostScanHook> = Arc::new(CompositePostScanHook::new(vec![
@@ -140,6 +151,7 @@ fn build_job_registry(
             config.public_base_url.clone(),
             config.webhook_max_attempts,
         )),
+        Arc::new(GitHubPostScanHook),
         Arc::new(GitLabPostScanHook),
     ]));
     register_ingestion_handlers_with_hook(&mut registry, post_scan_hook);
@@ -151,6 +163,7 @@ fn build_job_registry(
             base_retry_backoff: WorkerConfig::default().base_retry_backoff,
         },
     );
+    register_github_handlers(&mut registry, github_runtime);
     let gitlab_ctx = Arc::new(GitLabWorkerContext::new(
         config.keyring.clone().map(Arc::new),
         config.outbound_http_config(),

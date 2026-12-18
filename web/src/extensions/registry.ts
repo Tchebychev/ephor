@@ -16,6 +16,7 @@ import { OrganizationsTeamsTab } from "../components/admin/OrganizationsTeamsTab
 import { ProjectsTab } from "../components/admin/ProjectsTab";
 import { ApiTokensTab } from "../components/admin/ApiTokensTab";
 import { AuditLogTab } from "../components/admin/AuditLogTab";
+import { GitHubIntegrationTab } from "../components/admin/GitHubIntegrationTab";
 import { GitLabIntegrationTab } from "../components/admin/GitLabIntegrationTab";
 import { LdapAdminTab } from "../components/admin/LdapAdminTab";
 import { LdapLoginExtension } from "../components/auth/LdapLoginExtension";
@@ -106,6 +107,14 @@ export const ADMIN_TABS: AdminTabDefinition[] = [
     icon: ScrollText,
     minRole: "admin",
     component: AuditLogTab,
+  },
+  {
+    id: "github",
+    label: "GitHub & GHES",
+    shortLabel: "GitHub",
+    icon: GitBranch,
+    minRole: "security_lead",
+    component: GitHubIntegrationTab,
   },
   {
     id: "sso",

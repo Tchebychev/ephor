@@ -328,9 +328,9 @@ impl PostScanHook for NoopPostScanHook {
     }
 }
 
-/// Composes multiple [`PostScanHook`] implementations so independent integrations (GitLab, GitHub,
-/// outbound webhooks) can run after each completed `ScanRun` without colliding.
-#[derive(Debug, Default)]
+/// Composes multiple [`PostScanHook`] implementations so independent integrations (GitHub, GitLab,
+/// outbound webhooks) run after each completed `ScanRun` without colliding.
+#[derive(Debug, Default, Clone)]
 pub struct CompositePostScanHook {
     hooks: Vec<Arc<dyn PostScanHook>>,
 }
