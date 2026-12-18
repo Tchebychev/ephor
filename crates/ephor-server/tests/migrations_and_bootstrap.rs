@@ -19,7 +19,7 @@ async fn concurrent_migrations_succeed_idempotently_via_advisory_lock() {
         .await
         .expect("subsequent idempotent run_migrations must succeed");
 
-    // Verify all foundation tables exist.
+    // Verify all foundation + auth/RBAC/audit tables exist.
     let expected_tables = [
         "organizations",
         "teams",
@@ -27,6 +27,14 @@ async fn concurrent_migrations_succeed_idempotently_via_advisory_lock() {
         "team_project_roles",
         "tracked_branches",
         "jobs",
+        "users",
+        "user_identities",
+        "organization_members",
+        "team_members",
+        "project_members",
+        "sessions",
+        "api_tokens",
+        "audit_logs",
     ];
     for table in expected_tables {
         let exists: bool = sqlx::query_scalar(
