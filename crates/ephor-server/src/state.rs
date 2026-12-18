@@ -17,6 +17,7 @@ use crate::config::{
 use crate::crypto::KeyRing;
 use crate::db::Organization;
 use crate::error::ServerResult;
+use crate::integrations::github::GitHubRuntime;
 use crate::integrations::gitlab::oidc::JwksCache;
 use crate::net::{OutboundHttpClient, OutboundHttpConfig, RedirectMode};
 use crate::webhooks::DEFAULT_WEBHOOK_MAX_ATTEMPTS;
@@ -58,6 +59,8 @@ pub struct AppState {
     pub webhook_http_client: Arc<OutboundHttpClient>,
     /// Default maximum delivery attempts for queued outbound webhooks before `dead_letter`.
     pub webhook_max_attempts: i32,
+    /// Shared GitHub / GHES integration runtime (AEAD keyring, SSRF client config, IAT & JWKS caches).
+    pub github: GitHubRuntime,
     /// Base SSRF-hardened outbound HTTP configuration shared across SCM and OIDC clients.
     pub outbound_http_base: OutboundHttpConfig,
     /// Shared in-memory JWKS cache for GitLab CI OIDC verification.
@@ -77,7 +80,7 @@ impl AppState {
             config,
             pool,
             default_organization,
-            Arc::clone(&http_client),
+            http_client,
             Arc::new(OidcCache::new(DEFAULT_JWKS_MIN_REFRESH_INTERVAL)),
         ))
     }
@@ -100,6 +103,7 @@ impl AppState {
         outbound_http: Arc<OutboundHttpClient>,
         oidc_cache: Arc<OidcCache>,
     ) -> Self {
+        let github = GitHubRuntime::from_server_config(config).unwrap_or_default();
         Self {
             pool,
             enable_swagger_ui: config.enable_swagger_ui,
@@ -124,6 +128,7 @@ impl AppState {
             oidc_cache,
             webhook_http_client: outbound_http,
             webhook_max_attempts: config.webhook_max_attempts.max(1),
+            github,
             outbound_http_base: config.outbound_http_config(),
             jwks_cache: JwksCache::new(),
         }
@@ -161,6 +166,7 @@ impl AppState {
             oidc_cache: Arc::new(OidcCache::new(DEFAULT_JWKS_MIN_REFRESH_INTERVAL)),
             webhook_http_client: http_client,
             webhook_max_attempts: DEFAULT_WEBHOOK_MAX_ATTEMPTS,
+            github: GitHubRuntime::default(),
             outbound_http_base: OutboundHttpConfig::default(),
             jwks_cache: JwksCache::new(),
         }

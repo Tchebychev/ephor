@@ -11,6 +11,7 @@ import type {
   AuthMeResponse,
   AuthModeStatus,
   CreateApiTokenRequest,
+  CreateGitHubInstallationRequest,
   CreateGitLabConnectionRequest,
   CreateLdapProviderRequest,
   CreateLocalUserRequest,
@@ -20,8 +21,13 @@ import type {
   CreateTeamRequest,
   CreatedApiTokenResponse,
   CreatedOutboundWebhookResponse,
+  GitHubImportableRepoResponse,
+  GitHubInstallationResponse,
+  GitHubProjectLinkResponse,
   GitLabBrowseProject,
   GitLabConnectionResponse,
+  ImportGitHubRepositoriesRequest,
+  ImportGitHubRepositoriesResponse,
   ImportGitLabProjectsRequest,
   ImportGitLabProjectsResponse,
   LdapLoginRequest,
@@ -38,6 +44,8 @@ import type {
   Team,
   TeamDetailResponse,
   TriageAlertRequest,
+  UpdateGitHubInstallationRequest,
+  UpdateGitHubProjectLinkRequest,
   UpdateGitLabConnectionRequest,
   UpdateLdapProviderRequest,
   UpdateOrganizationRequest,
@@ -548,6 +556,81 @@ export const api = {
     return apiRequest<WebhookDeliveryResponse>(
       `/api/v1/organizations/${encodeURIComponent(org)}/webhooks/${encodeURIComponent(webhookId)}/deliveries/${encodeURIComponent(deliveryId)}/replay`,
       { method: "POST" },
+    );
+  },
+
+  // GitHub & GHES Integration
+  listGitHubInstallations(org: string): Promise<GitHubInstallationResponse[]> {
+    return apiRequest<GitHubInstallationResponse[]>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/github`,
+    );
+  },
+
+  createGitHubInstallation(
+    org: string,
+    payload: CreateGitHubInstallationRequest,
+  ): Promise<GitHubInstallationResponse> {
+    return apiRequest<GitHubInstallationResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/github`,
+      { method: "POST", body: payload },
+    );
+  },
+
+  updateGitHubInstallation(
+    org: string,
+    installationId: string,
+    payload: UpdateGitHubInstallationRequest,
+  ): Promise<GitHubInstallationResponse> {
+    return apiRequest<GitHubInstallationResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/github/${encodeURIComponent(installationId)}`,
+      { method: "PUT", body: payload },
+    );
+  },
+
+  deleteGitHubInstallation(org: string, installationId: string): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/github/${encodeURIComponent(installationId)}`,
+      { method: "DELETE", responseType: "void" },
+    );
+  },
+
+  listGitHubInstallationRepositories(
+    org: string,
+    installationId: string,
+  ): Promise<GitHubImportableRepoResponse[]> {
+    return apiRequest<GitHubImportableRepoResponse[]>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/github/${encodeURIComponent(installationId)}/repositories`,
+    );
+  },
+
+  importGitHubRepositories(
+    org: string,
+    installationId: string,
+    payload: ImportGitHubRepositoriesRequest,
+  ): Promise<ImportGitHubRepositoriesResponse> {
+    return apiRequest<ImportGitHubRepositoriesResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/github/${encodeURIComponent(installationId)}/import`,
+      { method: "POST", body: payload },
+    );
+  },
+
+  listGitHubInstallationLinks(
+    org: string,
+    installationId: string,
+  ): Promise<GitHubProjectLinkResponse[]> {
+    return apiRequest<GitHubProjectLinkResponse[]>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/github/${encodeURIComponent(installationId)}/links`,
+    );
+  },
+
+  updateGitHubProjectLink(
+    org: string,
+    project: string,
+    payload: UpdateGitHubProjectLinkRequest,
+  ): Promise<GitHubProjectLinkResponse> {
+    return apiRequest<GitHubProjectLinkResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/integrations/github`,
+      { method: "PUT", body: payload },
     );
   },
 

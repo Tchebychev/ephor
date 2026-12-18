@@ -3,6 +3,7 @@
 pub mod alerts;
 pub mod audit;
 pub mod auth;
+pub mod github;
 pub mod gitlab;
 pub mod ldap;
 pub mod oidc;

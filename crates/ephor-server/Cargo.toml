@@ -30,10 +30,13 @@ clap = { workspace = true, features = ["env"] }
 ephor-core.workspace = true
 ephor-engines.workspace = true
 flate2.workspace = true
+globset.workspace = true
 hex = "0.4"
+hmac = "0.12"
 http = "1"
 http-body-util = "0.1"
 ipnet = "2.11"
+jsonwebtoken = "9"
 ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-ring"] }
 openidconnect = { version = "4.1", default-features = false }
 regex.workspace = true

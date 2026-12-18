@@ -28,6 +28,7 @@ use crate::db::{self, Organization};
 use crate::ingestion::{
     register_ingestion_handlers_with_hook, CompositePostScanHook, PostScanHook,
 };
+use crate::integrations::github::{register_github_handlers, GitHubPostScanHook, GitHubRuntime};
 use crate::integrations::gitlab::feedback::{
     register_gitlab_feedback_handler, GitLabPostScanHook, GitLabWorkerContext,
 };
@@ -220,7 +221,7 @@ pub struct TestServerOptions {
     /// Maximum decompressed scan ingestion payload size in bytes (defaults to 50 MiB).
     pub max_ingestion_bytes: usize,
     /// Start an embedded PostgreSQL `SKIP LOCKED` worker running built-in handlers (`ingest_scan`,
-    /// `deliver_webhook`, `gitlab_mr_feedback`).
+    /// `deliver_webhook`, `github_pr_feedback`, `gitlab_mr_feedback`).
     pub run_worker: bool,
     /// Optional AEAD keyring for encrypting/signing integration secrets (defaults to a test key).
     pub keyring: Option<KeyRing>,
@@ -232,7 +233,7 @@ pub struct TestServerOptions {
     pub outbound_ssrf_policy: SsrfPolicy,
     /// Optional outbound SSRF policy override for tests talking to local stub servers.
     pub ssrf_policy: Option<SsrfPolicy>,
-    /// Additional private PEM CA bundles trusted by outbound TLS webhook deliveries.
+    /// Additional private PEM CA bundles trusted by outbound TLS calls.
     pub outbound_ca_certs_pem: Vec<Vec<u8>>,
     /// Optional extra PEM CA bundles trusted by outbound HTTP clients in tests.
     pub extra_ca_certs_pem: Vec<Vec<u8>>,
@@ -403,8 +404,11 @@ impl TestServer {
         }
         cfg.webhook_max_attempts = options.webhook_max_attempts.max(1);
 
+        let github_runtime =
+            GitHubRuntime::from_server_config(&cfg).expect("valid test SSRF/GitHub config");
         let mut state =
             AppState::from_config(&cfg, db.pool().clone(), default_organization.clone());
+        state.github = github_runtime.clone();
         if let Some(custom_http) = options.webhook_http_client {
             state = state.with_webhook_http_client(custom_http);
         }
@@ -454,6 +458,7 @@ impl TestServer {
                     worker_public_base_url,
                     worker_webhook_max_attempts,
                 )),
+                Arc::new(GitHubPostScanHook),
                 Arc::new(GitLabPostScanHook),
             ]));
             register_ingestion_handlers_with_hook(&mut registry, post_scan_hook);
@@ -465,6 +470,7 @@ impl TestServer {
                     base_retry_backoff: worker_cfg.base_retry_backoff,
                 },
             );
+            register_github_handlers(&mut registry, github_runtime);
             let mut gitlab_ctx = GitLabWorkerContext::new(
                 worker_keyring,
                 cfg.outbound_http_config(),
