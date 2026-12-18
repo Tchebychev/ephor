@@ -13,7 +13,10 @@ use crate::config::{
     DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_INGESTION_BYTES, DEFAULT_SESSION_ABSOLUTE_TTL_SECS,
     DEFAULT_SESSION_SLIDING_TTL_SECS,
 };
+use crate::crypto::KeyRing;
 use crate::db::Organization;
+use crate::integrations::gitlab::oidc::JwksCache;
+use crate::net::OutboundHttpConfig;
 
 /// Shared state cloned across HTTP request handlers.
 #[derive(Debug, Clone)]
@@ -38,10 +41,16 @@ pub struct AppState {
     pub session_sliding_ttl: Duration,
     /// Hard maximum session duration.
     pub session_absolute_ttl: Duration,
-    /// Optional canonical public base URL for CSRF `Origin` checks.
+    /// Optional canonical public base URL for CSRF `Origin` checks and SCM deep links.
     pub public_base_url: Option<String>,
     /// Optional directory containing the built Web Console SPA assets.
     pub web_dir: Option<PathBuf>,
+    /// Optional rotatable AEAD keyring used to encrypt/decrypt integration secrets.
+    pub encryption_keyring: Option<Arc<KeyRing>>,
+    /// Base SSRF-hardened outbound HTTP configuration shared across SCM and OIDC clients.
+    pub outbound_http_base: OutboundHttpConfig,
+    /// Shared in-memory JWKS cache for GitLab CI OIDC verification.
+    pub jwks_cache: JwksCache,
 }
 
 impl AppState {
@@ -70,6 +79,9 @@ impl AppState {
             session_absolute_ttl: config.session_absolute_ttl,
             public_base_url: config.public_base_url.clone(),
             web_dir: config.web_dir.clone(),
+            encryption_keyring: config.encryption_keyring.clone().map(Arc::new),
+            outbound_http_base: config.outbound_http_config(),
+            jwks_cache: JwksCache::new(),
         }
     }
 
@@ -94,6 +106,9 @@ impl AppState {
             session_absolute_ttl: Duration::from_secs(DEFAULT_SESSION_ABSOLUTE_TTL_SECS),
             public_base_url: None,
             web_dir: None,
+            encryption_keyring: None,
+            outbound_http_base: OutboundHttpConfig::default(),
+            jwks_cache: JwksCache::new(),
         }
     }
 

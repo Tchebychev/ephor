@@ -56,6 +56,13 @@ use utoipa::OpenApi;
         crate::routes::alerts::triage_alert,
         crate::routes::alerts::reopen_alert,
         crate::routes::alerts::create_alert_comment,
+        crate::routes::gitlab::list_gitlab_connections,
+        crate::routes::gitlab::create_gitlab_connection,
+        crate::routes::gitlab::update_gitlab_connection,
+        crate::routes::gitlab::delete_gitlab_connection,
+        crate::routes::gitlab::browse_gitlab_projects,
+        crate::routes::gitlab::import_gitlab_projects,
+        crate::routes::gitlab::receive_gitlab_webhook,
     ),
     components(schemas(
         crate::routes::HealthResponse,
@@ -116,6 +123,16 @@ use utoipa::OpenApi;
         crate::routes::alerts::TriageAlertRequest,
         crate::routes::alerts::ReopenAlertRequest,
         crate::routes::alerts::CreateAlertCommentRequest,
+        crate::integrations::gitlab::models::GitLabAuthKind,
+        crate::integrations::gitlab::models::GitLabConnectionResponse,
+        crate::integrations::gitlab::models::CreateGitLabConnectionRequest,
+        crate::integrations::gitlab::models::UpdateGitLabConnectionRequest,
+        crate::integrations::gitlab::models::GitLabBrowseProject,
+        crate::integrations::gitlab::models::ImportGitLabProjectItem,
+        crate::integrations::gitlab::models::ImportGitLabProjectsRequest,
+        crate::integrations::gitlab::models::ImportedGitLabProjectResponse,
+        crate::integrations::gitlab::models::ImportGitLabProjectsResponse,
+        crate::integrations::gitlab::models::GitLabWebhookAckResponse,
     )),
     tags(
         (name = "health", description = "Liveness and readiness probes"),
@@ -127,6 +144,7 @@ use utoipa::OpenApi;
         (name = "audit", description = "Append-only security AuditLog query and export"),
         (name = "scans", description = "Asynchronous ScanReport & SARIF 2.1.0 ingestion and ScanRun status"),
         (name = "alerts", description = "Alert search/filtering, detail timeline, collaborative triage, and comments"),
+        (name = "gitlab", description = "GitLab & Self-Managed CE/EE connections, guided project import, and webhooks"),
     )
 )]
 pub struct ApiDoc;

@@ -7,6 +7,9 @@ use std::time::Duration;
 
 use clap::ValueEnum;
 
+use crate::crypto::KeyRing;
+use crate::net::{OutboundHttpConfig, ProxyMode, SsrfPolicy};
+
 /// Operational role executed by a running `ephor-server` process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Role {
@@ -124,6 +127,16 @@ pub struct ServerConfig {
     pub worker_poll_interval: Duration,
     /// Seconds after which a `running` job whose worker disappeared may be reclaimed.
     pub worker_lease_timeout_secs: i64,
+    /// Optional rotatable AEAD keyring for encrypting/decrypting integration secrets.
+    pub encryption_keyring: Option<KeyRing>,
+    /// Outbound HTTP SSRF guard policy applied to SCM, OIDC/JWKS, and webhook calls.
+    pub ssrf_policy: SsrfPolicy,
+    /// Optional path to a PEM CA certificate bundle trusted for outbound TLS requests.
+    pub extra_ca_certs_path: Option<PathBuf>,
+    /// Optional in-memory PEM CA certificate bundles trusted for outbound TLS requests.
+    pub extra_ca_certs_pem: Vec<Vec<u8>>,
+    /// Proxy routing policy (`Env`, `Explicit`, or `Disabled`) for outbound HTTP requests.
+    pub outbound_proxy: ProxyMode,
 }
 
 impl fmt::Debug for ServerConfig {
@@ -159,11 +172,27 @@ impl fmt::Debug for ServerConfig {
             .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("worker_poll_interval", &self.worker_poll_interval)
             .field("worker_lease_timeout_secs", &self.worker_lease_timeout_secs)
+            .field("encryption_keyring", &self.encryption_keyring)
+            .field("ssrf_policy", &self.ssrf_policy)
+            .field("extra_ca_certs_path", &self.extra_ca_certs_path)
+            .field("extra_ca_certs_pem_count", &self.extra_ca_certs_pem.len())
+            .field("outbound_proxy", &self.outbound_proxy)
             .finish()
     }
 }
 
 impl ServerConfig {
+    /// Builds the base [`OutboundHttpConfig`] shared across outbound SCM, OIDC, and webhook clients.
+    pub fn outbound_http_config(&self) -> OutboundHttpConfig {
+        OutboundHttpConfig {
+            ssrf_policy: self.ssrf_policy.clone(),
+            extra_ca_certs_pem: self.extra_ca_certs_pem.clone(),
+            extra_ca_certs_path: self.extra_ca_certs_path.clone(),
+            proxy: self.outbound_proxy.clone(),
+            ..OutboundHttpConfig::default()
+        }
+    }
+
     /// Constructs a [`ServerConfig`] with standard defaults for the given database URL.
     pub fn with_defaults(database_url: impl Into<String>) -> Self {
         Self {
@@ -191,6 +220,11 @@ impl ServerConfig {
             max_ingestion_bytes: DEFAULT_MAX_INGESTION_BYTES,
             worker_poll_interval: Duration::from_millis(DEFAULT_WORKER_POLL_INTERVAL_MS),
             worker_lease_timeout_secs: DEFAULT_WORKER_LEASE_TIMEOUT_SECS,
+            encryption_keyring: None,
+            ssrf_policy: SsrfPolicy::new(),
+            extra_ca_certs_path: None,
+            extra_ca_certs_pem: Vec::new(),
+            outbound_proxy: ProxyMode::Env,
         }
     }
 }

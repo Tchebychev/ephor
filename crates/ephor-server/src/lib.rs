@@ -12,6 +12,7 @@ pub mod crypto;
 pub mod db;
 pub mod error;
 pub mod ingestion;
+pub mod integrations;
 pub mod middleware;
 pub mod net;
 pub mod openapi;
