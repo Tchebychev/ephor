@@ -1,0 +1,401 @@
+//! Reusable black-box integration test harness backed by ephemeral PostgreSQL databases.
+
+use std::net::SocketAddr;
+use std::str::FromStr;
+
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{Connection, PgConnection, PgPool};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::app;
+use crate::config::{DEFAULT_BOOTSTRAP_ORG_NAME, DEFAULT_BOOTSTRAP_ORG_SLUG};
+use crate::db::{self, Organization};
+use crate::state::AppState;
+
+/// Environment variable pointing to an administrative PostgreSQL connection URL
+/// used to create and drop ephemeral `ephor_test_<uuid>` databases.
+pub const ENV_TEST_DATABASE_URL: &str = "EPHOR_TEST_DATABASE_URL";
+
+/// Environment variable that, when set to `1` or `true`, turns missing
+/// `EPHOR_TEST_DATABASE_URL` into a hard test failure instead of a clean skip.
+pub const ENV_REQUIRE_POSTGRES: &str = "EPHOR_REQUIRE_POSTGRES";
+
+/// Handle to an isolated ephemeral PostgreSQL database (`ephor_test_<uuid>`).
+///
+/// Dropping `TestDb` automatically drops the ephemeral database if [`Self::cleanup`]
+/// was not called explicitly.
+#[derive(Debug)]
+pub struct TestDb {
+    admin_url: String,
+    database_name: String,
+    database_url: String,
+    pool: Option<PgPool>,
+    cleaned_up: bool,
+}
+
+impl TestDb {
+    /// Creates an empty ephemeral PostgreSQL database when `EPHOR_TEST_DATABASE_URL` is set.
+    ///
+    /// Returns `None` to cleanly skip Postgres-dependent tests when `EPHOR_TEST_DATABASE_URL`
+    /// is unset, unless `EPHOR_REQUIRE_POSTGRES=1` (or `true`), in which case it panics loudly.
+    pub async fn connect_or_skip() -> Option<Self> {
+        let admin_url = resolve_admin_database_url()?;
+        Some(Self::create_with_admin_url(&admin_url).await)
+    }
+
+    /// Creates an ephemeral PostgreSQL database and applies all embedded migrations.
+    pub async fn with_migrations() -> Option<Self> {
+        let db = Self::connect_or_skip().await?;
+        db::run_migrations(db.pool())
+            .await
+            .expect("embedded migrations must succeed on fresh ephemeral database");
+        Some(db)
+    }
+
+    async fn create_with_admin_url(admin_url: &str) -> Self {
+        let database_name = format!("ephor_test_{}", Uuid::new_v4().simple());
+        assert_safe_identifier(&database_name);
+
+        let admin_opts = PgConnectOptions::from_str(admin_url)
+            .expect("EPHOR_TEST_DATABASE_URL must be a valid PostgreSQL connection string");
+
+        let mut admin_conn = PgConnection::connect_with(&admin_opts)
+            .await
+            .expect("failed to connect to admin PostgreSQL instance");
+
+        let create_sql = format!("CREATE DATABASE \"{database_name}\"");
+        sqlx::query(sqlx::AssertSqlSafe(create_sql))
+            .execute(&mut admin_conn)
+            .await
+            .expect("failed to create ephemeral test database");
+        let _ = admin_conn.close().await;
+
+        let db_opts = admin_opts.database(&database_name);
+        let pool = PgPoolOptions::new()
+            .max_connections(8)
+            .connect_with(db_opts)
+            .await
+            .expect("failed to connect pool to ephemeral test database");
+
+        let database_url = replace_database_in_url(admin_url, &database_name);
+
+        Self {
+            admin_url: admin_url.to_string(),
+            database_name,
+            database_url,
+            pool: Some(pool),
+            cleaned_up: false,
+        }
+    }
+
+    /// Returns the live [`PgPool`] bound to this ephemeral database.
+    pub fn pool(&self) -> &PgPool {
+        self.pool
+            .as_ref()
+            .expect("TestDb pool accessed after cleanup")
+    }
+
+    /// Returns the ephemeral database name (`ephor_test_<uuid>`).
+    pub fn database_name(&self) -> &str {
+        &self.database_name
+    }
+
+    /// Returns a PostgreSQL connection URL pointing directly to this ephemeral database.
+    pub fn database_url(&self) -> &str {
+        &self.database_url
+    }
+
+    /// Closes the connection pool and drops the ephemeral database immediately.
+    pub async fn cleanup(mut self) {
+        self.cleanup_async().await;
+    }
+
+    async fn cleanup_async(&mut self) {
+        if self.cleaned_up {
+            return;
+        }
+        self.cleaned_up = true;
+
+        if let Some(pool) = self.pool.take() {
+            pool.close().await;
+        }
+
+        if let Err(err) = drop_database(&self.admin_url, &self.database_name).await {
+            eprintln!(
+                "warning: failed to drop ephemeral test database `{}`: {err}",
+                self.database_name
+            );
+        }
+    }
+}
+
+impl Drop for TestDb {
+    fn drop(&mut self) {
+        if self.cleaned_up {
+            return;
+        }
+        self.cleaned_up = true;
+        drop(self.pool.take());
+
+        let admin_url = self.admin_url.clone();
+        let database_name = self.database_name.clone();
+
+        // Run cleanup on a dedicated thread with its own lightweight runtime so
+        // synchronous Drop works safely even when invoked from inside a Tokio test.
+        let handle = std::thread::spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            let _ = rt.block_on(drop_database(&admin_url, &database_name));
+        });
+        let _ = handle.join();
+    }
+}
+
+/// Configuration options for spawning a black-box [`TestServer`].
+#[derive(Debug, Clone)]
+pub struct TestServerOptions {
+    /// Mount the vendored Swagger UI at `/api/v1/docs`.
+    pub enable_swagger_ui: bool,
+    /// Slug of the bootstrapped default `Organization`.
+    pub bootstrap_org_slug: String,
+    /// Display name of the bootstrapped default `Organization`.
+    pub bootstrap_org_name: String,
+}
+
+impl Default for TestServerOptions {
+    fn default() -> Self {
+        Self {
+            enable_swagger_ui: false,
+            bootstrap_org_slug: DEFAULT_BOOTSTRAP_ORG_SLUG.to_string(),
+            bootstrap_org_name: DEFAULT_BOOTSTRAP_ORG_NAME.to_string(),
+        }
+    }
+}
+
+/// Reusable black-box integration test server: real `axum` HTTP server bound to `127.0.0.1:0`
+/// backed by an isolated ephemeral PostgreSQL database with embedded migrations applied.
+#[derive(Debug)]
+pub struct TestServer {
+    db: Option<TestDb>,
+    addr: SocketAddr,
+    base_url: String,
+    default_organization: Organization,
+    shutdown: CancellationToken,
+    server_task: Option<JoinHandle<()>>,
+}
+
+impl TestServer {
+    /// Spawns a [`TestServer`] with default options, or returns `None` to skip when
+    /// `EPHOR_TEST_DATABASE_URL` is unset (and `EPHOR_REQUIRE_POSTGRES` is not set).
+    pub async fn spawn() -> Option<Self> {
+        Self::spawn_with_options(TestServerOptions::default()).await
+    }
+
+    /// Spawns a [`TestServer`] with custom [`TestServerOptions`].
+    pub async fn spawn_with_options(options: TestServerOptions) -> Option<Self> {
+        let db = TestDb::with_migrations().await?;
+        let default_organization = db::bootstrap_default_organization(
+            db.pool(),
+            &options.bootstrap_org_slug,
+            &options.bootstrap_org_name,
+        )
+        .await
+        .expect("default organization bootstrap must succeed");
+
+        let state = AppState::new(
+            db.pool().clone(),
+            default_organization.clone(),
+            options.enable_swagger_ui,
+        );
+        let router = app::build_router(state);
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("failed to bind ephemeral loopback port");
+        let addr = listener
+            .local_addr()
+            .expect("bound listener must have local address");
+        let base_url = format!("http://{addr}");
+
+        let shutdown = CancellationToken::new();
+        let shutdown_signal = shutdown.clone();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    shutdown_signal.cancelled().await;
+                })
+                .await;
+        });
+
+        Some(Self {
+            db: Some(db),
+            addr,
+            base_url,
+            default_organization,
+            shutdown,
+            server_task: Some(server_task),
+        })
+    }
+
+    /// Returns the base HTTP URL (`http://127.0.0.1:<port>`).
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// Returns the bound loopback socket address.
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Returns the live PostgreSQL connection pool for this test server.
+    pub fn pool(&self) -> &PgPool {
+        self.db
+            .as_ref()
+            .expect("TestServer accessed after shutdown")
+            .pool()
+    }
+
+    /// Returns the PostgreSQL connection URL for this test server's ephemeral database.
+    pub fn database_url(&self) -> &str {
+        self.db
+            .as_ref()
+            .expect("TestServer accessed after shutdown")
+            .database_url()
+    }
+
+    /// Returns the bootstrapped default `Organization`.
+    pub fn default_organization(&self) -> &Organization {
+        &self.default_organization
+    }
+
+    /// Gracefully stops the HTTP server and drops the ephemeral PostgreSQL database.
+    pub async fn shutdown(mut self) {
+        self.shutdown.cancel();
+        if let Some(task) = self.server_task.take() {
+            let _ = task.await;
+        }
+        if let Some(db) = self.db.take() {
+            db.cleanup().await;
+        }
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+        if let Some(task) = self.server_task.take() {
+            task.abort();
+        }
+        // Dropping `self.db` triggers ephemeral database teardown automatically.
+        drop(self.db.take());
+    }
+}
+
+fn resolve_admin_database_url() -> Option<String> {
+    let url = std::env::var(ENV_TEST_DATABASE_URL)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+
+    if url.is_some() {
+        return url;
+    }
+
+    let require_pg = std::env::var(ENV_REQUIRE_POSTGRES).is_ok_and(|val| {
+        matches!(
+            val.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        )
+    });
+
+    assert!(
+        !require_pg,
+        "{ENV_REQUIRE_POSTGRES} is set, but {ENV_TEST_DATABASE_URL} is unset or empty"
+    );
+
+    eprintln!("skipping Postgres integration test: {ENV_TEST_DATABASE_URL} is not set");
+    None
+}
+
+async fn drop_database(admin_url: &str, database_name: &str) -> Result<(), sqlx::Error> {
+    assert_safe_identifier(database_name);
+    let admin_opts = PgConnectOptions::from_str(admin_url)?;
+    let mut admin_conn = PgConnection::connect_with(&admin_opts).await?;
+    let sql = format!("DROP DATABASE IF EXISTS \"{database_name}\" WITH (FORCE)");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&mut admin_conn)
+        .await?;
+    admin_conn.close().await?;
+    Ok(())
+}
+
+fn assert_safe_identifier(name: &str) {
+    assert!(
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+        "unsafe PostgreSQL identifier: {name}"
+    );
+}
+
+/// Replaces the database path segment in a `postgres://` or `postgresql://` URL
+/// while preserving credentials, host/port, and query parameters.
+fn replace_database_in_url(admin_url: &str, db_name: &str) -> String {
+    let (base_and_path, query) = match admin_url.split_once('?') {
+        Some((left, right)) => (left, Some(right)),
+        None => (admin_url, None),
+    };
+
+    let replaced = if let Some(scheme_end) = base_and_path.find("://") {
+        let authority_start = scheme_end + 3;
+        match base_and_path[authority_start..].find('/') {
+            Some(rel_slash) => {
+                let prefix = &base_and_path[..authority_start + rel_slash];
+                format!("{prefix}/{db_name}")
+            }
+            None => format!("{base_and_path}/{db_name}"),
+        }
+    } else {
+        format!("{base_and_path}/{db_name}")
+    };
+
+    match query {
+        Some(q) => format!("{replaced}?{q}"),
+        None => replaced,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::replace_database_in_url;
+
+    #[test]
+    fn replaces_database_segment_preserving_query_params() {
+        assert_eq!(
+            replace_database_in_url(
+                "postgres://postgres@127.0.0.1:54329/postgres",
+                "ephor_test_1"
+            ),
+            "postgres://postgres@127.0.0.1:54329/ephor_test_1"
+        );
+        assert_eq!(
+            replace_database_in_url(
+                "postgresql://user:pass@localhost:5432/postgres?sslmode=disable",
+                "ephor_test_2"
+            ),
+            "postgresql://user:pass@localhost:5432/ephor_test_2?sslmode=disable"
+        );
+        assert_eq!(
+            replace_database_in_url("postgres://postgres@127.0.0.1:54329", "ephor_test_3"),
+            "postgres://postgres@127.0.0.1:54329/ephor_test_3"
+        );
+    }
+}
