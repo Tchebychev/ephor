@@ -16,7 +16,7 @@ use crate::config::{
 };
 use crate::crypto::KeyRing;
 use crate::db::Organization;
-use crate::error::{ApiResult, ServerError, ServerResult};
+use crate::error::{ServerError, ServerResult};
 use crate::net::{OutboundHttpClient, OutboundHttpConfig, ProxyMode, RedirectMode, SsrfPolicy};
 
 /// Shared state cloned across HTTP request handlers.
@@ -46,7 +46,7 @@ pub struct AppState {
     pub public_base_url: Option<String>,
     /// Optional directory containing the built Web Console SPA assets.
     pub web_dir: Option<PathBuf>,
-    /// Optional rotatable AEAD encryption keyring for SSO/integration secrets.
+    /// Optional rotatable AEAD encryption keyring for SSO/LDAP/integration secrets.
     pub keyring: Option<Arc<KeyRing>>,
     /// SSRF-hardened, air-gapped `rustls` outbound HTTP client for OIDC/SCM/webhook calls.
     pub outbound_http: Arc<OutboundHttpClient>,
@@ -183,14 +183,20 @@ impl AppState {
         }
     }
 
-    /// Resolves currently active authentication modes including enabled PostgreSQL OIDC providers.
-    pub async fn resolve_auth_modes(&self) -> ApiResult<AuthModeStatus> {
-        let oidc_enabled = crate::auth::oidc::has_enabled_oidc_provider(&self.pool).await?;
-        Ok(AuthModeStatus {
-            local_auth_enabled: self.local_auth.local_auth_enabled,
-            break_glass_enabled: self.local_auth.break_glass_enabled,
-            oidc_enabled,
-            ldap_enabled: false,
-        })
+    /// Dynamically resolves active authentication modes including enabled DB-backed OIDC and LDAP providers.
+    pub async fn resolve_auth_modes(&self) -> AuthModeStatus {
+        let mut status = self.auth_modes();
+        if let Ok(oidc_enabled) = crate::auth::oidc::has_enabled_oidc_provider(&self.pool).await {
+            status.oidc_enabled = oidc_enabled;
+        }
+        if let Ok(ldap_enabled) = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM ldap_providers WHERE enabled = TRUE)",
+        )
+        .fetch_one(&self.pool)
+        .await
+        {
+            status.ldap_enabled = ldap_enabled;
+        }
+        status
     }
 }

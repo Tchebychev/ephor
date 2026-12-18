@@ -16,10 +16,14 @@ export function OidcLoginButtons({ authModes }: AuthExtensionProps) {
   );
 
   if (oidcProviders.length === 0) {
-    return null;
+    return (
+      <div style={{ fontSize: 12.5, color: "var(--text-muted)", textAlign: "center", padding: 8 }}>
+        {providersQuery.isLoading
+          ? "Chargement des fournisseurs SSO…"
+          : "Aucun fournisseur OIDC actif."}
+      </div>
+    );
   }
-
-  const showLocalDivider = authModes.local_auth_enabled || authModes.break_glass_enabled;
 
   function startOidcLogin(loginUrl: string) {
     const currentPath =
@@ -55,23 +59,6 @@ export function OidcLoginButtons({ authModes }: AuthExtensionProps) {
           Se connecter avec {provider.display_name}
         </button>
       ))}
-
-      {showLocalDivider && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 10,
-            margin: "6px 0 2px",
-            fontSize: 11,
-            color: "var(--text-dim)",
-          }}
-        >
-          <span style={{ flex: 1, height: 1, background: "var(--border-subtle)" }} />
-          <span>ou compte local</span>
-          <span style={{ flex: 1, height: 1, background: "var(--border-subtle)" }} />
-        </div>
-      )}
     </div>
   );
 }

@@ -17,6 +17,7 @@ export function LoginPage({ onAuthenticated, theme, onToggleTheme }: LoginPagePr
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [selectedTab, setSelectedTab] = useState<string>("local");
 
   const authModesQuery = useQuery({
     queryKey: ["auth-modes"],
@@ -32,6 +33,18 @@ export function LoginPage({ onAuthenticated, theme, onToggleTheme }: LoginPagePr
 
   const activeExtensions = AUTH_PROVIDER_EXTENSIONS.filter((ext) => ext.isEnabled(authModes));
   const showLocalForm = authModes.local_auth_enabled || authModes.break_glass_enabled;
+
+  // Separate button-style SSO extensions (e.g. OIDC) from credential-form tab extensions (e.g. LDAP)
+  // while keeping all registered AUTH_PROVIDER_EXTENSIONS composable alongside Local.
+  const tabIds: { id: string; label: string }[] = [
+    ...(showLocalForm ? [{ id: "local", label: "Local" }] : []),
+    ...activeExtensions.map((ext) => ({ id: ext.id, label: ext.label })),
+  ];
+  const effectiveTab =
+    tabIds.some((t) => t.id === selectedTab)
+      ? selectedTab
+      : (tabIds[0]?.id ?? "local");
+  const activeExtForTab = activeExtensions.find((ext) => ext.id === effectiveTab) ?? null;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -119,23 +132,54 @@ export function LoginPage({ onAuthenticated, theme, onToggleTheme }: LoginPagePr
           </div>
         </div>
 
-        {/* Extension slot for Wave 6 SSO (#59) & LDAP (#60) providers */}
-        {activeExtensions.length > 0 && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 16 }}>
-            {activeExtensions.map((ext) => {
-              const ExtComponent = ext.component;
+        {/* Mode switcher tabs when external providers (SSO #59 / LDAP #60) coexist with Local */}
+        {tabIds.length > 1 && (
+          <div
+            role="tablist"
+            data-testid="login-mode-tabs"
+            style={{
+              display: "flex",
+              gap: 6,
+              marginBottom: 16,
+              padding: 4,
+              background: "var(--bg-canvas)",
+              border: "1px solid var(--border-subtle)",
+              borderRadius: 8,
+            }}
+          >
+            {tabIds.map((tab) => {
+              const isSelected = effectiveTab === tab.id;
               return (
-                <ExtComponent
-                  key={ext.id}
-                  authModes={authModes}
-                  onAuthenticated={onAuthenticated}
-                />
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  data-testid={`login-tab-${tab.id}`}
+                  className={`cc-chip ${isSelected ? "cc-chip-active" : ""}`}
+                  onClick={() => {
+                    setSelectedTab(tab.id);
+                    setError(null);
+                  }}
+                  style={{ flex: 1, justifyContent: "center" }}
+                >
+                  {tab.label}
+                </button>
               );
             })}
           </div>
         )}
 
-        {showLocalForm && (
+        {activeExtForTab && (
+          <div style={{ marginBottom: 4 }}>
+            <activeExtForTab.component
+              authModes={authModes}
+              onAuthenticated={onAuthenticated}
+            />
+          </div>
+        )}
+
+        {showLocalForm && effectiveTab === "local" && (
           <form onSubmit={(e) => void handleSubmit(e)} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             {!authModes.local_auth_enabled && authModes.break_glass_enabled && (
               <div
