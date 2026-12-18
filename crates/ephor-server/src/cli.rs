@@ -247,11 +247,11 @@ pub struct ServeArgs {
     )]
     pub worker_lease_timeout_secs: i64,
 
-    /// Optional active AEAD encryption key (`[key_id:]<base64-32-bytes>`) for integration secrets.
+    /// Optional active AEAD encryption key (`[key_id:]<base64-32-bytes>`) for integration & SSO/LDAP secrets.
     #[arg(long, env = "EPHOR_ENCRYPTION_KEY")]
     pub encryption_key: Option<String>,
 
-    /// Optional comma-separated AEAD encryption/decryption keys (`v2:<b64>,v1:<b64>`).
+    /// Optional comma-separated AEAD encryption/decryption keys (`v2:<b64>,v1:<b64>`) for rotation.
     #[arg(long, env = "EPHOR_ENCRYPTION_KEYS")]
     pub encryption_keys: Option<String>,
 

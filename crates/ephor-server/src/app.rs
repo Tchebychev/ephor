@@ -91,6 +91,7 @@ fn api_v1_router() -> Router<AppState> {
         .route("/api/v1/auth/login", post(routes::auth::login))
         .route("/api/v1/auth/logout", post(routes::auth::logout))
         .route("/api/v1/auth/me", get(routes::auth::me))
+        .merge(oidc_router())
         .merge(ldap_router())
         .route(
             "/api/v1/organizations",
@@ -261,6 +262,32 @@ fn gitlab_router() -> Router<AppState> {
         .route(
             "/api/v1/webhooks/gitlab/{connection_id}",
             post(routes::gitlab::receive_gitlab_webhook),
+        )
+}
+
+fn oidc_router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/auth/providers",
+            get(routes::oidc::list_public_auth_providers),
+        )
+        .route(
+            "/api/v1/auth/oidc/{slug}/login",
+            get(routes::oidc::oidc_login),
+        )
+        .route(
+            "/api/v1/auth/oidc/{slug}/callback",
+            get(routes::oidc::oidc_callback),
+        )
+        .route(
+            "/api/v1/organizations/{org}/auth/oidc",
+            get(routes::oidc::list_oidc_providers).post(routes::oidc::create_oidc_provider),
+        )
+        .route(
+            "/api/v1/organizations/{org}/auth/oidc/{provider}",
+            get(routes::oidc::get_oidc_provider)
+                .put(routes::oidc::update_oidc_provider)
+                .delete(routes::oidc::delete_oidc_provider),
         )
 }
 

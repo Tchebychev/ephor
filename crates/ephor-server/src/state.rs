@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 
+use crate::auth::oidc::{OidcCache, DEFAULT_JWKS_MIN_REFRESH_INTERVAL};
 use crate::auth::rate_limit::LoginRateLimiter;
 use crate::auth::{AuthModeStatus, LocalAuthProvider};
 use crate::config::{
@@ -44,12 +45,16 @@ pub struct AppState {
     pub session_sliding_ttl: Duration,
     /// Hard maximum session duration.
     pub session_absolute_ttl: Duration,
-    /// Optional canonical public base URL for CSRF `Origin` checks and SCM/webhook deep links.
+    /// Optional canonical public base URL for CSRF `Origin` checks, OIDC callbacks, and SCM/webhook deep links.
     pub public_base_url: Option<String>,
     /// Optional directory containing the built Web Console SPA assets.
     pub web_dir: Option<PathBuf>,
-    /// Optional rotatable AEAD encryption keyring for encrypting/signing integration secrets.
+    /// Optional rotatable AEAD encryption keyring for SSO/LDAP/webhook integration secrets.
     pub keyring: Option<Arc<KeyRing>>,
+    /// SSRF-hardened, air-gapped `rustls` outbound HTTP client for OIDC/SCM calls.
+    pub outbound_http: Arc<OutboundHttpClient>,
+    /// Bounded in-memory OIDC Discovery & JWKS cache with rate-limited unknown-`kid` re-fetch.
+    pub oidc_cache: Arc<OidcCache>,
     /// SSRF-hardened `rustls` outbound HTTP client (`RedirectMode::None`) used for webhooks.
     pub webhook_http_client: Arc<OutboundHttpClient>,
     /// Default maximum delivery attempts for queued outbound webhooks before `dead_letter`.
@@ -70,9 +75,36 @@ impl AppState {
         pool: PgPool,
         default_organization: Organization,
     ) -> ServerResult<Self> {
-        let webhook_http_client = Arc::new(config.build_webhook_http_client()?);
-        let github = GitHubRuntime::from_server_config(config)?;
-        Ok(Self {
+        let http_client = Arc::new(config.build_webhook_http_client()?);
+        Ok(Self::from_config_with_clients(
+            config,
+            pool,
+            default_organization,
+            http_client,
+            Arc::new(OidcCache::new(DEFAULT_JWKS_MIN_REFRESH_INTERVAL)),
+        ))
+    }
+
+    /// Constructs [`AppState`] from a [`ServerConfig`], live pool, and bootstrapped default org.
+    pub fn from_config(
+        config: &ServerConfig,
+        pool: PgPool,
+        default_organization: Organization,
+    ) -> Self {
+        Self::try_from_config(config, pool, default_organization)
+            .expect("ServerConfig outbound HTTP client must be valid")
+    }
+
+    /// Constructs [`AppState`] with explicitly injected [`OutboundHttpClient`] and [`OidcCache`].
+    pub fn from_config_with_clients(
+        config: &ServerConfig,
+        pool: PgPool,
+        default_organization: Organization,
+        outbound_http: Arc<OutboundHttpClient>,
+        oidc_cache: Arc<OidcCache>,
+    ) -> Self {
+        let github = GitHubRuntime::from_server_config(config).unwrap_or_default();
+        Self {
             pool,
             enable_swagger_ui: config.enable_swagger_ui,
             max_body_bytes: config.max_body_bytes,
@@ -92,27 +124,19 @@ impl AppState {
             public_base_url: config.public_base_url.clone(),
             web_dir: config.web_dir.clone(),
             keyring: config.keyring.clone().map(Arc::new),
-            webhook_http_client,
+            outbound_http: Arc::clone(&outbound_http),
+            oidc_cache,
+            webhook_http_client: outbound_http,
             webhook_max_attempts: config.webhook_max_attempts.max(1),
             github,
             outbound_http_base: config.outbound_http_config(),
             jwks_cache: JwksCache::new(),
-        })
-    }
-
-    /// Constructs [`AppState`] from a [`ServerConfig`], live pool, and bootstrapped default org.
-    pub fn from_config(
-        config: &ServerConfig,
-        pool: PgPool,
-        default_organization: Organization,
-    ) -> Self {
-        Self::try_from_config(config, pool, default_organization)
-            .expect("ServerConfig outbound HTTP client must be valid")
+        }
     }
 
     /// Constructs [`AppState`] with standard defaults for programmatic callers and tests.
     pub fn new(pool: PgPool, default_organization: Organization, enable_swagger_ui: bool) -> Self {
-        let webhook_http_client = Arc::new(
+        let http_client = Arc::new(
             OutboundHttpClient::new(
                 OutboundHttpConfig::default().with_redirect_mode(RedirectMode::None),
             )
@@ -138,7 +162,9 @@ impl AppState {
             public_base_url: None,
             web_dir: None,
             keyring: None,
-            webhook_http_client,
+            outbound_http: Arc::clone(&http_client),
+            oidc_cache: Arc::new(OidcCache::new(DEFAULT_JWKS_MIN_REFRESH_INTERVAL)),
+            webhook_http_client: http_client,
             webhook_max_attempts: DEFAULT_WEBHOOK_MAX_ATTEMPTS,
             github: GitHubRuntime::default(),
             outbound_http_base: OutboundHttpConfig::default(),
@@ -153,7 +179,21 @@ impl AppState {
         self
     }
 
-    /// Returns the static authentication modes snapshot.
+    /// Replaces the outbound OIDC/integration [`OutboundHttpClient`].
+    #[must_use]
+    pub fn with_outbound_http_client(mut self, client: OutboundHttpClient) -> Self {
+        self.outbound_http = Arc::new(client);
+        self
+    }
+
+    /// Replaces the [`OidcCache`] (e.g. for custom JWKS refresh cooldown intervals in tests).
+    #[must_use]
+    pub fn with_oidc_cache(mut self, cache: OidcCache) -> Self {
+        self.oidc_cache = Arc::new(cache);
+        self
+    }
+
+    /// Returns static synchronous auth mode flags (prefer [`Self::resolve_auth_modes`] for live DB state).
     pub fn auth_modes(&self) -> AuthModeStatus {
         AuthModeStatus {
             local_auth_enabled: self.local_auth.local_auth_enabled,
@@ -163,9 +203,12 @@ impl AppState {
         }
     }
 
-    /// Dynamically resolves active authentication modes including enabled DB-backed providers.
+    /// Dynamically resolves active authentication modes including enabled DB-backed OIDC and LDAP providers.
     pub async fn resolve_auth_modes(&self) -> AuthModeStatus {
         let mut status = self.auth_modes();
+        if let Ok(oidc_enabled) = crate::auth::oidc::has_enabled_oidc_provider(&self.pool).await {
+            status.oidc_enabled = oidc_enabled;
+        }
         if let Ok(ldap_enabled) = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM ldap_providers WHERE enabled = TRUE)",
         )

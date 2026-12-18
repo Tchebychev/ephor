@@ -40,6 +40,9 @@ async fn concurrent_migrations_succeed_idempotently_via_advisory_lock() {
         "alert_events",
         "triage_decisions",
         "encrypted_secrets",
+        "oidc_providers",
+        "oidc_auth_states",
+        "ldap_providers",
         "outbound_webhooks",
         "webhook_deliveries",
     ];

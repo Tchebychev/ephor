@@ -6,6 +6,7 @@ pub mod auth;
 pub mod github;
 pub mod gitlab;
 pub mod ldap;
+pub mod oidc;
 pub mod organizations;
 pub mod projects;
 pub mod scans;

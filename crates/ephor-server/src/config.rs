@@ -131,7 +131,7 @@ pub struct ServerConfig {
     pub worker_lease_timeout_secs: i64,
     /// Optional rotatable AEAD encryption keyring (`EPHOR_ENCRYPTION_KEY` / `EPHOR_ENCRYPTION_KEYS`) for storing & signing integration secrets.
     pub keyring: Option<KeyRing>,
-    /// Outbound HTTP SSRF policy applied to webhooks, SCM, and OIDC/JWKS integrations.
+    /// Outbound HTTP SSRF policy applied to OIDC/JWKS, webhooks, SCM, and external integrations.
     pub outbound_ssrf_policy: SsrfPolicy,
     /// Optional path to a PEM CA bundle file trusted by outbound TLS clients.
     pub outbound_ca_cert_path: Option<PathBuf>,
