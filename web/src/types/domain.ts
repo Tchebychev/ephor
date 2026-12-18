@@ -19,6 +19,7 @@ export type AuthModeStatus = components["schemas"]["AuthModeStatus"];
 export type CreateApiTokenRequest = components["schemas"]["CreateApiTokenRequest"];
 export type CreateGitHubInstallationRequest =
   components["schemas"]["CreateGitHubInstallationRequest"];
+export type CreateLdapProviderRequest = components["schemas"]["CreateLdapProviderRequest"];
 export type CreateLocalUserRequest = components["schemas"]["CreateLocalUserRequest"];
 export type CreateOrganizationRequest = components["schemas"]["CreateOrganizationRequest"];
 export type CreateProjectRequest = components["schemas"]["CreateProjectRequest"];
@@ -33,10 +34,16 @@ export type ImportGitHubRepositoriesRequest =
   components["schemas"]["ImportGitHubRepositoriesRequest"];
 export type ImportGitHubRepositoriesResponse =
   components["schemas"]["ImportGitHubRepositoriesResponse"];
+export type LdapGroupMapping = components["schemas"]["LdapGroupMapping"];
+export type LdapLoginRequest = components["schemas"]["LdapLoginRequest"];
+export type LdapProviderResponse = components["schemas"]["LdapProviderResponse"];
+export type LdapTestConnectionResponse = components["schemas"]["LdapTestConnectionResponse"];
+export type LdapTlsMode = components["schemas"]["LdapTlsMode"];
 export type LoginRequest = components["schemas"]["LoginRequest"];
 export type Organization = components["schemas"]["Organization"];
 export type OrganizationMemberResponse = components["schemas"]["OrganizationMemberResponse"];
 export type ProjectResponse = components["schemas"]["ProjectResponse"];
+export type PublicLdapProvider = components["schemas"]["PublicLdapProvider"];
 export type QualityGateOverview = components["schemas"]["QualityGateOverview"];
 export type QualityGateSeverity = components["schemas"]["QualityGateSeverity"];
 export type QualityGateStatus = components["schemas"]["QualityGateStatus"];
@@ -49,6 +56,7 @@ export type UpdateGitHubInstallationRequest =
   components["schemas"]["UpdateGitHubInstallationRequest"];
 export type UpdateGitHubProjectLinkRequest =
   components["schemas"]["UpdateGitHubProjectLinkRequest"];
+export type UpdateLdapProviderRequest = components["schemas"]["UpdateLdapProviderRequest"];
 export type UpdateOrganizationRequest = components["schemas"]["UpdateOrganizationRequest"];
 export type UpdateProjectRequest = components["schemas"]["UpdateProjectRequest"];
 export type UserSummary = components["schemas"]["UserSummary"];

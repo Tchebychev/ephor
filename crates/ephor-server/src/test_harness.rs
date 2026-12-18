@@ -211,8 +211,8 @@ pub struct TestServerOptions {
     pub max_ingestion_bytes: usize,
     /// Start an embedded PostgreSQL `SKIP LOCKED` worker running built-in handlers (`ingest_scan`, `github_pr_feedback`).
     pub run_worker: bool,
-    /// Optional AEAD keyring for encrypting/decrypting integration secrets in black-box tests.
-    pub encryption_keyring: Option<KeyRing>,
+    /// Optional AEAD keyring for integration secret encryption/decryption in tests.
+    pub keyring: Option<KeyRing>,
     /// Optional allowlisted private CIDRs for outbound HTTP requests in tests.
     pub outbound_allowed_cidrs: Vec<String>,
     /// Optional allowlisted exact hosts for outbound HTTP requests in tests.
@@ -250,7 +250,7 @@ impl fmt::Debug for TestServerOptions {
             .field("web_dir", &self.web_dir)
             .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("run_worker", &self.run_worker)
-            .field("encryption_keyring", &self.encryption_keyring)
+            .field("keyring", &self.keyring)
             .field("outbound_allowed_cidrs", &self.outbound_allowed_cidrs)
             .field("outbound_allowed_hosts", &self.outbound_allowed_hosts)
             .field("allow_http_outbound", &self.allow_http_outbound);
@@ -280,7 +280,7 @@ impl Default for TestServerOptions {
             web_dir: None,
             max_ingestion_bytes: DEFAULT_MAX_INGESTION_BYTES,
             run_worker: false,
-            encryption_keyring: None,
+            keyring: None,
             outbound_allowed_cidrs: Vec::new(),
             outbound_allowed_hosts: Vec::new(),
             allow_http_outbound: false,
@@ -355,7 +355,7 @@ impl TestServer {
         cfg.public_base_url = options.public_base_url;
         cfg.web_dir = options.web_dir;
         cfg.max_ingestion_bytes = options.max_ingestion_bytes;
-        cfg.encryption_keyring = options.encryption_keyring;
+        cfg.keyring = options.keyring;
         cfg.outbound_allowed_cidrs = options.outbound_allowed_cidrs;
         cfg.outbound_allowed_hosts = options.outbound_allowed_hosts;
 

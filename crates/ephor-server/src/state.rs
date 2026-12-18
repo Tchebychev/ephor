@@ -13,6 +13,7 @@ use crate::config::{
     DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_INGESTION_BYTES, DEFAULT_SESSION_ABSOLUTE_TTL_SECS,
     DEFAULT_SESSION_SLIDING_TTL_SECS,
 };
+use crate::crypto::KeyRing;
 use crate::db::Organization;
 use crate::integrations::github::GitHubRuntime;
 
@@ -43,6 +44,8 @@ pub struct AppState {
     pub public_base_url: Option<String>,
     /// Optional directory containing the built Web Console SPA assets.
     pub web_dir: Option<PathBuf>,
+    /// Optional AEAD keyring for encrypting/decrypting integration secrets.
+    pub keyring: Option<Arc<KeyRing>>,
     /// Shared GitHub / GHES integration runtime (AEAD keyring, SSRF client config, IAT & JWKS caches).
     pub github: GitHubRuntime,
 }
@@ -54,10 +57,11 @@ impl AppState {
         pool: PgPool,
         default_organization: Organization,
     ) -> Self {
+        let keyring = config.keyring.clone().map(Arc::new);
         let github = GitHubRuntime::from_server_config(config).unwrap_or_else(|err| {
             tracing::warn!(error = %err, "falling back to default GitHubRuntime SSRF policy");
             GitHubRuntime {
-                encryption_keyring: config.encryption_keyring.clone().map(Arc::new),
+                encryption_keyring: keyring.clone(),
                 public_base_url: config.public_base_url.clone(),
                 ..GitHubRuntime::default()
             }
@@ -81,6 +85,7 @@ impl AppState {
             session_absolute_ttl: config.session_absolute_ttl,
             public_base_url: config.public_base_url.clone(),
             web_dir: config.web_dir.clone(),
+            keyring,
             github,
         }
     }
@@ -106,11 +111,12 @@ impl AppState {
             session_absolute_ttl: Duration::from_secs(DEFAULT_SESSION_ABSOLUTE_TTL_SECS),
             public_base_url: None,
             web_dir: None,
+            keyring: None,
             github: GitHubRuntime::default(),
         }
     }
 
-    /// Returns the currently active authentication modes exposed via `/api/v1/auth/modes` & `/me`.
+    /// Returns the static authentication modes snapshot.
     pub fn auth_modes(&self) -> AuthModeStatus {
         AuthModeStatus {
             local_auth_enabled: self.local_auth.local_auth_enabled,
@@ -118,5 +124,19 @@ impl AppState {
             oidc_enabled: false,
             ldap_enabled: false,
         }
+    }
+
+    /// Dynamically resolves active authentication modes including enabled DB-backed providers.
+    pub async fn resolve_auth_modes(&self) -> AuthModeStatus {
+        let mut status = self.auth_modes();
+        if let Ok(ldap_enabled) = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM ldap_providers WHERE enabled = TRUE)",
+        )
+        .fetch_one(&self.pool)
+        .await
+        {
+            status.ldap_enabled = ldap_enabled;
+        }
+        status
     }
 }
