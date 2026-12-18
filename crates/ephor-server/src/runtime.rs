@@ -100,14 +100,14 @@ pub async fn run_server(
 
     let run_result = match config.role {
         Role::Api => {
-            let state = AppState::from_config(&config, pool.clone(), default_org);
+            let state = AppState::try_from_config(&config, pool.clone(), default_org)?;
             serve_http(config.bind, state, shutdown.clone()).await
         }
         Role::Worker => {
             worker::run_worker_loop(pool.clone(), registry, worker_cfg, shutdown.clone()).await
         }
         Role::All => {
-            let state = AppState::from_config(&config, pool.clone(), default_org);
+            let state = AppState::try_from_config(&config, pool.clone(), default_org)?;
             let listener = TcpListener::bind(config.bind).await?;
             let bound_addr = listener.local_addr()?;
             tracing::info!(%bound_addr, "HTTP API listening");

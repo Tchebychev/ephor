@@ -16,14 +16,17 @@ use uuid::Uuid;
 
 use crate::app;
 use crate::auth;
+use crate::auth::oidc::{OidcCache, DEFAULT_JWKS_MIN_REFRESH_INTERVAL};
 use crate::config::{
     ServerConfig, DEFAULT_BOOTSTRAP_ADMIN_NAME, DEFAULT_BOOTSTRAP_ORG_NAME,
     DEFAULT_BOOTSTRAP_ORG_SLUG, DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
     DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS, DEFAULT_MAX_INGESTION_BYTES,
     DEFAULT_SESSION_ABSOLUTE_TTL_SECS, DEFAULT_SESSION_SLIDING_TTL_SECS,
 };
+use crate::crypto::KeyRing;
 use crate::db::{self, Organization};
 use crate::ingestion::register_ingestion_handlers;
+use crate::net::{OutboundHttpClient, OutboundHttpConfig};
 use crate::state::AppState;
 use crate::worker::{run_worker_loop, JobRegistry, WorkerConfig};
 
@@ -209,6 +212,12 @@ pub struct TestServerOptions {
     pub max_ingestion_bytes: usize,
     /// Start an embedded PostgreSQL `SKIP LOCKED` worker running built-in handlers (`ingest_scan`).
     pub run_worker: bool,
+    /// Optional AEAD encryption keyring injected into [`AppState`].
+    pub keyring: Option<KeyRing>,
+    /// Optional custom [`OutboundHttpClient`] (e.g. with test loopback policy and ephemeral CA).
+    pub outbound_http: Option<OutboundHttpClient>,
+    /// Optional override for the minimum cooldown between forced OIDC JWKS refreshes.
+    pub oidc_jwks_min_refresh_interval: Option<Duration>,
 }
 
 impl fmt::Debug for TestServerOptions {
@@ -237,6 +246,12 @@ impl fmt::Debug for TestServerOptions {
             .field("web_dir", &self.web_dir)
             .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("run_worker", &self.run_worker)
+            .field("keyring", &self.keyring)
+            .field("outbound_http", &self.outbound_http.is_some())
+            .field(
+                "oidc_jwks_min_refresh_interval",
+                &self.oidc_jwks_min_refresh_interval,
+            )
             .finish()
     }
 }
@@ -261,6 +276,9 @@ impl Default for TestServerOptions {
             web_dir: None,
             max_ingestion_bytes: DEFAULT_MAX_INGESTION_BYTES,
             run_worker: false,
+            keyring: None,
+            outbound_http: None,
+            oidc_jwks_min_refresh_interval: None,
         }
     }
 }
@@ -286,6 +304,7 @@ impl TestServer {
     }
 
     /// Spawns a [`TestServer`] with custom [`TestServerOptions`].
+    #[allow(clippy::too_many_lines)]
     pub async fn spawn_with_options(options: TestServerOptions) -> Option<Self> {
         let db = TestDb::with_migrations().await?;
         let default_organization = db::bootstrap_default_organization(
@@ -329,8 +348,25 @@ impl TestServer {
         cfg.public_base_url = options.public_base_url;
         cfg.web_dir = options.web_dir;
         cfg.max_ingestion_bytes = options.max_ingestion_bytes;
+        cfg.keyring = options.keyring;
 
-        let state = AppState::from_config(&cfg, db.pool().clone(), default_organization.clone());
+        let outbound_http = Arc::new(options.outbound_http.unwrap_or_else(|| {
+            OutboundHttpClient::new(OutboundHttpConfig::default())
+                .expect("default outbound HTTP client must build")
+        }));
+        let oidc_cache = Arc::new(OidcCache::new(
+            options
+                .oidc_jwks_min_refresh_interval
+                .unwrap_or(DEFAULT_JWKS_MIN_REFRESH_INTERVAL),
+        ));
+
+        let state = AppState::from_config_with_clients(
+            &cfg,
+            db.pool().clone(),
+            default_organization.clone(),
+            outbound_http,
+            oidc_cache,
+        );
         let router = app::build_router(state);
 
         let listener = TcpListener::bind("127.0.0.1:0")
