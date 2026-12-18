@@ -218,7 +218,7 @@ pub struct TestServerOptions {
     /// `gitlab_mr_feedback`).
     pub run_worker: bool,
     /// Optional AEAD keyring for integration secret encryption/decryption in tests.
-    pub encryption_keyring: Option<KeyRing>,
+    pub keyring: Option<KeyRing>,
     /// Optional outbound SSRF policy override for tests talking to local stub servers.
     pub ssrf_policy: Option<SsrfPolicy>,
     /// Optional extra PEM CA bundles trusted by outbound HTTP clients in tests.
@@ -253,7 +253,7 @@ impl fmt::Debug for TestServerOptions {
             .field("web_dir", &self.web_dir)
             .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("run_worker", &self.run_worker)
-            .field("encryption_keyring", &self.encryption_keyring)
+            .field("keyring", &self.keyring)
             .field("ssrf_policy", &self.ssrf_policy)
             .field("extra_ca_certs_pem_count", &self.extra_ca_certs_pem.len())
             .field("outbound_proxy", &self.outbound_proxy)
@@ -281,7 +281,7 @@ impl Default for TestServerOptions {
             web_dir: None,
             max_ingestion_bytes: DEFAULT_MAX_INGESTION_BYTES,
             run_worker: false,
-            encryption_keyring: None,
+            keyring: None,
             ssrf_policy: None,
             extra_ca_certs_pem: Vec::new(),
             outbound_proxy: Some(ProxyMode::Disabled),
@@ -354,7 +354,7 @@ impl TestServer {
         cfg.public_base_url = options.public_base_url;
         cfg.web_dir = options.web_dir;
         cfg.max_ingestion_bytes = options.max_ingestion_bytes;
-        cfg.encryption_keyring = options.encryption_keyring;
+        cfg.keyring = options.keyring;
         if let Some(policy) = options.ssrf_policy {
             cfg.ssrf_policy = policy;
         }
@@ -395,7 +395,7 @@ impl TestServer {
                 )]));
             register_ingestion_handlers_with_hook(&mut registry, post_scan_hook);
             let mut gitlab_ctx = GitLabWorkerContext::new(
-                cfg.encryption_keyring.clone().map(Arc::new),
+                cfg.keyring.clone().map(Arc::new),
                 cfg.outbound_http_config(),
                 cfg.public_base_url
                     .clone()

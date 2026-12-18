@@ -471,23 +471,10 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         .map(str::to_string);
 
     let web_dir = args.web_dir.clone().filter(|p| !p.as_os_str().is_empty());
-
-    let has_encryption_config = args
-        .encryption_key
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
-        || args
-            .encryption_keys
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-    let encryption_keyring = if has_encryption_config {
-        Some(KeyRing::from_config(
-            args.encryption_key.as_deref(),
-            args.encryption_keys.as_deref(),
-        )?)
-    } else {
-        None
-    };
+    let keyring = parse_optional_keyring(
+        args.encryption_key.as_deref(),
+        args.encryption_keys.as_deref(),
+    )?;
 
     let mut ssrf_policy = SsrfPolicy::new();
     if let Some(raw_cidrs) = args.ssrf_allow_cidrs.as_deref() {
@@ -538,10 +525,23 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         max_ingestion_bytes: args.max_ingestion_bytes,
         worker_poll_interval: Duration::from_millis(args.worker_poll_interval_ms.max(10)),
         worker_lease_timeout_secs: args.worker_lease_timeout_secs,
-        encryption_keyring,
+        keyring,
         ssrf_policy,
         extra_ca_certs_path,
         extra_ca_certs_pem: Vec::new(),
         outbound_proxy: ProxyMode::Env,
     })
+}
+
+fn parse_optional_keyring(
+    encryption_key: Option<&str>,
+    encryption_keys: Option<&str>,
+) -> ServerResult<Option<KeyRing>> {
+    let has_config = encryption_key.is_some_and(|s| !s.trim().is_empty())
+        || encryption_keys.is_some_and(|s| !s.trim().is_empty());
+    if has_config {
+        Ok(Some(KeyRing::from_config(encryption_key, encryption_keys)?))
+    } else {
+        Ok(None)
+    }
 }

@@ -917,7 +917,7 @@ pub async fn receive_gitlab_webhook(
         )
     })?;
 
-    let keyring = state.encryption_keyring.as_deref().ok_or_else(|| {
+    let keyring = state.keyring.as_deref().ok_or_else(|| {
         ApiError::internal("encryption keyring missing while verifying GitLab webhook")
     })?;
 
@@ -1134,7 +1134,7 @@ fn to_connection_response(
 }
 
 fn require_keyring(state: &AppState) -> ApiResult<&KeyRing> {
-    state.encryption_keyring.as_deref().ok_or_else(|| {
+    state.keyring.as_deref().ok_or_else(|| {
         ApiError::bad_request(
             "encryption keyring (EPHOR_ENCRYPTION_KEY) must be configured to store integration secrets",
         )

@@ -127,8 +127,8 @@ pub struct ServerConfig {
     pub worker_poll_interval: Duration,
     /// Seconds after which a `running` job whose worker disappeared may be reclaimed.
     pub worker_lease_timeout_secs: i64,
-    /// Optional rotatable AEAD keyring for encrypting/decrypting integration secrets.
-    pub encryption_keyring: Option<KeyRing>,
+    /// Optional AEAD keyring (`EPHOR_ENCRYPTION_KEY` / `EPHOR_ENCRYPTION_KEYS`) for encrypting integration secrets.
+    pub keyring: Option<KeyRing>,
     /// Outbound HTTP SSRF guard policy applied to SCM, OIDC/JWKS, and webhook calls.
     pub ssrf_policy: SsrfPolicy,
     /// Optional path to a PEM CA certificate bundle trusted for outbound TLS requests.
@@ -172,7 +172,7 @@ impl fmt::Debug for ServerConfig {
             .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("worker_poll_interval", &self.worker_poll_interval)
             .field("worker_lease_timeout_secs", &self.worker_lease_timeout_secs)
-            .field("encryption_keyring", &self.encryption_keyring)
+            .field("keyring", &self.keyring)
             .field("ssrf_policy", &self.ssrf_policy)
             .field("extra_ca_certs_path", &self.extra_ca_certs_path)
             .field("extra_ca_certs_pem_count", &self.extra_ca_certs_pem.len())
@@ -220,7 +220,7 @@ impl ServerConfig {
             max_ingestion_bytes: DEFAULT_MAX_INGESTION_BYTES,
             worker_poll_interval: Duration::from_millis(DEFAULT_WORKER_POLL_INTERVAL_MS),
             worker_lease_timeout_secs: DEFAULT_WORKER_LEASE_TIMEOUT_SECS,
-            encryption_keyring: None,
+            keyring: None,
             ssrf_policy: SsrfPolicy::new(),
             extra_ca_certs_path: None,
             extra_ca_certs_pem: Vec::new(),

@@ -45,8 +45,8 @@ pub struct AppState {
     pub public_base_url: Option<String>,
     /// Optional directory containing the built Web Console SPA assets.
     pub web_dir: Option<PathBuf>,
-    /// Optional rotatable AEAD keyring used to encrypt/decrypt integration secrets.
-    pub encryption_keyring: Option<Arc<KeyRing>>,
+    /// Optional AEAD keyring for encrypting/decrypting integration secrets.
+    pub keyring: Option<Arc<KeyRing>>,
     /// Base SSRF-hardened outbound HTTP configuration shared across SCM and OIDC clients.
     pub outbound_http_base: OutboundHttpConfig,
     /// Shared in-memory JWKS cache for GitLab CI OIDC verification.
@@ -79,7 +79,7 @@ impl AppState {
             session_absolute_ttl: config.session_absolute_ttl,
             public_base_url: config.public_base_url.clone(),
             web_dir: config.web_dir.clone(),
-            encryption_keyring: config.encryption_keyring.clone().map(Arc::new),
+            keyring: config.keyring.clone().map(Arc::new),
             outbound_http_base: config.outbound_http_config(),
             jwks_cache: JwksCache::new(),
         }
@@ -106,13 +106,13 @@ impl AppState {
             session_absolute_ttl: Duration::from_secs(DEFAULT_SESSION_ABSOLUTE_TTL_SECS),
             public_base_url: None,
             web_dir: None,
-            encryption_keyring: None,
+            keyring: None,
             outbound_http_base: OutboundHttpConfig::default(),
             jwks_cache: JwksCache::new(),
         }
     }
 
-    /// Returns the currently active authentication modes exposed via `/api/v1/auth/modes` & `/me`.
+    /// Returns the static authentication modes snapshot.
     pub fn auth_modes(&self) -> AuthModeStatus {
         AuthModeStatus {
             local_auth_enabled: self.local_auth.local_auth_enabled,
@@ -120,5 +120,19 @@ impl AppState {
             oidc_enabled: false,
             ldap_enabled: false,
         }
+    }
+
+    /// Dynamically resolves active authentication modes including enabled DB-backed providers.
+    pub async fn resolve_auth_modes(&self) -> AuthModeStatus {
+        let mut status = self.auth_modes();
+        if let Ok(ldap_enabled) = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM ldap_providers WHERE enabled = TRUE)",
+        )
+        .fetch_one(&self.pool)
+        .await
+        {
+            status.ldap_enabled = ldap_enabled;
+        }
+        status
     }
 }

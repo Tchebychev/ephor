@@ -85,6 +85,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/ldap/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Public endpoint listing enabled LDAP providers (non-sensitive metadata for the login screen). */
+        get: operations["list_public_ldap_providers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/ldap/{slug}/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Authenticates a user against an enabled LDAP / Active Directory provider via service bind,
+         *     RFC 4515 escaped user DN lookup, user re-bind, immutable UID identity resolution, dynamic group
+         *     resync, and issues an opaque PostgreSQL session cookie.
+         */
+        post: operations["ldap_login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -237,6 +275,66 @@ export interface paths {
         get: operations["export_audit_logs"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/auth/ldap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists all LDAP providers configured for an `Organization` (`Admin` only). */
+        get: operations["list_ldap_providers"];
+        put?: never;
+        /** Creates a new LDAP / Active Directory authentication provider (`Admin` only). */
+        post: operations["create_ldap_provider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/auth/ldap/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Gets a single LDAP provider configuration (`Admin` only). */
+        get: operations["get_ldap_provider"];
+        /**
+         * Updates an existing LDAP provider (`Admin` only). Preserves the existing encrypted bind password
+         *     when `bind_password` is omitted or empty.
+         */
+        put: operations["update_ldap_provider"];
+        post?: never;
+        /** Deletes an LDAP provider and purges its AEAD-encrypted bind password (`Admin` only). */
+        delete: operations["delete_ldap_provider"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/auth/ldap/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tests live connectivity, TLS verification (`LDAPS`/`StartTLS`), and service bind for an LDAP
+         *     provider (`Admin` only, recorded in `AuditLog`).
+         */
+        post: operations["test_ldap_provider"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1210,6 +1308,43 @@ export interface components {
             /** @description Optional incoming webhook secret (supports Standard Webhooks signing secret or `X-Gitlab-Token`). */
             webhook_secret?: string | null;
         };
+        /** @description Request payload for `POST /api/v1/organizations/{org}/auth/ldap`. */
+        CreateLdapProviderRequest: {
+            /** @description Service account bind DN used to search users. */
+            bind_dn: string;
+            /** @description Service account bind password (immediately encrypted with AEAD `AES-256-GCM`; never returned). */
+            bind_password: string;
+            /** @description Optional private PEM CA certificate bundle trusted by `rustls`. */
+            ca_cert_pem?: string | null;
+            /** @description Human-readable display name shown on the login form and admin panel. */
+            display_name: string;
+            /** @description Display name attribute name (`displayName` by default). */
+            display_name_attribute?: string;
+            /** @description Email attribute name (`mail` by default). */
+            email_attribute?: string;
+            /** @description Whether this provider is active (`true` by default). */
+            enabled?: boolean;
+            /** @description User entry group attribute (`memberOf` by default). */
+            group_attribute?: string;
+            /** @description Optional base DN for secondary group searches (`groupOfNames`/`posixGroup`). */
+            group_base_dn?: string | null;
+            /** @description Optional RFC 4515 filter template for secondary group searches. */
+            group_filter?: string | null;
+            /** @description Dynamic LDAP group -> `Team` / `Organization` role mapping rules. */
+            group_mappings?: components["schemas"]["LdapGroupMapping"][];
+            /** @description Globally unique URL-safe slug used in `/api/v1/auth/ldap/{slug}/login`. */
+            slug: string;
+            /** @description Transport security mode (`ldaps` by default; `starttls` or explicit `insecure_dev_only`). */
+            tls_mode?: components["schemas"]["LdapTlsMode"];
+            /** @description Primary immutable UID attribute (`objectGUID` with automatic `entryUUID` fallback). */
+            uid_attribute?: string;
+            /** @description Directory URL (`ldaps://...` or `ldap://...`). */
+            url: string;
+            /** @description Base DN for user searches. */
+            user_base_dn: string;
+            /** @description RFC 4515 filter template containing `{username}`. */
+            user_filter_template?: string;
+        };
         /** @description Request body for `POST /api/v1/organizations/{org}/users`. */
         CreateLocalUserRequest: {
             /** @description Human-readable display name. */
@@ -1456,6 +1591,99 @@ export interface components {
             /** @description Git branch or ref name (normalized from `refs/heads/...`; defaults to project default branch). */
             ref_name?: string | null;
         };
+        /** @description Mapping rule translating an LDAP group (DN or CN) to an `ephor` `Team` and/or `Organization` role. */
+        LdapGroupMapping: {
+            /** @description LDAP group DN (e.g. `CN=AppSec,OU=Groups,DC=corp,DC=local`) or short CN (e.g. `appsec`). */
+            ldap_group: string;
+            organization_role?: components["schemas"]["RbacRole"] | null;
+            /** @description Optional `Team` slug inside the provider's `Organization`. */
+            team_slug?: string | null;
+        };
+        /** @description Request payload for `POST /api/v1/auth/ldap/{slug}/login`. */
+        LdapLoginRequest: {
+            /** @description User password verified via LDAP re-bind (never persisted or logged). */
+            password: string;
+            /** @description Directory username, `sAMAccountName`, `uid`, or email matched via RFC 4515 escaped filter. */
+            username: string;
+        };
+        /** @description Safe Admin API representation of an LDAP provider (never contains bind password or ciphertext). */
+        LdapProviderResponse: {
+            /** @description Service account bind DN. */
+            bind_dn: string;
+            /** @description Optional custom PEM CA certificate bundle (public X.509 certificates only). */
+            ca_cert_pem?: string | null;
+            /**
+             * Format: date-time
+             * @description Creation timestamp (UTC).
+             */
+            created_at: string;
+            /** @description Human-readable display name. */
+            display_name: string;
+            /** @description Display name attribute name. */
+            display_name_attribute: string;
+            /** @description Email attribute name. */
+            email_attribute: string;
+            /** @description Whether logins via this provider are enabled. */
+            enabled: boolean;
+            /** @description Group membership attribute on user entries. */
+            group_attribute: string;
+            /** @description Optional base DN for secondary group searches. */
+            group_base_dn?: string | null;
+            /** @description Optional filter template for secondary group searches. */
+            group_filter?: string | null;
+            /** @description Dynamic LDAP group -> `Team` / `Organization` role mapping rules. */
+            group_mappings: components["schemas"]["LdapGroupMapping"][];
+            /** @description Always `true` once stored; actual bind password is AEAD-encrypted and never returned. */
+            has_bind_password: boolean;
+            /** @description Whether a custom PEM CA certificate bundle is configured. */
+            has_ca_cert_pem: boolean;
+            /**
+             * Format: uuid
+             * @description Unique provider identifier.
+             */
+            id: string;
+            /**
+             * Format: uuid
+             * @description Owning `Organization` identifier.
+             */
+            organization_id: string;
+            /** @description Unique URL-safe provider slug. */
+            slug: string;
+            /** @description Enforced TLS transport mode (`ldaps`, `starttls`, or `insecure_dev_only`). */
+            tls_mode: components["schemas"]["LdapTlsMode"];
+            /** @description Primary immutable UID attribute (`objectGUID` or `entryUUID`). */
+            uid_attribute: string;
+            /**
+             * Format: date-time
+             * @description Last modification timestamp (UTC).
+             */
+            updated_at: string;
+            /** @description Directory endpoint URL (`ldaps://...` or `ldap://...`). */
+            url: string;
+            /** @description Base DN for user lookup searches. */
+            user_base_dn: string;
+            /** @description RFC 4515 filter template containing `{username}`. */
+            user_filter_template: string;
+        };
+        /** @description Response payload returned by `POST /api/v1/organizations/{org}/auth/ldap/{id}/test`. */
+        LdapTestConnectionResponse: {
+            /**
+             * Format: int64
+             * @description End-to-end connection test latency in milliseconds.
+             */
+            latency_ms: number;
+            /** @description Safe diagnostic message (never includes passwords or secrets). */
+            message: string;
+            /** @description Whether TLS handshake, service bind, and base DN probe succeeded. */
+            ok: boolean;
+            /** @description Effective transport security mode verified during the test. */
+            tls_mode: components["schemas"]["LdapTlsMode"];
+        };
+        /**
+         * @description Transport encryption policy for an LDAP provider.
+         * @enum {string}
+         */
+        LdapTlsMode: "ldaps" | "starttls" | "insecure_dev_only";
         /** @description Request payload for `POST /api/v1/auth/login`. */
         LoginRequest: {
             /** @description User email address. */
@@ -1583,6 +1811,15 @@ export interface components {
             project_slug: string;
             /** @description Highest effective role from direct `project_members` and N:N `team_project_roles`. */
             role: components["schemas"]["RbacRole"];
+        };
+        /** @description Public, non-sensitive summary of an enabled LDAP provider exposed on the login screen. */
+        PublicLdapProvider: {
+            /** @description Human-readable display name shown on the login form. */
+            display_name: string;
+            /** @description Owning `Organization` slug. */
+            organization_slug: string;
+            /** @description Unique provider slug used in `POST /api/v1/auth/ldap/{slug}/login`. */
+            slug: string;
         };
         /** @description Current Quality Gate evaluation summary for the queried scope (PR delta, branch, or org). */
         QualityGateOverview: {
@@ -1893,6 +2130,41 @@ export interface components {
             /** @description Optional rotated incoming webhook secret. */
             webhook_secret?: string | null;
         };
+        /** @description Request payload for `PUT /api/v1/organizations/{org}/auth/ldap/{id}`. */
+        UpdateLdapProviderRequest: {
+            /** @description Updated service account bind DN. */
+            bind_dn: string;
+            /** @description Optional replacement bind password (when omitted or empty, existing encrypted secret is preserved). */
+            bind_password?: string | null;
+            /** @description Optional private PEM CA certificate bundle (empty/omitted clears custom CA). */
+            ca_cert_pem?: string | null;
+            /** @description Updated display name. */
+            display_name: string;
+            /** @description Display name attribute name. */
+            display_name_attribute?: string;
+            /** @description Email attribute name. */
+            email_attribute?: string;
+            /** @description Whether this provider is enabled. */
+            enabled?: boolean;
+            /** @description User entry group attribute. */
+            group_attribute?: string;
+            /** @description Optional base DN for secondary group searches. */
+            group_base_dn?: string | null;
+            /** @description Optional filter template for secondary group searches. */
+            group_filter?: string | null;
+            /** @description Dynamic LDAP group -> `Team` / `Organization` role mapping rules. */
+            group_mappings?: components["schemas"]["LdapGroupMapping"][];
+            /** @description Enforced transport security mode (`ldaps`, `starttls`, or `insecure_dev_only`). */
+            tls_mode?: components["schemas"]["LdapTlsMode"];
+            /** @description Primary immutable UID attribute. */
+            uid_attribute?: string;
+            /** @description Updated directory URL (`ldaps://...` or `ldap://...`). */
+            url: string;
+            /** @description Updated user search base DN. */
+            user_base_dn: string;
+            /** @description RFC 4515 filter template containing `{username}`. */
+            user_filter_template?: string;
+        };
         /** @description Request body for `PATCH /api/v1/organizations/{org}`. */
         UpdateOrganizationRequest: {
             /** @description Updated `Developer` `AcceptedRisk` permission (`Admin` only). */
@@ -2186,6 +2458,98 @@ export interface operations {
             };
             /** @description Alert not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    list_public_ldap_providers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Enabled public LDAP providers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicLdapProvider"][];
+                };
+            };
+        };
+    };
+    ldap_login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Enabled LDAP provider slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LdapLoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Authenticated via LDAP; sets opaque HttpOnly session cookie */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthMeResponse"];
+                };
+            };
+            /** @description Invalid LDAP credentials or inactive user */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description LDAP provider is disabled */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description LDAP provider not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Email already owned by another identity provider (no silent merge) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Too many failed login attempts */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2665,6 +3029,293 @@ export interface operations {
             };
             /** @description Requires organization Admin role */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    list_ldap_providers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configured LDAP providers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LdapProviderResponse"][];
+                };
+            };
+            /** @description Requires Organization Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    create_ldap_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateLdapProviderRequest"];
+            };
+        };
+        responses: {
+            /** @description LDAP provider created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LdapProviderResponse"];
+                };
+            };
+            /** @description Invalid configuration or plaintext LDAP rejected */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires Organization Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description LDAP provider slug already exists */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    get_ldap_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description LDAP provider UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description LDAP provider configuration */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LdapProviderResponse"];
+                };
+            };
+            /** @description Requires Organization Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or LDAP provider not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    update_ldap_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description LDAP provider UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateLdapProviderRequest"];
+            };
+        };
+        responses: {
+            /** @description LDAP provider updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LdapProviderResponse"];
+                };
+            };
+            /** @description Invalid configuration or plaintext LDAP rejected */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires Organization Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or LDAP provider not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    delete_ldap_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description LDAP provider UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description LDAP provider deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires Organization Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or LDAP provider not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    test_ldap_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description LDAP provider UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description LDAP connection test result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LdapTestConnectionResponse"];
+                };
+            };
+            /** @description Encryption key not configured */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires Organization Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or LDAP provider not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
