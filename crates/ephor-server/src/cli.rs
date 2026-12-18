@@ -18,6 +18,8 @@ use crate::config::{
 };
 use crate::crypto::{KeyRing, DEFAULT_ROTATION_BATCH_SIZE};
 use crate::error::{ServerError, ServerResult};
+use crate::net::SsrfPolicy;
+use crate::webhooks::DEFAULT_WEBHOOK_MAX_ATTEMPTS;
 
 /// Top-level CLI parser for the `ephor-server` binary.
 #[derive(Debug, Parser)]
@@ -252,6 +254,43 @@ pub struct ServeArgs {
     /// Optional comma-separated AEAD encryption/decryption keys (`v2:<b64>,v1:<b64>`).
     #[arg(long, env = "EPHOR_ENCRYPTION_KEYS")]
     pub encryption_keys: Option<String>,
+
+    /// Admin SSRF allowlist of private CIDR blocks (e.g. `10.20.0.0/16`).
+    #[arg(
+        long = "outbound-allowed-cidr",
+        env = "EPHOR_OUTBOUND_ALLOWED_CIDRS",
+        value_delimiter = ','
+    )]
+    pub outbound_allowed_cidrs: Vec<String>,
+
+    /// Admin SSRF allowlist of exact hostnames or `host:port` targets (no wildcards).
+    #[arg(
+        long = "outbound-allowed-host",
+        env = "EPHOR_OUTBOUND_ALLOWED_HOSTS",
+        value_delimiter = ','
+    )]
+    pub outbound_allowed_hosts: Vec<String>,
+
+    /// Allow plaintext `http://` targets for outbound webhooks/integrations (default `false`, HTTPS-only).
+    #[arg(
+        long,
+        env = "EPHOR_OUTBOUND_ALLOW_HTTP",
+        default_value_t = false,
+        action = ArgAction::Set
+    )]
+    pub outbound_allow_http: bool,
+
+    /// Optional path to a PEM CA bundle file trusted by outbound TLS clients (air-gapped PKI).
+    #[arg(long, env = "EPHOR_OUTBOUND_CA_CERT_PATH")]
+    pub outbound_ca_cert_path: Option<PathBuf>,
+
+    /// Maximum delivery attempts for outbound webhooks before moving to `dead_letter`.
+    #[arg(
+        long,
+        env = "EPHOR_WEBHOOK_MAX_ATTEMPTS",
+        default_value_t = DEFAULT_WEBHOOK_MAX_ATTEMPTS
+    )]
+    pub webhook_max_attempts: i32,
 }
 
 impl fmt::Debug for ServeArgs {
@@ -296,6 +335,11 @@ impl fmt::Debug for ServeArgs {
                 "encryption_keys",
                 &self.encryption_keys.as_ref().map(|_| "[REDACTED]"),
             )
+            .field("outbound_allowed_cidrs", &self.outbound_allowed_cidrs)
+            .field("outbound_allowed_hosts", &self.outbound_allowed_hosts)
+            .field("outbound_allow_http", &self.outbound_allow_http)
+            .field("outbound_ca_cert_path", &self.outbound_ca_cert_path)
+            .field("webhook_max_attempts", &self.webhook_max_attempts)
             .finish()
     }
 }
@@ -376,6 +420,7 @@ impl Cli {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<ServerConfig> {
     let bootstrap_org_slug = args.bootstrap_org_slug.trim().to_string();
     if bootstrap_org_slug.is_empty() {
@@ -446,6 +491,29 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         ));
     }
 
+    if args.webhook_max_attempts <= 0 {
+        return Err(ServerError::Config(
+            "--webhook-max-attempts must be greater than zero".to_string(),
+        ));
+    }
+
+    let mut outbound_ssrf_policy = SsrfPolicy::new().allow_http(args.outbound_allow_http);
+    for cidr in &args.outbound_allowed_cidrs {
+        if !cidr.trim().is_empty() {
+            outbound_ssrf_policy = outbound_ssrf_policy.allow_cidr(cidr)?;
+        }
+    }
+    for host in &args.outbound_allowed_hosts {
+        if !host.trim().is_empty() {
+            outbound_ssrf_policy = outbound_ssrf_policy.allow_host(host)?;
+        }
+    }
+
+    let outbound_ca_cert_path = args
+        .outbound_ca_cert_path
+        .clone()
+        .filter(|p| !p.as_os_str().is_empty());
+
     let public_base_url = args
         .public_base_url
         .as_deref()
@@ -485,6 +553,10 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         worker_poll_interval: Duration::from_millis(args.worker_poll_interval_ms.max(10)),
         worker_lease_timeout_secs: args.worker_lease_timeout_secs,
         keyring,
+        outbound_ssrf_policy,
+        outbound_ca_cert_path,
+        outbound_ca_certs_pem: Vec::new(),
+        webhook_max_attempts: args.webhook_max_attempts,
     })
 }
 

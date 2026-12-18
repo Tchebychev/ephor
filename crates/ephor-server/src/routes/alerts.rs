@@ -237,7 +237,7 @@ pub async fn triage_alert(
     Path(alert_id): Path<Uuid>,
     Json(payload): Json<TriageAlertRequest>,
 ) -> ApiResult<Json<AlertDetailResponse>> {
-    let detail = triage::triage_alert(
+    let detail = triage::triage_alert_with_webhook_options(
         &state.pool,
         alert_id,
         TriageActor {
@@ -249,6 +249,8 @@ pub async fn triage_alert(
             reason: payload.reason,
             expires_at: payload.expires_at,
         },
+        state.public_base_url.as_deref(),
+        state.webhook_max_attempts,
     )
     .await?;
     Ok(Json(detail))
