@@ -1,5 +1,6 @@
 pub mod baseline;
 pub mod doctor;
+pub mod push;
 pub mod scan;
 pub mod setup;
 pub mod update;

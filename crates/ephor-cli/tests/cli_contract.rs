@@ -9,8 +9,19 @@ fn cli_help_exits_zero() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("scan"));
+    assert!(stdout.contains("push"));
     assert!(stdout.contains("doctor"));
     assert!(stdout.contains("baseline"));
+
+    let scan_help = Command::new(bin)
+        .args(["scan", "--help"])
+        .output()
+        .expect("run ephor scan --help");
+    assert!(scan_help.status.success());
+    let scan_stdout = String::from_utf8_lossy(&scan_help.stdout);
+    assert!(scan_stdout.contains("--upload"));
+    assert!(scan_stdout.contains("--allow-upload-failure"));
+    assert!(scan_stdout.contains("--ca-cert"));
 }
 
 #[test]
