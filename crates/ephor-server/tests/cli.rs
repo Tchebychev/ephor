@@ -21,7 +21,7 @@ fn parses_default_serve_without_subcommand() {
             assert_eq!(cfg.bootstrap_org_slug, "default");
             assert_eq!(cfg.bootstrap_org_name, "Default Organization");
         }
-        other @ Action::Migrate { .. } => panic!("expected Serve action, got {other:?}"),
+        other => panic!("expected Serve action, got {other:?}"),
     }
 }
 
@@ -56,7 +56,7 @@ fn parses_explicit_serve_subcommand_with_all_flags() {
             assert_eq!(cfg.bootstrap_org_slug, "acme");
             assert_eq!(cfg.bootstrap_org_name, "Acme Security");
         }
-        other @ Action::Migrate { .. } => panic!("expected Serve action, got {other:?}"),
+        other => panic!("expected Serve action, got {other:?}"),
     }
 }
 
@@ -76,7 +76,7 @@ fn parses_worker_role_without_subcommand() {
         Action::Serve(cfg) => {
             assert_eq!(cfg.role, Role::Worker);
         }
-        other @ Action::Migrate { .. } => panic!("expected Serve action, got {other:?}"),
+        other => panic!("expected Serve action, got {other:?}"),
     }
 }
 
@@ -96,7 +96,54 @@ fn parses_migrate_subcommand() {
         Action::Migrate { database_url } => {
             assert_eq!(database_url, "postgres://postgres@127.0.0.1:5432/ephor");
         }
-        other @ Action::Serve(_) => panic!("expected Migrate action, got {other:?}"),
+        other => panic!("expected Migrate action, got {other:?}"),
+    }
+}
+
+#[test]
+fn parses_rotate_keys_subcommand_and_redacts_keys_in_debug() {
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use base64::Engine as _;
+
+    let k1 = BASE64.encode([0x11u8; 32]);
+    let k2 = BASE64.encode([0x22u8; 32]);
+
+    let cli = Cli::try_parse_from([
+        "ephor-server",
+        "rotate-keys",
+        "--database-url",
+        "postgres://postgres@127.0.0.1:5432/ephor",
+        "--encryption-key",
+        &format!("v2:{k2}"),
+        "--encryption-keys",
+        &format!("v1:{k1}"),
+        "--batch-size",
+        "25",
+    ])
+    .expect("rotate-keys subcommand should parse");
+
+    let cli_debug = format!("{cli:?}");
+    assert!(
+        !cli_debug.contains(&k1) && !cli_debug.contains(&k2),
+        "RotateKeysArgs Debug must redact encryption keys: {cli_debug}"
+    );
+
+    let resolved = cli
+        .into_action()
+        .expect("rotate-keys action should resolve");
+    match resolved {
+        Action::RotateKeys {
+            database_url,
+            keyring,
+            batch_size,
+        } => {
+            assert_eq!(database_url, "postgres://postgres@127.0.0.1:5432/ephor");
+            assert_eq!(keyring.active_key_id(), "v2");
+            assert!(keyring.has_key("v1"));
+            assert!(keyring.has_key("v2"));
+            assert_eq!(batch_size, 25);
+        }
+        other => panic!("expected RotateKeys action, got {other:?}"),
     }
 }
 
@@ -140,7 +187,7 @@ fn parses_auth_and_bootstrap_admin_flags_and_redacts_secrets_in_debug() {
                 "ServerConfig Debug must redact bootstrap_admin_password"
             );
         }
-        other @ Action::Migrate { .. } => panic!("expected Serve action, got {other:?}"),
+        other => panic!("expected Serve action, got {other:?}"),
     }
 
     // Setting email without password must fail validation.
