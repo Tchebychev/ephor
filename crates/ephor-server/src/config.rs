@@ -56,6 +56,9 @@ pub const DEFAULT_WORKER_POLL_INTERVAL_MS: u64 = 500;
 /// Default worker job lease timeout in seconds before stale `running` jobs are reclaimed.
 pub const DEFAULT_WORKER_LEASE_TIMEOUT_SECS: i64 = 300;
 
+/// Default periodic interval in seconds between `AcceptedRisk` expiration sweeps in workers.
+pub const DEFAULT_TRIAGE_EXPIRATION_INTERVAL_SECS: u64 = 30;
+
 /// Default sliding session TTL in seconds (8 hours).
 pub const DEFAULT_SESSION_SLIDING_TTL_SECS: u64 = 8 * 60 * 60;
 

@@ -44,12 +44,14 @@ async fn two_concurrent_workers_claim_each_job_exactly_once_via_skip_locked_and_
         poll_interval: Duration::from_millis(20),
         lease_timeout_secs: 60,
         base_retry_backoff: Duration::from_millis(10),
+        ..WorkerConfig::default()
     };
     let cfg2 = WorkerConfig {
         worker_id: "worker-2".to_string(),
         poll_interval: Duration::from_millis(20),
         lease_timeout_secs: 60,
         base_retry_backoff: Duration::from_millis(10),
+        ..WorkerConfig::default()
     };
 
     let w1 = tokio::spawn(run_worker_loop(
@@ -140,6 +142,7 @@ async fn failing_job_retries_then_moves_to_dead_letter() {
         poll_interval: Duration::from_millis(15),
         lease_timeout_secs: 60,
         base_retry_backoff: Duration::from_millis(15),
+        ..WorkerConfig::default()
     };
     let worker = tokio::spawn(run_worker_loop(
         db.pool().clone(),

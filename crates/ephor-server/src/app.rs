@@ -138,4 +138,30 @@ fn api_v1_router() -> Router<AppState> {
             post(routes::scans::ingest_scan),
         )
         .route("/api/v1/scans/{id}", get(routes::scans::get_scan_run))
+        .merge(alerts_router())
+}
+
+fn alerts_router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/organizations/{org}/alerts",
+            get(routes::alerts::list_org_alerts),
+        )
+        .route(
+            "/api/v1/projects/{org}/{project}/alerts",
+            get(routes::alerts::list_project_alerts),
+        )
+        .route("/api/v1/alerts/{id}", get(routes::alerts::get_alert))
+        .route(
+            "/api/v1/alerts/{id}/triage",
+            post(routes::alerts::triage_alert),
+        )
+        .route(
+            "/api/v1/alerts/{id}/reopen",
+            post(routes::alerts::reopen_alert),
+        )
+        .route(
+            "/api/v1/alerts/{id}/comments",
+            post(routes::alerts::create_alert_comment),
+        )
 }
