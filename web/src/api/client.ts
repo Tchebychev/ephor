@@ -11,20 +11,26 @@ import type {
   AuthMeResponse,
   AuthModeStatus,
   CreateApiTokenRequest,
+  CreateLdapProviderRequest,
   CreateLocalUserRequest,
   CreateOrganizationRequest,
   CreateProjectRequest,
   CreateTeamRequest,
   CreatedApiTokenResponse,
+  LdapLoginRequest,
+  LdapProviderResponse,
+  LdapTestConnectionResponse,
   LoginRequest,
   Organization,
   OrganizationMemberResponse,
   ProjectResponse,
+  PublicLdapProvider,
   QualityGateSeverity,
   RbacRole,
   Team,
   TeamDetailResponse,
   TriageAlertRequest,
+  UpdateLdapProviderRequest,
   UpdateOrganizationRequest,
   UpdateProjectRequest,
   UserSummary,
@@ -168,6 +174,65 @@ export const api = {
     const me = await apiRequest<AuthMeResponse>("/api/v1/auth/me");
     setCsrfToken(me.csrf_token);
     return me;
+  },
+
+  // LDAP / Active Directory Authentication & Admin Configuration
+  listPublicLdapProviders(): Promise<PublicLdapProvider[]> {
+    return apiRequest<PublicLdapProvider[]>("/api/v1/auth/ldap/providers");
+  },
+
+  async loginLdap(slug: string, payload: LdapLoginRequest): Promise<AuthMeResponse> {
+    const me = await apiRequest<AuthMeResponse>(
+      `/api/v1/auth/ldap/${encodeURIComponent(slug)}/login`,
+      {
+        method: "POST",
+        body: payload,
+        skipCsrf: true,
+      },
+    );
+    setCsrfToken(me.csrf_token);
+    return me;
+  },
+
+  listLdapProviders(org: string): Promise<LdapProviderResponse[]> {
+    return apiRequest<LdapProviderResponse[]>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/auth/ldap`,
+    );
+  },
+
+  createLdapProvider(
+    org: string,
+    payload: CreateLdapProviderRequest,
+  ): Promise<LdapProviderResponse> {
+    return apiRequest<LdapProviderResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/auth/ldap`,
+      { method: "POST", body: payload },
+    );
+  },
+
+  updateLdapProvider(
+    org: string,
+    id: string,
+    payload: UpdateLdapProviderRequest,
+  ): Promise<LdapProviderResponse> {
+    return apiRequest<LdapProviderResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/auth/ldap/${encodeURIComponent(id)}`,
+      { method: "PUT", body: payload },
+    );
+  },
+
+  deleteLdapProvider(org: string, id: string): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/auth/ldap/${encodeURIComponent(id)}`,
+      { method: "DELETE", responseType: "void" },
+    );
+  },
+
+  testLdapProvider(org: string, id: string): Promise<LdapTestConnectionResponse> {
+    return apiRequest<LdapTestConnectionResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/auth/ldap/${encodeURIComponent(id)}/test`,
+      { method: "POST" },
+    );
   },
 
   // Organizations & Members

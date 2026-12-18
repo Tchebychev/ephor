@@ -94,7 +94,8 @@ pub async fn session_and_csrf_middleware(
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let is_mutating = is_mutating_method(&method);
-    let is_login_route = path == "/api/v1/auth/login";
+    let is_login_route = path == "/api/v1/auth/login"
+        || (path.starts_with("/api/v1/auth/ldap/") && path.ends_with("/login"));
 
     // Block cross-site browser login CSRF attempts if Origin or Sec-Fetch-Site signals cross-site.
     if is_login_route && is_mutating {

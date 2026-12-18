@@ -22,6 +22,7 @@ use crate::config::{
     DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS, DEFAULT_MAX_INGESTION_BYTES,
     DEFAULT_SESSION_ABSOLUTE_TTL_SECS, DEFAULT_SESSION_SLIDING_TTL_SECS,
 };
+use crate::crypto::KeyRing;
 use crate::db::{self, Organization};
 use crate::ingestion::register_ingestion_handlers;
 use crate::state::AppState;
@@ -209,6 +210,8 @@ pub struct TestServerOptions {
     pub max_ingestion_bytes: usize,
     /// Start an embedded PostgreSQL `SKIP LOCKED` worker running built-in handlers (`ingest_scan`).
     pub run_worker: bool,
+    /// Optional AEAD keyring for integration secret encryption/decryption in tests.
+    pub keyring: Option<KeyRing>,
 }
 
 impl fmt::Debug for TestServerOptions {
@@ -237,6 +240,7 @@ impl fmt::Debug for TestServerOptions {
             .field("web_dir", &self.web_dir)
             .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("run_worker", &self.run_worker)
+            .field("keyring", &self.keyring)
             .finish()
     }
 }
@@ -261,6 +265,7 @@ impl Default for TestServerOptions {
             web_dir: None,
             max_ingestion_bytes: DEFAULT_MAX_INGESTION_BYTES,
             run_worker: false,
+            keyring: None,
         }
     }
 }
@@ -329,6 +334,7 @@ impl TestServer {
         cfg.public_base_url = options.public_base_url;
         cfg.web_dir = options.web_dir;
         cfg.max_ingestion_bytes = options.max_ingestion_bytes;
+        cfg.keyring = options.keyring;
 
         let state = AppState::from_config(&cfg, db.pool().clone(), default_organization.clone());
         let router = app::build_router(state);

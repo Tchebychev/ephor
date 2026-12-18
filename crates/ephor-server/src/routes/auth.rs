@@ -72,7 +72,7 @@ pub struct AuthMeResponse {
     )
 )]
 pub async fn auth_modes(State(state): State<AppState>) -> Json<AuthModeStatus> {
-    Json(state.auth_modes())
+    Json(state.resolve_auth_modes().await)
 }
 
 /// Authenticates a local user with email + `Argon2id` password and issues an opaque PostgreSQL session cookie.
@@ -157,7 +157,7 @@ pub async fn login(
         user,
         auth_method: created.session.auth_method,
         csrf_token: created.session.csrf_token,
-        auth_modes: state.auth_modes(),
+        auth_modes: state.resolve_auth_modes().await,
         organization_roles,
         project_roles,
     };
@@ -302,7 +302,7 @@ pub async fn me(
         user: session.user,
         auth_method: session.auth_method,
         csrf_token: session.csrf_token,
-        auth_modes: state.auth_modes(),
+        auth_modes: state.resolve_auth_modes().await,
         organization_roles,
         project_roles,
     }))
