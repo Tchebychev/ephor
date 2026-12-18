@@ -1,5 +1,7 @@
 //! Scoped SHA-256 API tokens (`ephor_org_...`, `ephor_proj_...`) and reusable Bearer extractor.
 
+use std::fmt;
+
 use axum::extract::FromRequestParts;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
@@ -57,12 +59,21 @@ pub struct ApiTokenSummary {
 }
 
 /// One-time creation response exposing `raw_token` ONLY at creation time.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CreatedApiTokenResponse {
     /// Persisted token metadata.
     pub token: ApiTokenSummary,
     /// Raw Bearer secret (`ephor_org_...` or `ephor_proj_...`), displayed ONCE and never stored.
     pub raw_token: String,
+}
+
+impl fmt::Debug for CreatedApiTokenResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreatedApiTokenResponse")
+            .field("token", &self.token)
+            .field("raw_token", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Verified API token context returned by [`verify_bearer_token`] and [`BearerApiToken`].

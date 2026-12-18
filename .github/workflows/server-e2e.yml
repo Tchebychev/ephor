@@ -169,15 +169,21 @@ jobs:
               assert expected in ha_kinds, f"HA missing {expected}"
           api_svc = next(d for d in ha_docs if d["kind"] == "Service" and d["metadata"]["name"] == "ephor-ephor-server")
           assert all(p["port"] != 9090 for p in api_svc["spec"]["ports"]), "Public API Service must never expose :9090"
+          migrate_job = next(d for d in ha_docs if d["kind"] == "Job" and d["metadata"]["name"] == "ephor-ephor-server-migrate")
+          assert migrate_job["metadata"]["annotations"]["helm.sh/hook"] == "post-install,pre-upgrade"
 
-          # 2. Standalone + devBundled PostgreSQL
-          st_docs, _ = render(["--set", "mode=standalone", "--set", "postgresql.devBundled.enabled=true"])
+          # 2. Standalone + devBundled PostgreSQL (+ NetworkPolicy)
+          st_docs, _ = render(["--set", "mode=standalone", "--set", "postgresql.devBundled.enabled=true", "--set", "networkPolicy.enabled=true"])
           assert_strict_security(st_docs, "standalone-dev")
           st_kinds = {(d["kind"], d["metadata"]["name"]) for d in st_docs}
           assert ("Deployment", "ephor-ephor-server") in st_kinds
           assert ("Deployment", "ephor-ephor-server-postgresql") in st_kinds
           assert ("Deployment", "ephor-ephor-server-api") not in st_kinds
           assert ("Deployment", "ephor-ephor-server-worker") not in st_kinds
+          assert ("Job", "ephor-ephor-server-migrate") not in st_kinds, "job-migrate must not render when devBundled=true"
+          pg_np = next(d for d in st_docs if d["kind"] == "NetworkPolicy" and d["metadata"]["name"] == "ephor-ephor-server-postgresql-dev")
+          assert pg_np["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/component"] == "postgresql-dev"
+          assert any(p["port"] == 5432 and p["protocol"] == "TCP" for rule in pg_np["spec"]["ingress"] for p in rule["ports"])
 
           # 3. Air-gapped enterprise mode
           ag_docs, ag_raw = render([
@@ -204,6 +210,13 @@ jobs:
               assert c["image"].startswith("registry.internal:5000/tchebychev/ephor-server:")
               env_map = {e["name"]: e.get("value") for e in c["env"]}
               assert env_map.get("EPHOR_EXTRA_CA_CERTS") == "/etc/ephor/certs/ca-certificates.crt"
+              if w["kind"] == "Deployment":
+                  enc_keys = next((e for e in c["env"] if e["name"] == "EPHOR_ENCRYPTION_KEYS"), None)
+                  assert enc_keys is not None, "EPHOR_ENCRYPTION_KEYS must be wired for zero-downtime key rotation"
+                  ref = enc_keys["valueFrom"]["secretKeyRef"]
+                  assert ref["name"] == "ephor-external-secrets"
+                  assert ref["key"] == "EPHOR_ENCRYPTION_KEYS"
+                  assert ref["optional"] is True
 
           print("All Helm HA, standalone, and air-gapped structural checks PASSED.")
           PY

@@ -33,7 +33,7 @@ use crate::ingestion::{
 };
 use crate::integrations::github::oidc::{
     authorize_or_auto_provision_project, looks_like_jwt, normalize_url_base,
-    peek_unverified_issuer, verify_github_oidc_token,
+    peek_unverified_issuer, verify_github_oidc_token_for_project,
 };
 use crate::integrations::gitlab::oidc::verify_and_authorize_gitlab_oidc;
 use crate::rbac::{require_project_role, RbacRole};
@@ -46,6 +46,7 @@ struct OidcScanHints {
     ref_name: Option<String>,
     base_ref: Option<String>,
     ci_run_id: Option<String>,
+    prefer_oidc_ci_run_id: bool,
 }
 
 /// Authenticated caller on scan ingestion / status endpoints: scoped Bearer API token,
@@ -89,7 +90,7 @@ impl IngestionPrincipal {
                 }
             }
             Self::OidcJwt(_) => Err(ApiError::unauthorized(
-                "OIDC upload tokens are single-use for scan ingestion; use an API token or session to query scan status",
+                "OIDC CI upload tokens are single-use for POST /scans; use a session or Bearer API token to poll scan status",
             )),
             Self::Session(session) => {
                 require_project_role(
@@ -331,8 +332,14 @@ pub async fn ingest_scan(
             };
 
             if is_github_issuer {
-                let verified =
-                    verify_github_oidc_token(&state.pool, &state.github, org.id, raw_jwt).await?;
+                let verified = verify_github_oidc_token_for_project(
+                    &state.pool,
+                    &state.github,
+                    org.id,
+                    Some(&project_ref),
+                    raw_jwt,
+                )
+                .await?;
                 let project =
                     authorize_or_auto_provision_project(&state.pool, &org, &project_ref, &verified)
                         .await?;
@@ -342,6 +349,7 @@ pub async fn ingest_scan(
                     ref_name: verified.claims.git_ref,
                     base_ref: verified.claims.base_ref,
                     ci_run_id: verified.claims.run_id,
+                    prefer_oidc_ci_run_id: false,
                 };
                 (project, hints, None, label)
             } else {
@@ -360,6 +368,7 @@ pub async fn ingest_scan(
                     ref_name: verified.claims.ref_name,
                     base_ref: None,
                     ci_run_id: verified.claims.pipeline_id,
+                    prefer_oidc_ci_run_id: true,
                 };
                 (verified.project, hints, None, label)
             }
@@ -392,7 +401,7 @@ pub async fn ingest_scan(
     let root_value: Value = serde_json::from_slice(&payload_bytes)
         .map_err(|err| ApiError::bad_request(format!("invalid JSON payload: {err}")))?;
 
-    let (envelope_ctx, report_value, raw_payload) =
+    let (envelope_ctx, mut report_value, _unredacted_payload) =
         extract_envelope_or_report(root_value, payload_bytes, state.max_ingestion_bytes)?;
 
     let format = resolve_format(
@@ -410,7 +419,11 @@ pub async fn ingest_scan(
             .or(oidc_hints.sha.as_deref()),
     )?;
     let mode = resolve_mode(&headers, envelope_ctx.mode)?;
-    let pr_number = resolve_pr_number(&headers, envelope_ctx.pr_number)?;
+    let pr_number = resolve_pr_number(
+        &headers,
+        envelope_ctx.pr_number,
+        oidc_hints.ref_name.as_deref(),
+    )?;
     let ref_name = resolve_ref_name(
         &headers,
         envelope_ctx
@@ -422,23 +435,39 @@ pub async fn ingest_scan(
     )?;
     let pr_base_branch = resolve_pr_base_branch(
         &headers,
-        envelope_ctx
-            .pr_base_branch
-            .as_deref()
-            .or(oidc_hints.base_ref.as_deref()),
+        envelope_ctx.pr_base_branch.as_deref(),
+        oidc_hints.base_ref.as_deref(),
         pr_number,
         &project.default_branch,
     )?;
-    let ci_run_id = resolve_optional_header_or_ctx(
-        &headers,
-        "x-ephor-ci-run-id",
-        envelope_ctx
+    let verified_oidc_ci_run_id = if oidc_hints.prefer_oidc_ci_run_id {
+        oidc_hints
             .ci_run_id
             .as_deref()
-            .or(oidc_hints.ci_run_id.as_deref()),
-        256,
-        "ci_run_id",
-    )?;
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let ci_run_id = if let Some(pid) = verified_oidc_ci_run_id {
+        if pid.len() > 256 {
+            return Err(ApiError::bad_request(
+                "ci_run_id must be at most 256 characters",
+            ));
+        }
+        Some(pid.to_string())
+    } else {
+        resolve_optional_header_or_ctx(
+            &headers,
+            "x-ephor-ci-run-id",
+            envelope_ctx
+                .ci_run_id
+                .as_deref()
+                .or(oidc_hints.ci_run_id.as_deref()),
+            256,
+            "ci_run_id",
+        )?
+    };
 
     let explicit_idempotency_key = resolve_idempotency_header_or_ctx(&headers, &envelope_ctx)?;
     let idempotency_key = match explicit_idempotency_key {
@@ -455,9 +484,15 @@ pub async fn ingest_scan(
         ),
     };
 
+    // Synchronously scrub unredacted secret values before writing `scan_runs.raw_payload` so
+    // raw credentials never touch PostgreSQL heap/WAL or survive in 7d failed retention.
+    let raw_payload =
+        crate::ingestion::redaction::scrub_raw_payload_for_storage(format, &mut report_value);
+
     let mut tx = state.pool.begin().await?;
 
-    let tracked_branch_id = if let Some(ref base_branch) = pr_base_branch {
+    let tracked_branch_id = if pr_number.is_some() {
+        let base_branch = pr_base_branch.as_deref().unwrap_or(&project.default_branch);
         find_tracked_branch_or_default(&mut tx, project.id, base_branch).await?
     } else {
         Some(ensure_tracked_branch(&mut tx, project.id, &ref_name).await?)
@@ -600,36 +635,14 @@ pub async fn get_scan_run(
 
     let row = row.ok_or_else(|| ApiError::not_found(format!("scan_run '{scan_id}' not found")))?;
 
-    match &principal {
-        IngestionPrincipal::OidcJwt(raw_jwt) => {
-            let verified =
-                verify_github_oidc_token(&state.pool, &state.github, row.organization_id, raw_jwt)
-                    .await?;
-            let linked_repo: Option<(Uuid, i64)> = sqlx::query_as(
-                "SELECT installation_id, repository_id
-                 FROM github_project_links
-                 WHERE project_id = $1",
-            )
-            .bind(row.project_id)
-            .fetch_optional(&state.pool)
-            .await?;
-            if linked_repo != Some((verified.installation_uuid, verified.claims.repository_id)) {
-                return Err(ApiError::forbidden(
-                    "OIDC token is not authorized to inspect this scan_run",
-                ));
-            }
-        }
-        _ => {
-            principal
-                .authorize_project(
-                    &state.pool,
-                    row.organization_id,
-                    row.project_id,
-                    RbacRole::Viewer,
-                )
-                .await?;
-        }
-    }
+    principal
+        .authorize_project(
+            &state.pool,
+            row.organization_id,
+            row.project_id,
+            RbacRole::Viewer,
+        )
+        .await?;
 
     let mode = ScanRunMode::from_str(&row.mode).map_err(ApiError::internal)?;
     let format = ScanFormat::from_str(&row.format).map_err(ApiError::internal)?;
@@ -875,14 +888,27 @@ fn resolve_mode(headers: &HeaderMap, ctx_mode: Option<ScanRunMode>) -> ApiResult
     Ok(ctx_mode.unwrap_or(ScanRunMode::Full))
 }
 
-fn resolve_pr_number(headers: &HeaderMap, ctx_pr: Option<i32>) -> ApiResult<Option<i32>> {
+fn parse_pull_request_ref(raw: &str) -> Option<i32> {
+    let rest = raw.trim().strip_prefix("refs/pull/")?;
+    let num_str = rest.split('/').next()?;
+    let parsed = num_str.parse::<i32>().ok()?;
+    (parsed > 0).then_some(parsed)
+}
+
+fn resolve_pr_number(
+    headers: &HeaderMap,
+    ctx_pr: Option<i32>,
+    oidc_ref: Option<&str>,
+) -> ApiResult<Option<i32>> {
     let val = if let Some(raw) = header_str(headers, "x-ephor-pr-number") {
         let parsed = raw
             .parse::<i32>()
             .map_err(|_| ApiError::bad_request("X-Ephor-Pr-Number must be a positive integer"))?;
         Some(parsed)
-    } else {
+    } else if ctx_pr.is_some() {
         ctx_pr
+    } else {
+        oidc_ref.and_then(parse_pull_request_ref)
     };
 
     if let Some(n) = val {
@@ -929,6 +955,7 @@ fn resolve_ref_name(
 fn resolve_pr_base_branch(
     headers: &HeaderMap,
     ctx_base: Option<&str>,
+    oidc_base_ref: Option<&str>,
     pr_number: Option<i32>,
     default_branch: &str,
 ) -> ApiResult<Option<String>> {
@@ -937,20 +964,31 @@ fn resolve_pr_base_branch(
         .map(normalize_branch_ref)
         .filter(|s| !s.is_empty());
 
-    let resolved = match (pr_number, explicit) {
-        (Some(_), Some(base)) => Some(base),
-        (Some(_), None) => Some(default_branch.to_string()),
-        (None, other) => other,
-    };
-
-    if let Some(ref b) = resolved {
-        if b.len() > 255 {
+    if pr_number.is_none() {
+        if explicit.is_some() {
             return Err(ApiError::bad_request(
-                "pr_base_branch must be at most 255 characters",
+                "pr_base_branch requires pr_number (provide X-Ephor-Pr-Number or context.pr_number)",
             ));
         }
+        return Ok(None);
     }
-    Ok(resolved)
+
+    let resolved = explicit
+        .or_else(|| {
+            oidc_base_ref
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(normalize_branch_ref)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| default_branch.to_string());
+
+    if resolved.len() > 255 {
+        return Err(ApiError::bad_request(
+            "pr_base_branch must be at most 255 characters",
+        ));
+    }
+    Ok(Some(resolved))
 }
 
 fn resolve_optional_header_or_ctx(

@@ -39,6 +39,8 @@ services:
       - --auto-migrate
     environment:
       DATABASE_URL: postgres://${EPHOR_PG_USER:-ephor}:${EPHOR_PG_PASSWORD:-ephor-local-dev}@postgres:5432/${EPHOR_PG_DB:-ephor}
+      # DEV-ONLY local evaluation AEAD key (override EPHOR_ENCRYPTION_KEY for non-local usage).
+      EPHOR_ENCRYPTION_KEY: ${EPHOR_ENCRYPTION_KEY:-v1:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
       EPHOR_PUBLIC_BASE_URL: ${EPHOR_PUBLIC_BASE_URL:-http://localhost:8080}
       EPHOR_SESSION_COOKIE_SECURE: "false"
       EPHOR_BOOTSTRAP_ORG_SLUG: ${EPHOR_BOOTSTRAP_ORG_SLUG:-default}

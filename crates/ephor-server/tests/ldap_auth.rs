@@ -1725,3 +1725,92 @@ async fn jit_objectguid_anchoring_dynamic_group_resync_and_refusal_of_local_emai
 
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn ldaps_honors_global_extra_ca_certs_without_per_provider_ca_cert_pem() {
+    let svc_dn = "cn=svc-global-ca,dc=corp,dc=local";
+    let svc_pass = format!("{}-{}", "GlobalCaBind", "5566!");
+    let user_pass = format!("{}-{}", "GlobalCaUser", "7788!");
+
+    let mut dir = MockDirectory::new(svc_dn, &svc_pass);
+    dir.entries.push(
+        MockLdapEntry::new("uid=carol,ou=people,dc=corp,dc=local")
+            .with_password(&user_pass)
+            .with_attr("uid", "carol")
+            .with_attr("entryUUID", "11111111-2222-3333-4444-555555555555")
+            .with_attr("mail", "carol@corp.local")
+            .with_attr("displayName", "Carol GlobalCA"),
+    );
+    let directory = Arc::new(Mutex::new(dir));
+    let ldaps_mock = MockLdapServer::spawn(Arc::clone(&directory), MockTransport::Ldaps).await;
+
+    // Configure global extra CA certs (mirroring EPHOR_EXTRA_CA_CERTS) on the server,
+    // while leaving per-provider `ca_cert_pem` unset (`null`)!
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        extra_ca_certs_pem: vec![ldaps_mock.ca_cert_pem.as_bytes().to_vec()],
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        return;
+    };
+
+    let admin = AuthedClient::login_local(server.base_url(), ADMIN_EMAIL, ADMIN_PASS).await;
+    let create_resp = admin
+        .post("/api/v1/organizations/default/auth/ldap")
+        .json(&json!({
+            "slug": "global-ca-ldap",
+            "display_name": "Global CA LDAPS",
+            "url": ldaps_mock.ldaps_url(),
+            "tls_mode": "ldaps",
+            "bind_dn": svc_dn,
+            "bind_password": svc_pass,
+            "user_base_dn": "ou=people,dc=corp,dc=local",
+            "user_filter_template": "(uid={username})",
+            "uid_attribute": "entryUUID",
+            "enabled": true
+        }))
+        .send()
+        .await
+        .expect("create provider without per-provider ca_cert_pem");
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let created: Value = create_resp.json().await.expect("json");
+    let provider_id = created["id"].as_str().expect("id");
+
+    // 1. Admin test-connection over LDAPS succeeds using ONLY global EPHOR_EXTRA_CA_CERTS!
+    let test_resp = admin
+        .post(&format!(
+            "/api/v1/organizations/default/auth/ldap/{provider_id}/test"
+        ))
+        .send()
+        .await
+        .expect("test ldap connection");
+    assert_eq!(test_resp.status(), StatusCode::OK);
+    let test_json: Value = test_resp.json().await.expect("test json");
+    assert_eq!(
+        test_json["ok"], true,
+        "LDAPS test connection must trust global EPHOR_EXTRA_CA_CERTS: {test_json}"
+    );
+
+    // 2. Live LDAPS user login also succeeds using ONLY global EPHOR_EXTRA_CA_CERTS!
+    let http = reqwest::Client::new();
+    let login_resp = http
+        .post(format!(
+            "{}/api/v1/auth/ldap/global-ca-ldap/login",
+            server.base_url()
+        ))
+        .json(&json!({ "username": "carol", "password": user_pass }))
+        .send()
+        .await
+        .expect("ldap login");
+    assert_eq!(
+        login_resp.status(),
+        StatusCode::OK,
+        "LDAPS login must succeed using global EPHOR_EXTRA_CA_CERTS"
+    );
+
+    server.shutdown().await;
+}

@@ -560,15 +560,29 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         }
     }
 
-    let outbound_ca_cert_path = args
+    let extra_ca_primary = args
+        .extra_ca_certs
+        .clone()
+        .filter(|p| !p.as_os_str().is_empty());
+    let legacy_ca = args
         .outbound_ca_cert_path
         .clone()
-        .filter(|p| !p.as_os_str().is_empty())
-        .or_else(|| {
-            args.extra_ca_certs
-                .clone()
-                .filter(|p| !p.as_os_str().is_empty())
-        });
+        .filter(|p| !p.as_os_str().is_empty());
+
+    let (outbound_ca_cert_path, outbound_ca_certs_pem) = match (extra_ca_primary, legacy_ca) {
+        (Some(primary), Some(secondary)) if primary != secondary => {
+            let secondary_pem = std::fs::read(&secondary).map_err(|err| {
+                ServerError::Config(format!(
+                    "failed to read --outbound-ca-cert-path '{}': {err}",
+                    secondary.display()
+                ))
+            })?;
+            (Some(primary), vec![secondary_pem])
+        }
+        (Some(primary), _) => (Some(primary), Vec::new()),
+        (None, Some(legacy)) => (Some(legacy), Vec::new()),
+        (None, None) => (None, Vec::new()),
+    };
 
     let public_base_url = args
         .public_base_url
@@ -615,7 +629,7 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         keyring,
         outbound_ssrf_policy,
         outbound_ca_cert_path,
-        outbound_ca_certs_pem: Vec::new(),
+        outbound_ca_certs_pem,
         outbound_proxy: ProxyMode::Env,
         webhook_max_attempts: args.webhook_max_attempts,
     })

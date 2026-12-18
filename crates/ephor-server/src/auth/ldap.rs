@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -454,9 +455,20 @@ fn parse_pem_certificates(pem: &str) -> ApiResult<Vec<CertificateDer<'static>>> 
     Ok(certs)
 }
 
-/// Builds a strict `rustls::ClientConfig` (`ring` provider) trusting optional custom private CA certs
-/// alongside system root certificates. Never disables certificate verification.
+/// Builds a strict `rustls::ClientConfig` (`ring` provider) trusting optional per-provider private
+/// CA certs alongside system root certificates. Never disables certificate verification.
 pub fn build_rustls_client_config(ca_cert_pem: Option<&str>) -> ApiResult<Arc<ClientConfig>> {
+    build_rustls_client_config_with_extra_ca(ca_cert_pem, None, &[])
+}
+
+/// Builds a strict `rustls::ClientConfig` (`ring` provider) trusting optional per-provider
+/// `ca_cert_pem`, global `EPHOR_EXTRA_CA_CERTS` (`extra_ca_certs_path` / `extra_ca_certs_pem`),
+/// and system root certificates. Never disables certificate verification.
+pub fn build_rustls_client_config_with_extra_ca(
+    ca_cert_pem: Option<&str>,
+    extra_ca_certs_path: Option<&Path>,
+    extra_ca_certs_pem: &[Vec<u8>],
+) -> ApiResult<Arc<ClientConfig>> {
     ensure_rustls_crypto_provider();
     let mut root_store = RootCertStore::empty();
 
@@ -472,6 +484,55 @@ pub fn build_rustls_client_config(ca_cert_pem: Option<&str>) -> ApiResult<Arc<Cl
             return Err(ApiError::bad_request(
                 "no parseable X.509 certificates found in ca_cert_pem",
             ));
+        }
+    }
+
+    if let Some(path) = extra_ca_certs_path {
+        let pem = std::fs::read_to_string(path).map_err(|err| {
+            ApiError::internal(format!(
+                "failed to read global extra CA bundle '{}': {err}",
+                path.display()
+            ))
+        })?;
+        let extra_certs = parse_pem_certificates(&pem).map_err(|err| {
+            ApiError::internal(format!(
+                "invalid PEM certificate in global extra CA bundle '{}': {}",
+                path.display(),
+                err.message
+            ))
+        })?;
+        if extra_certs.is_empty() {
+            return Err(ApiError::internal(format!(
+                "global extra CA bundle '{}' contained no valid PEM certificates",
+                path.display()
+            )));
+        }
+        let (added, _ignored) = root_store.add_parsable_certificates(extra_certs);
+        if added == 0 {
+            return Err(ApiError::internal(format!(
+                "no parseable X.509 certificates found in global extra CA bundle '{}'",
+                path.display()
+            )));
+        }
+    }
+
+    for (idx, pem_bytes) in extra_ca_certs_pem.iter().enumerate() {
+        let pem = std::str::from_utf8(pem_bytes).map_err(|err| {
+            ApiError::internal(format!(
+                "in-memory extra CA bundle #{idx} is not valid UTF-8 PEM: {err}"
+            ))
+        })?;
+        let extra_certs = parse_pem_certificates(pem).map_err(|err| {
+            ApiError::internal(format!(
+                "invalid PEM certificate in in-memory extra CA bundle #{idx}: {}",
+                err.message
+            ))
+        })?;
+        let (added, _ignored) = root_store.add_parsable_certificates(extra_certs);
+        if added == 0 {
+            return Err(ApiError::internal(format!(
+                "no parseable X.509 certificates found in in-memory extra CA bundle #{idx}"
+            )));
         }
     }
 
@@ -547,6 +608,8 @@ pub struct LdapAuthProvider {
     record: LdapProviderRecord,
     stable_provider_id: String,
     keyring: Arc<KeyRing>,
+    extra_ca_certs_path: Option<PathBuf>,
+    extra_ca_certs_pem: Vec<Vec<u8>>,
 }
 
 impl fmt::Debug for LdapAuthProvider {
@@ -557,6 +620,8 @@ impl fmt::Debug for LdapAuthProvider {
             .field("url", &self.record.url)
             .field("tls_mode", &self.record.tls_mode)
             .field("enabled", &self.record.enabled)
+            .field("extra_ca_certs_path", &self.extra_ca_certs_path)
+            .field("extra_ca_certs_pem_count", &self.extra_ca_certs_pem.len())
             .field("keyring", &self.keyring)
             .finish()
     }
@@ -570,7 +635,21 @@ impl LdapAuthProvider {
             record,
             stable_provider_id,
             keyring,
+            extra_ca_certs_path: None,
+            extra_ca_certs_pem: Vec::new(),
         }
+    }
+
+    /// Attaches global `EPHOR_EXTRA_CA_CERTS` private CA bundle configuration for LDAPS / `StartTLS`.
+    #[must_use]
+    pub fn with_extra_ca(
+        mut self,
+        extra_ca_certs_path: Option<PathBuf>,
+        extra_ca_certs_pem: Vec<Vec<u8>>,
+    ) -> Self {
+        self.extra_ca_certs_path = extra_ca_certs_path;
+        self.extra_ca_certs_pem = extra_ca_certs_pem;
+        self
     }
 
     /// Authenticates `username` + `password` against the configured LDAP directory using
@@ -589,9 +668,16 @@ impl LdapAuthProvider {
             )));
         }
 
-        let identity =
-            authenticate_ldap_directory(pool, &self.record, &self.keyring, username, password)
-                .await?;
+        let identity = authenticate_ldap_directory(
+            pool,
+            &self.record,
+            &self.keyring,
+            self.extra_ca_certs_path.as_deref(),
+            &self.extra_ca_certs_pem,
+            username,
+            password,
+        )
+        .await?;
         let user = resolve_or_provision_identity(pool, &identity).await?;
         sync_ldap_group_memberships(pool, &self.record, user.id, &identity.groups)
             .await
@@ -642,11 +728,30 @@ pub async fn test_ldap_connection(
     record: &LdapProviderRecord,
     keyring: &KeyRing,
 ) -> ApiResult<LdapTestConnectionResponse> {
+    test_ldap_connection_with_extra_ca(pool, record, keyring, None, &[]).await
+}
+
+/// Tests live connectivity, TLS verification (`LDAPS`/`StartTLS`) including global
+/// `EPHOR_EXTRA_CA_CERTS`, service bind, and base DN reachability for an LDAP provider.
+pub async fn test_ldap_connection_with_extra_ca(
+    pool: &PgPool,
+    record: &LdapProviderRecord,
+    keyring: &KeyRing,
+    extra_ca_certs_path: Option<&Path>,
+    extra_ca_certs_pem: &[Vec<u8>],
+) -> ApiResult<LdapTestConnectionResponse> {
     let tls_mode = record.parsed_tls_mode()?;
     let started = Instant::now();
 
     let result = async {
-        let mut ldap = connect_and_service_bind(pool, record, keyring).await?;
+        let mut ldap = connect_and_service_bind(
+            pool,
+            record,
+            keyring,
+            extra_ca_certs_path,
+            extra_ca_certs_pem,
+        )
+        .await?;
         let probe = ldap
             .with_search_options(SearchOptions::new().sizelimit(1).timelimit(5))
             .search(
@@ -696,6 +801,8 @@ async fn connect_and_service_bind(
     pool: &PgPool,
     record: &LdapProviderRecord,
     keyring: &KeyRing,
+    extra_ca_certs_path: Option<&Path>,
+    extra_ca_certs_pem: &[Vec<u8>],
 ) -> Result<Ldap, String> {
     let tls_mode = record.parsed_tls_mode().map_err(|err| err.message)?;
     let url = validate_ldap_url_and_tls(&record.url, tls_mode).map_err(|err| err.message)?;
@@ -719,13 +826,21 @@ async fn connect_and_service_bind(
     let mut settings = LdapConnSettings::new().set_conn_timeout(DEFAULT_LDAP_CONNECT_TIMEOUT);
     match tls_mode {
         LdapTlsMode::Ldaps => {
-            let tls_cfg = build_rustls_client_config(record.ca_cert_pem.as_deref())
-                .map_err(|err| err.message)?;
+            let tls_cfg = build_rustls_client_config_with_extra_ca(
+                record.ca_cert_pem.as_deref(),
+                extra_ca_certs_path,
+                extra_ca_certs_pem,
+            )
+            .map_err(|err| err.message)?;
             settings = settings.set_config(tls_cfg);
         }
         LdapTlsMode::Starttls => {
-            let tls_cfg = build_rustls_client_config(record.ca_cert_pem.as_deref())
-                .map_err(|err| err.message)?;
+            let tls_cfg = build_rustls_client_config_with_extra_ca(
+                record.ca_cert_pem.as_deref(),
+                extra_ca_certs_path,
+                extra_ca_certs_pem,
+            )
+            .map_err(|err| err.message)?;
             settings = settings.set_starttls(true).set_config(tls_cfg);
         }
         LdapTlsMode::InsecureDevOnly => {
@@ -759,6 +874,8 @@ async fn authenticate_ldap_directory(
     pool: &PgPool,
     record: &LdapProviderRecord,
     keyring: &KeyRing,
+    extra_ca_certs_path: Option<&Path>,
+    extra_ca_certs_pem: &[Vec<u8>],
     raw_username: &str,
     user_password: Zeroizing<String>,
 ) -> Result<AuthIdentity, AuthError> {
@@ -768,9 +885,15 @@ async fn authenticate_ldap_directory(
         return Err(AuthError::InvalidCredentials);
     }
 
-    let mut ldap = connect_and_service_bind(pool, record, keyring)
-        .await
-        .map_err(AuthError::Internal)?;
+    let mut ldap = connect_and_service_bind(
+        pool,
+        record,
+        keyring,
+        extra_ca_certs_path,
+        extra_ca_certs_pem,
+    )
+    .await
+    .map_err(AuthError::Internal)?;
 
     // Strictly escape user-supplied identifier per RFC 4515 before inserting into search filter.
     let filter = render_user_filter(&record.user_filter_template, username);

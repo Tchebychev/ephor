@@ -173,7 +173,7 @@ pub struct OutboundWebhookResponse {
 }
 
 /// One-time creation response exposing `signing_secret` (`whsec_...`) ONLY at creation time.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CreatedOutboundWebhookResponse {
     /// Persisted outbound webhook metadata.
     pub webhook: OutboundWebhookResponse,
@@ -181,13 +181,34 @@ pub struct CreatedOutboundWebhookResponse {
     pub signing_secret: String,
 }
 
+impl fmt::Debug for CreatedOutboundWebhookResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreatedOutboundWebhookResponse")
+            .field("webhook", &self.webhook)
+            .field("signing_secret", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// Update response optionally exposing a newly rotated `signing_secret` (`whsec_...`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct UpdatedOutboundWebhookResponse {
     /// Updated outbound webhook metadata.
     pub webhook: OutboundWebhookResponse,
     /// Newly generated or replaced signing secret (`whsec_...`) if rotated; `None` if unchanged.
     pub signing_secret: Option<String>,
+}
+
+impl fmt::Debug for UpdatedOutboundWebhookResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UpdatedOutboundWebhookResponse")
+            .field("webhook", &self.webhook)
+            .field(
+                "signing_secret",
+                &self.signing_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 /// Persisted outbound webhook delivery record and attempt status.

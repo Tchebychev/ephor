@@ -318,7 +318,7 @@ pub fn ensure_rustls_crypto_provider() {
     }
 }
 
-fn load_extra_ca_certificates(
+pub(crate) fn load_extra_ca_certificates(
     pem_bundles: &[Vec<u8>],
     pem_path: Option<&std::path::Path>,
 ) -> Result<Vec<reqwest::Certificate>, OutboundHttpError> {

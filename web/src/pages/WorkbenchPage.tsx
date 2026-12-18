@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { RotateCcw, Search } from "lucide-react";
 
@@ -32,6 +32,9 @@ export interface WorkbenchPageProps {
   onChangeScope: (mode: "global" | "pr", prNumber: number | null) => void;
   bucket: AlertBucketFilter;
   onSelectBucket: (bucket: AlertBucketFilter) => void;
+  selectedAlertId: string | null;
+  onSelectAlert: (alertId: string | null) => void;
+  deepLinkAlertId?: string | null;
   activeView: AppView;
   onNavigate: (view: AppView) => void;
   theme: "dark" | "light";
@@ -76,6 +79,9 @@ export function WorkbenchPage({
   onChangeScope,
   bucket,
   onSelectBucket,
+  selectedAlertId,
+  onSelectAlert,
+  deepLinkAlertId = null,
   activeView,
   onNavigate,
   theme,
@@ -85,7 +91,7 @@ export function WorkbenchPage({
   const [pillar, setPillar] = useState<AlertPillar | "all">("all");
   const [severity, setSeverity] = useState<QualityGateSeverity | "all">("all");
   const [search, setSearch] = useState("");
-  const [selectedAlertId, setSelectedAlertId] = useState<string | null>(null);
+  const expandedDeepLinkRef = useRef<string | null>(null);
 
   const alertsQuery = useQuery({
     queryKey: [
@@ -116,15 +122,41 @@ export function WorkbenchPage({
   const bucketCounts = alertsQuery.data?.bucket_counts ?? EMPTY_COUNTS;
   const qualityGate = alertsQuery.data?.quality_gate;
 
-  // Keep inspector anchored on a visible row whenever list changes.
+  // Preserve deep-linked `?alert=<id>` (switching to `all` bucket if it is triaged/suppressed/fixed)
+  // while keeping the inspector anchored on a visible row during normal filtering.
   useEffect(() => {
+    if (!alertsQuery.isSuccess) {
+      return;
+    }
+    if (
+      selectedAlertId &&
+      selectedAlertId === deepLinkAlertId &&
+      !items.some((item) => item.id === selectedAlertId) &&
+      bucket !== "all" &&
+      expandedDeepLinkRef.current !== selectedAlertId
+    ) {
+      expandedDeepLinkRef.current = selectedAlertId;
+      onSelectBucket("all");
+      return;
+    }
     if (items.length === 0) {
       return;
     }
     if (!selectedAlertId || !items.some((item) => item.id === selectedAlertId)) {
-      setSelectedAlertId(items[0].id);
+      if (selectedAlertId && selectedAlertId === deepLinkAlertId && bucket !== "all") {
+        return;
+      }
+      onSelectAlert(items[0].id);
     }
-  }, [items, selectedAlertId]);
+  }, [
+    alertsQuery.isSuccess,
+    items,
+    selectedAlertId,
+    deepLinkAlertId,
+    bucket,
+    onSelectBucket,
+    onSelectAlert,
+  ]);
 
   const hasActiveFilters = pillar !== "all" || severity !== "all" || search.trim() !== "";
   const activeProjectObj = selectedProject
@@ -307,7 +339,7 @@ export function WorkbenchPage({
         <AlertsTable
           alerts={items}
           selectedAlertId={selectedAlertId}
-          onSelectAlert={setSelectedAlertId}
+          onSelectAlert={onSelectAlert}
           isLoading={alertsQuery.isLoading}
         />
       </main>

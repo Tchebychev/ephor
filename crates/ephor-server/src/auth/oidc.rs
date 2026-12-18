@@ -303,38 +303,48 @@ pub fn validate_group_mappings(rules: &[GroupMappingRule]) -> ApiResult<Vec<Grou
     Ok(validated)
 }
 
+/// Validates that a raw JWKS JSON document contains a non-empty `keys` array of JSON objects
+/// with ZERO private or symmetric JWK secret fields (`d`, `p`, `q`, `dp`, `dq`, `qi`, `oth`, `k`).
+///
+/// Shared across OIDC SSO, GitHub Actions OIDC, and GitLab CI OIDC so private key material is
+/// never persisted in plaintext PostgreSQL `pinned_jwks_json` columns.
+pub fn ensure_public_jwks_json(value: &Value) -> Result<(), String> {
+    const FORBIDDEN_SECRET_FIELDS: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
+
+    let Some(keys) = value.get("keys").and_then(Value::as_array) else {
+        return Err(
+            "pinned_jwks_json must be a JSON object containing a non-empty 'keys' array"
+                .to_string(),
+        );
+    };
+    if keys.is_empty() {
+        return Err(
+            "pinned_jwks_json 'keys' array must contain at least one public JWK".to_string(),
+        );
+    }
+
+    for key in keys {
+        let Some(obj) = key.as_object() else {
+            return Err("each entry in pinned_jwks_json.keys must be a JSON object".to_string());
+        };
+        for forbidden in FORBIDDEN_SECRET_FIELDS {
+            if obj.get(forbidden).is_some_and(|v| !v.is_null()) {
+                return Err(format!(
+                    "pinned_jwks_json must contain ONLY public keys (rejected secret JWK field '{forbidden}')"
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// Validates a pinned public JWKS JSON document for offline air-gapped ID token verification.
 ///
 /// Explicitly rejects any JWK containing private or symmetric secret fields (`d`, `p`, `q`, `dp`,
 /// `dq`, `qi`, `oth`, `k`) so private key material is never stored in `pinned_jwks_json`.
 pub fn validate_pinned_jwks(value: &Value) -> ApiResult<CoreJsonWebKeySet> {
-    const FORBIDDEN_SECRET_FIELDS: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
-
-    let Some(keys) = value.get("keys").and_then(Value::as_array) else {
-        return Err(ApiError::bad_request(
-            "pinned_jwks_json must be a JSON object containing a non-empty 'keys' array",
-        ));
-    };
-    if keys.is_empty() {
-        return Err(ApiError::bad_request(
-            "pinned_jwks_json 'keys' array must contain at least one public JWK",
-        ));
-    }
-
-    for key in keys {
-        let Some(obj) = key.as_object() else {
-            return Err(ApiError::bad_request(
-                "each entry in pinned_jwks_json.keys must be a JSON object",
-            ));
-        };
-        for forbidden in FORBIDDEN_SECRET_FIELDS {
-            if obj.get(forbidden).is_some_and(|v| !v.is_null()) {
-                return Err(ApiError::bad_request(format!(
-                    "pinned_jwks_json must contain ONLY public keys (rejected secret JWK field '{forbidden}')"
-                )));
-            }
-        }
-    }
+    ensure_public_jwks_json(value).map_err(ApiError::bad_request)?;
 
     let jwks: CoreJsonWebKeySet = serde_json::from_value(value.clone()).map_err(|err| {
         ApiError::bad_request(format!("invalid pinned_jwks_json JWKS document: {err}"))
@@ -1017,36 +1027,40 @@ pub struct GroupSyncSummary {
     pub synced_org_role: Option<RbacRole>,
 }
 
-/// Synchronizes `user_id`'s `Team` memberships and `Organization` role inside `organization_id`
-/// declaratively from `mappings` and `user_groups` within a single PostgreSQL transaction.
+/// Synchronizes `user_id`'s OIDC-managed `Team` memberships and `Organization` role inside
+/// `organization_id` declaratively from `mappings` and `user_groups` within a single transaction.
 ///
-/// Any `Team` membership or `Organization` role no longer matched by `user_groups` is removed
-/// immediately so revoking a user's `IdP` group takes effect on the very next login.
+/// Only memberships managed by `mappings` or previously synced by `provider_id` (tracked in
+/// `oidc_synced_team_memberships` / `oidc_synced_org_roles`) are pruned when groups change,
+/// preserving manually assigned teams/org roles when `group_mappings` is empty or partial and
+/// never removing or downgrading the sole remaining `Organization` `Admin`.
+#[allow(clippy::too_many_lines)]
 pub async fn sync_oidc_group_memberships(
     pool: &PgPool,
+    provider_id: Uuid,
     organization_id: Uuid,
     user_id: Uuid,
     mappings: &[GroupMappingRule],
     user_groups: &[String],
 ) -> Result<GroupSyncSummary, AuthError> {
-    #[derive(sqlx::FromRow)]
-    struct TeamRow {
-        id: Uuid,
-        slug: String,
-    }
-
     let group_set: HashSet<&str> = user_groups.iter().map(String::as_str).collect();
-    let mut desired_team_slugs: Vec<String> = Vec::new();
+    let mut desired_team_slugs: HashSet<String> = HashSet::new();
+    let mut mapped_team_slugs: HashSet<String> = HashSet::new();
     let mut desired_org_role: Option<RbacRole> = None;
+    let mut has_any_org_role_mapping = false;
 
     for rule in mappings {
+        if let Some(ref slug) = rule.team_slug {
+            mapped_team_slugs.insert(slug.clone());
+        }
+        if rule.org_role.is_some() {
+            has_any_org_role_mapping = true;
+        }
         if !group_set.contains(rule.idp_group.as_str()) {
             continue;
         }
         if let Some(ref slug) = rule.team_slug {
-            if !desired_team_slugs.iter().any(|s| s == slug) {
-                desired_team_slugs.push(slug.clone());
-            }
+            desired_team_slugs.insert(slug.clone());
         }
         if let Some(role) = rule.org_role {
             desired_org_role = Some(desired_org_role.map_or(role, |cur| cur.max(role)));
@@ -1058,41 +1072,42 @@ pub async fn sync_oidc_group_memberships(
         .await
         .map_err(|err| AuthError::Internal(err.to_string()))?;
 
-    let resolved_teams: Vec<TeamRow> = if desired_team_slugs.is_empty() {
-        Vec::new()
-    } else {
-        sqlx::query_as(
-            "SELECT id, slug FROM teams
-             WHERE organization_id = $1 AND slug = ANY($2)
-             ORDER BY slug ASC",
-        )
-        .bind(organization_id)
-        .bind(&desired_team_slugs)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|err| AuthError::Internal(err.to_string()))?
-    };
+    let org_teams: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, slug FROM teams WHERE organization_id = $1")
+            .bind(organization_id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|err| AuthError::Internal(err.to_string()))?;
 
-    let desired_team_ids: Vec<Uuid> = resolved_teams.iter().map(|t| t.id).collect();
-    let synced_team_slugs: Vec<String> = resolved_teams.into_iter().map(|t| t.slug).collect();
+    let slug_to_team_id: HashMap<String, Uuid> = org_teams
+        .iter()
+        .map(|(id, slug)| (slug.clone(), *id))
+        .collect();
+    let team_id_to_slug: HashMap<Uuid, String> = org_teams.into_iter().collect();
 
-    // Remove memberships for any team in this organization no longer matched by IdP groups.
-    sqlx::query(
-        "DELETE FROM team_members tm
-         USING teams t
-         WHERE tm.team_id = t.id
-           AND t.organization_id = $1
-           AND tm.user_id = $2
-           AND NOT (tm.team_id = ANY($3))",
+    let desired_team_ids: HashSet<Uuid> = desired_team_slugs
+        .iter()
+        .filter_map(|slug| slug_to_team_id.get(slug).copied())
+        .collect();
+
+    let mut managed_team_ids: HashSet<Uuid> = mapped_team_slugs
+        .iter()
+        .filter_map(|slug| slug_to_team_id.get(slug).copied())
+        .collect();
+
+    let previously_synced_teams: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT team_id
+         FROM oidc_synced_team_memberships
+         WHERE provider_id = $1 AND user_id = $2",
     )
-    .bind(organization_id)
+    .bind(provider_id)
     .bind(user_id)
-    .bind(&desired_team_ids)
-    .execute(&mut *tx)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|err| AuthError::Internal(err.to_string()))?;
+    managed_team_ids.extend(previously_synced_teams);
 
-    for team_id in &desired_team_ids {
+    for &team_id in &desired_team_ids {
         sqlx::query(
             "INSERT INTO team_members (team_id, user_id)
              VALUES ($1, $2)
@@ -1103,9 +1118,88 @@ pub async fn sync_oidc_group_memberships(
         .execute(&mut *tx)
         .await
         .map_err(|err| AuthError::Internal(err.to_string()))?;
+
+        sqlx::query(
+            "INSERT INTO oidc_synced_team_memberships (provider_id, user_id, team_id, synced_at)
+             VALUES ($1, $2, $3, now())
+             ON CONFLICT (provider_id, user_id, team_id)
+             DO UPDATE SET synced_at = now()",
+        )
+        .bind(provider_id)
+        .bind(user_id)
+        .bind(team_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| AuthError::Internal(err.to_string()))?;
     }
 
+    for team_id in managed_team_ids.difference(&desired_team_ids) {
+        sqlx::query("DELETE FROM team_members WHERE team_id = $1 AND user_id = $2")
+            .bind(team_id)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| AuthError::Internal(err.to_string()))?;
+
+        sqlx::query(
+            "DELETE FROM oidc_synced_team_memberships
+             WHERE provider_id = $1 AND user_id = $2 AND team_id = $3",
+        )
+        .bind(provider_id)
+        .bind(user_id)
+        .bind(team_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| AuthError::Internal(err.to_string()))?;
+    }
+
+    let had_synced_org_role: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM oidc_synced_org_roles
+            WHERE provider_id = $1 AND user_id = $2 AND organization_id = $3
+        )",
+    )
+    .bind(provider_id)
+    .bind(user_id)
+    .bind(organization_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|err| AuthError::Internal(err.to_string()))?;
+
+    let is_sole_org_admin =
+        async |tx: &mut sqlx::Transaction<'_, sqlx::Postgres>| -> Result<bool, AuthError> {
+            let current_role: Option<String> = sqlx::query_scalar(
+                "SELECT role FROM organization_members
+             WHERE organization_id = $1 AND user_id = $2",
+            )
+            .bind(organization_id)
+            .bind(user_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|err| AuthError::Internal(err.to_string()))?;
+            if current_role.as_deref() != Some(RbacRole::Admin.as_str()) {
+                return Ok(false);
+            }
+            let other_admins: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM organization_members
+             WHERE organization_id = $1 AND role = 'admin' AND user_id <> $2",
+            )
+            .bind(organization_id)
+            .bind(user_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|err| AuthError::Internal(err.to_string()))?;
+            Ok(other_admins == 0)
+        };
+
     if let Some(role) = desired_org_role {
+        let preserve_admin = role != RbacRole::Admin && is_sole_org_admin(&mut tx).await?;
+        let effective_role = if preserve_admin {
+            RbacRole::Admin
+        } else {
+            role
+        };
+
         sqlx::query(
             "INSERT INTO organization_members (organization_id, user_id, role)
              VALUES ($1, $2, $3)
@@ -1114,17 +1208,42 @@ pub async fn sync_oidc_group_memberships(
         )
         .bind(organization_id)
         .bind(user_id)
-        .bind(role.as_str())
+        .bind(effective_role.as_str())
         .execute(&mut *tx)
         .await
         .map_err(|err| AuthError::Internal(err.to_string()))?;
-    } else {
+
         sqlx::query(
-            "DELETE FROM organization_members
-             WHERE organization_id = $1 AND user_id = $2",
+            "INSERT INTO oidc_synced_org_roles (provider_id, user_id, organization_id, synced_at)
+             VALUES ($1, $2, $3, now())
+             ON CONFLICT (provider_id, user_id, organization_id)
+             DO UPDATE SET synced_at = now()",
         )
-        .bind(organization_id)
+        .bind(provider_id)
         .bind(user_id)
+        .bind(organization_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| AuthError::Internal(err.to_string()))?;
+    } else if had_synced_org_role || has_any_org_role_mapping {
+        if !is_sole_org_admin(&mut tx).await? {
+            sqlx::query(
+                "DELETE FROM organization_members
+                 WHERE organization_id = $1 AND user_id = $2",
+            )
+            .bind(organization_id)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| AuthError::Internal(err.to_string()))?;
+        }
+        sqlx::query(
+            "DELETE FROM oidc_synced_org_roles
+             WHERE provider_id = $1 AND user_id = $2 AND organization_id = $3",
+        )
+        .bind(provider_id)
+        .bind(user_id)
+        .bind(organization_id)
         .execute(&mut *tx)
         .await
         .map_err(|err| AuthError::Internal(err.to_string()))?;
@@ -1133,6 +1252,12 @@ pub async fn sync_oidc_group_memberships(
     tx.commit()
         .await
         .map_err(|err| AuthError::Internal(err.to_string()))?;
+
+    let mut synced_team_slugs: Vec<String> = desired_team_ids
+        .into_iter()
+        .filter_map(|id| team_id_to_slug.get(&id).cloned())
+        .collect();
+    synced_team_slugs.sort();
 
     Ok(GroupSyncSummary {
         synced_team_slugs,
@@ -1147,6 +1272,7 @@ pub async fn sync_oidc_group_memberships(
 /// declarative `Team` memberships and `Organization` roles on every login.
 #[derive(Debug, Clone)]
 pub struct OidcAuthProvider {
+    provider_uuid: Uuid,
     provider_key: String,
     organization_id: Uuid,
     enabled: bool,
@@ -1158,6 +1284,7 @@ impl OidcAuthProvider {
     pub fn from_row(row: &OidcProviderRow) -> ApiResult<Self> {
         let group_mappings = row.parsed_group_mappings()?;
         Ok(Self {
+            provider_uuid: row.id,
             provider_key: format!("oidc:{}", row.id),
             organization_id: row.organization_id,
             enabled: row.enabled,
@@ -1194,6 +1321,7 @@ impl AuthProvider for OidcAuthProvider {
         pool: &'a PgPool,
         credentials: AuthCredentials,
     ) -> AuthFuture<'a> {
+        let provider_uuid = self.provider_uuid;
         let provider_key = self.provider_key.clone();
         let organization_id = self.organization_id;
         let enabled = self.enabled;
@@ -1217,6 +1345,7 @@ impl AuthProvider for OidcAuthProvider {
             let user = resolve_or_provision_identity(pool, &identity).await?;
             let _ = sync_oidc_group_memberships(
                 pool,
+                provider_uuid,
                 organization_id,
                 user.id,
                 &mappings,

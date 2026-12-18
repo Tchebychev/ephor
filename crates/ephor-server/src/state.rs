@@ -72,20 +72,20 @@ pub struct AppState {
 
 impl AppState {
     /// Constructs [`AppState`] from a [`ServerConfig`], live pool, and bootstrapped default org,
-    /// returning a configuration error if outbound TLS CA bundles fail to load.
+    /// returning a configuration error if outbound TLS CA bundles or GitHub runtime setup fail.
     pub fn try_from_config(
         config: &ServerConfig,
         pool: PgPool,
         default_organization: Organization,
     ) -> ServerResult<Self> {
         let http_client = Arc::new(config.build_webhook_http_client()?);
-        Ok(Self::from_config_with_clients(
+        Self::try_from_config_with_clients(
             config,
             pool,
             default_organization,
             http_client,
             Arc::new(OidcCache::new(DEFAULT_JWKS_MIN_REFRESH_INTERVAL)),
-        ))
+        )
     }
 
     /// Constructs [`AppState`] from a [`ServerConfig`], live pool, and bootstrapped default org.
@@ -98,16 +98,17 @@ impl AppState {
             .expect("ServerConfig outbound HTTP client must be valid")
     }
 
-    /// Constructs [`AppState`] with explicitly injected [`OutboundHttpClient`] and [`OidcCache`].
-    pub fn from_config_with_clients(
+    /// Fallible constructor accepting explicitly injected [`OutboundHttpClient`] and [`OidcCache`],
+    /// propagating [`GitHubRuntime::from_server_config`] errors cleanly without swallowing them.
+    pub fn try_from_config_with_clients(
         config: &ServerConfig,
         pool: PgPool,
         default_organization: Organization,
         outbound_http: Arc<OutboundHttpClient>,
         oidc_cache: Arc<OidcCache>,
-    ) -> Self {
-        let github = GitHubRuntime::from_server_config(config).unwrap_or_default();
-        Self {
+    ) -> ServerResult<Self> {
+        let github = GitHubRuntime::from_server_config(config)?;
+        Ok(Self {
             pool,
             enable_swagger_ui: config.enable_swagger_ui,
             max_body_bytes: config.max_body_bytes,
@@ -135,7 +136,25 @@ impl AppState {
             outbound_http_base: config.outbound_http_config(),
             jwks_cache: JwksCache::new(),
             metrics: global_metrics(),
-        }
+        })
+    }
+
+    /// Constructs [`AppState`] with explicitly injected [`OutboundHttpClient`] and [`OidcCache`].
+    pub fn from_config_with_clients(
+        config: &ServerConfig,
+        pool: PgPool,
+        default_organization: Organization,
+        outbound_http: Arc<OutboundHttpClient>,
+        oidc_cache: Arc<OidcCache>,
+    ) -> Self {
+        Self::try_from_config_with_clients(
+            config,
+            pool,
+            default_organization,
+            outbound_http,
+            oidc_cache,
+        )
+        .expect("ServerConfig GitHub runtime must be valid")
     }
 
     /// Constructs [`AppState`] with standard defaults for programmatic callers and tests.

@@ -1653,3 +1653,339 @@ async fn spawn_custom_ca_https_gitlab_stub(
 
     (ca_pem, https_base, handle)
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn gitlab_oidc_pipeline_id_precedence_get_scan_rejection_jwk_validation_and_multi_instance_monorepo(
+) {
+    let oidc_key_a = ephemeral_rsa_key();
+    let oidc_key_b =
+        RsaPrivateKey::new(&mut OsRng, 2048).expect("ephemeral 2048-bit RSA key for instance B");
+    let jwks_a = build_jwks_json(oidc_key_a, "gl-a-kid");
+    let jwks_b = build_jwks_json(&oidc_key_b, "gl-b-kid");
+    let bot_token = format!("{}-{}", "glpat", "test_multi_inst_62");
+
+    let (primary_url, primary_state, primary_handle) =
+        spawn_stub_gitlab(bot_token.clone(), jwks_a.clone(), 0).await;
+    let (secondary_url, secondary_state, secondary_handle) =
+        spawn_stub_gitlab(bot_token.clone(), jwks_b.clone(), 0).await;
+
+    primary_state.projects.lock().unwrap().insert(
+        42,
+        json!({
+            "id": 42,
+            "name": "monorepo",
+            "path": "monorepo",
+            "path_with_namespace": "corp-a/monorepo",
+            "default_branch": "main",
+            "visibility": "private",
+            "namespace": { "id": 100 }
+        }),
+    );
+    secondary_state.projects.lock().unwrap().insert(
+        42,
+        json!({
+            "id": 42,
+            "name": "payments",
+            "path": "payments",
+            "path_with_namespace": "corp-b/payments",
+            "default_branch": "main",
+            "visibility": "private",
+            "namespace": { "id": 200 }
+        }),
+    );
+
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        outbound_ssrf_policy: loopback_test_ssrf_policy(),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        primary_handle.abort();
+        secondary_handle.abort();
+        return;
+    };
+
+    let http = reqwest::Client::new();
+    let (admin_cookie, admin_csrf) =
+        login_session(&http, server.base_url(), ADMIN_EMAIL, ADMIN_PASS).await;
+
+    // 1. Finding #9: pinned_jwks_json with private 'd' or symmetric 'k' MUST be rejected with 400.
+    let mut bad_jwk = jwks_a.clone();
+    bad_jwk["keys"][0]["d"] = json!("leaked-private-exponent");
+    let reject_jwk = http
+        .post(format!(
+            "{}/api/v1/organizations/default/integrations/gitlab",
+            server.base_url()
+        ))
+        .header("Cookie", &admin_cookie)
+        .header("Origin", server.base_url())
+        .header("X-CSRF-Token", &admin_csrf)
+        .json(&json!({
+            "display_name": "Bad JWK GitLab",
+            "base_url": primary_url,
+            "auth_kind": "project_token",
+            "access_token": bot_token,
+            "oidc_issuer_url": primary_url,
+            "oidc_audience": "https://ephor.corp.example",
+            "pinned_jwks_json": bad_jwk,
+        }))
+        .send()
+        .await
+        .expect("reject bad jwk");
+    assert_eq!(reject_jwk.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Finding #10: Create TWO Self-Managed GitLab connections and import project ID 42 on BOTH,
+    //    including TWO monorepo subpath projects on connection A!
+    let conn_a: Value = http
+        .post(format!(
+            "{}/api/v1/organizations/default/integrations/gitlab",
+            server.base_url()
+        ))
+        .header("Cookie", &admin_cookie)
+        .header("Origin", server.base_url())
+        .header("X-CSRF-Token", &admin_csrf)
+        .json(&json!({
+            "display_name": "GitLab A",
+            "base_url": primary_url,
+            "auth_kind": "project_token",
+            "access_token": bot_token,
+            "oidc_issuer_url": primary_url,
+            "oidc_audience": "https://ephor.corp.example",
+            "pinned_jwks_json": jwks_a,
+        }))
+        .send()
+        .await
+        .expect("create conn A")
+        .json()
+        .await
+        .expect("conn A json");
+    let primary_conn_id = conn_a["id"].as_str().expect("conn A id").to_string();
+
+    let conn_b: Value = http
+        .post(format!(
+            "{}/api/v1/organizations/default/integrations/gitlab",
+            server.base_url()
+        ))
+        .header("Cookie", &admin_cookie)
+        .header("Origin", server.base_url())
+        .header("X-CSRF-Token", &admin_csrf)
+        .json(&json!({
+            "display_name": "GitLab B",
+            "base_url": secondary_url,
+            "auth_kind": "project_token",
+            "access_token": bot_token,
+            "oidc_issuer_url": secondary_url,
+            "oidc_audience": "https://ephor.corp.example",
+            "pinned_jwks_json": jwks_b,
+        }))
+        .send()
+        .await
+        .expect("create conn B")
+        .json()
+        .await
+        .expect("conn B json");
+    let secondary_conn_id = conn_b["id"].as_str().expect("conn B id").to_string();
+
+    let imp_a = http
+        .post(format!(
+            "{}/api/v1/organizations/default/integrations/gitlab/{primary_conn_id}/import",
+            server.base_url()
+        ))
+        .header("Cookie", &admin_cookie)
+        .header("Origin", server.base_url())
+        .header("X-CSRF-Token", &admin_csrf)
+        .json(&json!({
+            "projects": [
+                { "gitlab_project_id": 42, "slug": "gl-mono-api", "subpath": "services/api" },
+                { "gitlab_project_id": 42, "slug": "gl-mono-web", "subpath": "services/web" }
+            ]
+        }))
+        .send()
+        .await
+        .expect("import monorepo on conn A");
+    assert_eq!(imp_a.status(), StatusCode::CREATED);
+
+    let imp_b = http
+        .post(format!(
+            "{}/api/v1/organizations/default/integrations/gitlab/{secondary_conn_id}/import",
+            server.base_url()
+        ))
+        .header("Cookie", &admin_cookie)
+        .header("Origin", server.base_url())
+        .header("X-CSRF-Token", &admin_csrf)
+        .json(&json!({
+            "projects": [{ "gitlab_project_id": 42, "slug": "gl-b-payments" }]
+        }))
+        .send()
+        .await
+        .expect("import same gitlab_project_id 42 on conn B");
+    assert_eq!(imp_b.status(), StatusCode::CREATED);
+
+    // 3. Finding #2 (server): Verified GitLab OIDC `pipeline_id` MUST take precedence over untrusted
+    //    `X-Ephor-Ci-Run-Id` header (e.g. a job ID)!
+    let now = Utc::now().timestamp();
+    let report = build_hostile_mr_scan_report("safe_placeholder");
+    let jwt_a = sign_rs256_jwt(
+        oidc_key_a,
+        "gl-a-kid",
+        &json!({
+            "iss": primary_url,
+            "aud": "https://ephor.corp.example",
+            "sub": "project_path:corp-a/monorepo:ref_type:branch:ref:main",
+            "jti": "gl-jti-pipeline-precedence-1",
+            "iat": now - 10,
+            "nbf": now - 10,
+            "exp": now + 300,
+            "project_id": "42",
+            "namespace_id": "100",
+            "project_path": "corp-a/monorepo",
+            "ref": "main",
+            "ref_type": "branch",
+            "ref_protected": "true",
+            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pipeline_id": "991122"
+        }),
+    );
+    let up_a = http
+        .post(format!(
+            "{}/api/v1/projects/default/gl-mono-api/scans",
+            server.base_url()
+        ))
+        .header("Authorization", format!("Bearer {jwt_a}"))
+        .header("X-Ephor-Ci-Run-Id", "554433")
+        .json(&report)
+        .send()
+        .await
+        .expect("upload gitlab oidc scan");
+    assert_eq!(up_a.status(), StatusCode::ACCEPTED);
+    let scan_id = up_a.json::<Value>().await.expect("json")["scan_run_id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+
+    // Poll with admin session -> `ci_run_id` MUST be verified `pipeline_id` ("991122"), NOT "554433"!
+    let scan_doc: Value = http
+        .get(format!("{}/api/v1/scans/{scan_id}", server.base_url()))
+        .header("Cookie", &admin_cookie)
+        .send()
+        .await
+        .expect("get scan")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(
+        scan_doc["ci_run_id"], "991122",
+        "verified GitLab OIDC pipeline_id must take precedence over X-Ephor-Ci-Run-Id header"
+    );
+
+    // 4. Finding #4: GET /api/v1/scans/{id} with a GitLab OIDC JWT MUST return 401 with consistent message!
+    let poll_gl_jwt = sign_rs256_jwt(
+        oidc_key_a,
+        "gl-a-kid",
+        &json!({
+            "iss": primary_url,
+            "aud": "https://ephor.corp.example",
+            "sub": "project_path:corp-a/monorepo:ref_type:branch:ref:main",
+            "jti": "gl-jti-never-consumed-on-get",
+            "iat": now - 10,
+            "nbf": now - 10,
+            "exp": now + 300,
+            "project_id": "42",
+            "namespace_id": "100",
+            "ref": "main",
+            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pipeline_id": "991122"
+        }),
+    );
+    let poll_oidc = http
+        .get(format!("{}/api/v1/scans/{scan_id}", server.base_url()))
+        .header("Authorization", format!("Bearer {poll_gl_jwt}"))
+        .send()
+        .await
+        .expect("get scan with gitlab oidc");
+    assert_eq!(poll_oidc.status(), StatusCode::UNAUTHORIZED);
+    let poll_err: Value = poll_oidc.json().await.expect("err json");
+    assert!(
+        poll_err["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("single-use for POST /scans"),
+        "expected consistent single-use OIDC message, got: {poll_err}"
+    );
+
+    // 5. Verify GitLab Instance B OIDC authorizes `gl-b-payments` (same numeric gitlab_project_id 42!).
+    let jwt_b = sign_rs256_jwt(
+        &oidc_key_b,
+        "gl-b-kid",
+        &json!({
+            "iss": secondary_url,
+            "aud": "https://ephor.corp.example",
+            "sub": "project_path:corp-b/payments:ref_type:branch:ref:main",
+            "jti": "gl-jti-inst-b-42",
+            "iat": now - 10,
+            "nbf": now - 10,
+            "exp": now + 300,
+            "project_id": "42",
+            "namespace_id": "200",
+            "project_path": "corp-b/payments",
+            "ref": "main",
+            "ref_type": "branch",
+            "ref_protected": "true",
+            "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "pipeline_id": "334455"
+        }),
+    );
+    let up_b = http
+        .post(format!(
+            "{}/api/v1/projects/default/gl-b-payments/scans",
+            server.base_url()
+        ))
+        .header("Authorization", format!("Bearer {jwt_b}"))
+        .json(&report)
+        .send()
+        .await
+        .expect("upload gitlab B project 42");
+    assert_eq!(up_b.status(), StatusCode::ACCEPTED);
+
+    // 6. Verify second monorepo subpath project `gl-mono-web` on Instance A also works!
+    let jwt_a_web = sign_rs256_jwt(
+        oidc_key_a,
+        "gl-a-kid",
+        &json!({
+            "iss": primary_url,
+            "aud": "https://ephor.corp.example",
+            "sub": "project_path:corp-a/monorepo:ref_type:branch:ref:main",
+            "jti": "gl-jti-mono-web-42",
+            "iat": now - 10,
+            "nbf": now - 10,
+            "exp": now + 300,
+            "project_id": "42",
+            "namespace_id": "100",
+            "project_path": "corp-a/monorepo",
+            "ref": "main",
+            "ref_type": "branch",
+            "ref_protected": "true",
+            "sha": "cccccccccccccccccccccccccccccccccccccccc",
+            "pipeline_id": "991123"
+        }),
+    );
+    let up_a_web = http
+        .post(format!(
+            "{}/api/v1/projects/default/gl-mono-web/scans",
+            server.base_url()
+        ))
+        .header("Authorization", format!("Bearer {jwt_a_web}"))
+        .json(&report)
+        .send()
+        .await
+        .expect("upload gitlab monorepo web");
+    assert_eq!(up_a_web.status(), StatusCode::ACCEPTED);
+
+    primary_handle.abort();
+    secondary_handle.abort();
+    server.shutdown().await;
+}

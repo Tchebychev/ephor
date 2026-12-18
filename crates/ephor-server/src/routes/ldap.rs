@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 use crate::audit::{self, AuditEvent};
 use crate::auth::ldap::{
-    test_ldap_connection, validate_attribute_name, validate_ca_cert_pem,
+    test_ldap_connection_with_extra_ca, validate_attribute_name, validate_ca_cert_pem,
     validate_group_filter_template, validate_group_mappings, validate_ldap_url_and_tls,
     validate_non_empty_dn, validate_user_filter_template, LdapAuthProvider, LdapGroupMapping,
     LdapProviderRecord, LdapProviderResponse, LdapTestConnectionResponse, LdapTlsMode,
@@ -674,7 +674,14 @@ pub async fn test_ldap_provider(
     })?;
 
     let record = find_ldap_provider_in_org(&state, org.id, provider_id).await?;
-    let outcome = test_ldap_connection(&state.pool, &record, keyring).await?;
+    let outcome = test_ldap_connection_with_extra_ca(
+        &state.pool,
+        &record,
+        keyring,
+        state.outbound_http_base.extra_ca_certs_path.as_deref(),
+        &state.outbound_http_base.extra_ca_certs_pem,
+    )
+    .await?;
 
     let target_id = record.id.to_string();
     let _ = audit::record_event(
@@ -800,7 +807,10 @@ pub async fn ldap_login(
     let org_id = record.organization_id;
     let provider_id = record.id;
     let provider_slug = record.slug.clone();
-    let provider = LdapAuthProvider::new(record, keyring);
+    let provider = LdapAuthProvider::new(record, keyring).with_extra_ca(
+        state.outbound_http_base.extra_ca_certs_path.clone(),
+        state.outbound_http_base.extra_ca_certs_pem.clone(),
+    );
 
     let (user, identity) = match provider
         .authenticate_with_identity(

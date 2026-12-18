@@ -1,6 +1,7 @@
 //! Admin HTTP routes for Standard Webhooks v1.0.0 configuration, testing, deliveries, and DLQ replay.
 
 use std::collections::HashSet;
+use std::fmt;
 use std::str::FromStr;
 
 use axum::extract::{Path, Query, State};
@@ -42,7 +43,7 @@ pub struct ListWebhooksQuery {
 }
 
 /// Request body for `POST /api/v1/organizations/{org}/webhooks`.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 pub struct CreateOutboundWebhookRequest {
     /// Human-readable webhook display name.
     pub name: String,
@@ -64,8 +65,25 @@ pub struct CreateOutboundWebhookRequest {
     pub enabled: Option<bool>,
 }
 
+impl fmt::Debug for CreateOutboundWebhookRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreateOutboundWebhookRequest")
+            .field("name", &self.name)
+            .field("target_url", &self.target_url)
+            .field("project_slug", &self.project_slug)
+            .field("subscribed_events", &self.subscribed_events)
+            .field("min_severity", &self.min_severity)
+            .field(
+                "signing_secret",
+                &self.signing_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("enabled", &self.enabled)
+            .finish()
+    }
+}
+
 /// Request body for `PUT /api/v1/organizations/{org}/webhooks/{id}`.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 pub struct UpdateOutboundWebhookRequest {
     /// Human-readable webhook display name.
     pub name: String,
@@ -87,6 +105,24 @@ pub struct UpdateOutboundWebhookRequest {
     /// Set to `true` to auto-generate and rotate to a fresh `whsec_` signing secret.
     #[serde(default)]
     pub rotate_secret: Option<bool>,
+}
+
+impl fmt::Debug for UpdateOutboundWebhookRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UpdateOutboundWebhookRequest")
+            .field("name", &self.name)
+            .field("target_url", &self.target_url)
+            .field("project_slug", &self.project_slug)
+            .field("subscribed_events", &self.subscribed_events)
+            .field("min_severity", &self.min_severity)
+            .field("enabled", &self.enabled)
+            .field(
+                "signing_secret",
+                &self.signing_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("rotate_secret", &self.rotate_secret)
+            .finish()
+    }
 }
 
 /// Query parameters for `GET /api/v1/organizations/{org}/webhooks/{id}/deliveries`.

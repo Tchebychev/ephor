@@ -355,3 +355,227 @@ fn parses_metrics_bind_default_ephemeral_and_disabled() {
         other => panic!("expected Serve, got {other:?}"),
     }
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn secret_bearing_server_dtos_redact_plaintext_secrets_in_debug() {
+    use chrono::Utc;
+    use ephor_server::auth::session::{AuthenticatedSession, CreatedSession};
+    use ephor_server::auth::token::{ApiTokenScope, ApiTokenSummary, CreatedApiTokenResponse};
+    use ephor_server::auth::{AuthMethod, UserSummary};
+    use ephor_server::routes::webhooks::{
+        CreateOutboundWebhookRequest, UpdateOutboundWebhookRequest,
+    };
+    use ephor_server::webhooks::{
+        CreatedOutboundWebhookResponse, OutboundWebhookResponse, UpdatedOutboundWebhookResponse,
+        WebhookEventType,
+    };
+    use uuid::Uuid;
+
+    let wh_secret = ["whsec_", "DEBUG_REDACT_TEST_", "AAAABBBBCCCCDDDD"].concat();
+    let cookie_secret = ["sess_cookie_", "DEBUG_REDACT_TEST_", "11223344"].concat();
+    let api_secret = ["ephor_org_", "DEBUG_REDACT_TEST_", "55667788"].concat();
+
+    let create_req = CreateOutboundWebhookRequest {
+        name: "SIEM".to_string(),
+        target_url: "https://siem.example.com/hook".to_string(),
+        project_slug: None,
+        subscribed_events: vec![WebhookEventType::ScanCompleted],
+        min_severity: None,
+        signing_secret: Some(wh_secret.clone()),
+        enabled: Some(true),
+    };
+    let update_req = UpdateOutboundWebhookRequest {
+        name: "SIEM".to_string(),
+        target_url: "https://siem.example.com/hook".to_string(),
+        project_slug: None,
+        subscribed_events: vec![WebhookEventType::ScanCompleted],
+        min_severity: None,
+        enabled: true,
+        signing_secret: Some(wh_secret.clone()),
+        rotate_secret: Some(false),
+    };
+    let now = Utc::now();
+    let wh_summary = OutboundWebhookResponse {
+        id: Uuid::new_v4(),
+        organization_id: Uuid::new_v4(),
+        project_id: None,
+        project_slug: None,
+        name: "SIEM".to_string(),
+        target_url: "https://siem.example.com/hook".to_string(),
+        subscribed_events: vec![WebhookEventType::ScanCompleted],
+        min_severity: None,
+        enabled: true,
+        pending_deliveries: 0,
+        dead_letter_deliveries: 0,
+        created_at: now,
+        updated_at: now,
+    };
+    let created_resp = CreatedOutboundWebhookResponse {
+        webhook: wh_summary.clone(),
+        signing_secret: wh_secret.clone(),
+    };
+    let updated_resp = UpdatedOutboundWebhookResponse {
+        webhook: wh_summary,
+        signing_secret: Some(wh_secret.clone()),
+    };
+    let created_session = CreatedSession {
+        raw_cookie_token: cookie_secret.clone(),
+        session: AuthenticatedSession {
+            session_id: Uuid::new_v4(),
+            user: UserSummary {
+                id: Uuid::new_v4(),
+                email: "alice@example.com".to_string(),
+                display_name: "Alice".to_string(),
+                is_active: true,
+                is_break_glass: false,
+            },
+            csrf_token: "csrf-placeholder".to_string(),
+            auth_method: AuthMethod::Local,
+            sliding_expires_at: now,
+            absolute_expires_at: now,
+        },
+    };
+    let created_api_token = CreatedApiTokenResponse {
+        token: ApiTokenSummary {
+            id: Uuid::new_v4(),
+            organization_id: Uuid::new_v4(),
+            project_id: None,
+            scope: ApiTokenScope::Organization,
+            name: "ci".to_string(),
+            token_prefix: "ephor_or".to_string(),
+            expires_at: None,
+            last_used_at: None,
+            revoked_at: None,
+            created_by: None,
+            created_at: now,
+        },
+        raw_token: api_secret.clone(),
+    };
+
+    for (label, rendered, forbidden) in [
+        (
+            "CreateOutboundWebhookRequest",
+            format!("{create_req:?}"),
+            &wh_secret,
+        ),
+        (
+            "UpdateOutboundWebhookRequest",
+            format!("{update_req:?}"),
+            &wh_secret,
+        ),
+        (
+            "CreatedOutboundWebhookResponse",
+            format!("{created_resp:?}"),
+            &wh_secret,
+        ),
+        (
+            "UpdatedOutboundWebhookResponse",
+            format!("{updated_resp:?}"),
+            &wh_secret,
+        ),
+        (
+            "CreatedSession",
+            format!("{created_session:?}"),
+            &cookie_secret,
+        ),
+        (
+            "CreatedApiTokenResponse",
+            format!("{created_api_token:?}"),
+            &api_secret,
+        ),
+    ] {
+        assert!(
+            !rendered.contains(forbidden.as_str()),
+            "{label} Debug MUST NOT leak secret: {rendered}"
+        );
+        assert!(
+            rendered.contains("[REDACTED]"),
+            "{label} Debug must contain [REDACTED]: {rendered}"
+        );
+    }
+}
+
+#[test]
+fn extra_ca_certs_is_not_shadowed_by_outbound_ca_cert_path_and_wires_into_otlp_and_ldap() {
+    use ephor_server::auth::ldap::build_rustls_client_config_with_extra_ca;
+    use ephor_server::observability::build_otlp_tracer_provider_with_ca_path;
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+    use uuid::Uuid;
+
+    let make_ca_pem = |cn: &str| {
+        let mut params = CertificateParams::new(Vec::new()).expect("ca params");
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, cn);
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let key = KeyPair::generate().expect("key");
+        params.self_signed(&key).expect("self-signed ca").pem()
+    };
+
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("ca-test-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let ca_primary = dir.join("extra-ca.pem");
+    let ca_secondary = dir.join("outbound-ca.pem");
+    let bad_ca = dir.join("invalid-ca.pem");
+    std::fs::write(&ca_primary, make_ca_pem("Primary Corp CA")).expect("write ca1");
+    std::fs::write(&ca_secondary, make_ca_pem("Secondary Corp CA")).expect("write ca2");
+    std::fs::write(&bad_ca, "not valid pem").expect("write bad ca");
+
+    // Passing BOTH --extra-ca-certs and --outbound-ca-cert-path must prefer --extra-ca-certs
+    // as primary and merge the secondary PEM instead of shadowing!
+    let cli = Cli::try_parse_from([
+        "ephor-server",
+        "serve",
+        "--database-url",
+        "postgres://postgres@127.0.0.1:5432/ephor",
+        "--extra-ca-certs",
+        ca_primary.to_str().expect("utf8"),
+        "--outbound-ca-cert-path",
+        ca_secondary.to_str().expect("utf8"),
+    ])
+    .expect("parse dual CA flags");
+
+    match cli.into_action().expect("resolve dual CA") {
+        Action::Serve(cfg) => {
+            assert_eq!(
+                cfg.outbound_ca_cert_path.as_deref(),
+                Some(ca_primary.as_path())
+            );
+            assert_eq!(
+                cfg.outbound_ca_certs_pem.len(),
+                1,
+                "secondary --outbound-ca-cert-path must be merged into outbound_ca_certs_pem"
+            );
+            // LDAP rustls client config trusts BOTH primary path and secondary PEM!
+            build_rustls_client_config_with_extra_ca(
+                None,
+                cfg.outbound_ca_cert_path.as_deref(),
+                &cfg.outbound_ca_certs_pem,
+            )
+            .expect("LDAP rustls config must load global extra CA certs");
+        }
+        other => panic!("expected Serve, got {other:?}"),
+    }
+
+    // OTLP tracer provider accepts valid private CA bundle and rejects invalid PEM cleanly.
+    let provider = build_otlp_tracer_provider_with_ca_path(
+        "https://otel.corp.internal:4318/v1/traces",
+        Some(ca_primary.as_path()),
+    )
+    .expect("OTLP provider must accept valid private CA bundle");
+    let _ = provider.shutdown();
+
+    assert!(
+        build_otlp_tracer_provider_with_ca_path(
+            "https://otel.corp.internal:4318/v1/traces",
+            Some(bad_ca.as_path()),
+        )
+        .is_err(),
+        "OTLP provider must reject malformed PEM CA bundle"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

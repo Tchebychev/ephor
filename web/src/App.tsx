@@ -20,9 +20,42 @@ function parseInitialView(): AppView {
   return { kind: "workbench" };
 }
 
-function syncPathForView(view: AppView) {
-  const target = view.kind === "admin" ? `/admin/${view.tabId}` : "/";
-  if (window.location.pathname !== target) {
+interface DeepLinkState {
+  org: string | null;
+  project: string | null;
+  scopeMode: "global" | "pr";
+  prNumber: number | null;
+  alertId: string | null;
+}
+
+function parseDeepLinkFromSearch(search: string): DeepLinkState {
+  const params = new URLSearchParams(search);
+  const org = params.get("org")?.trim() || null;
+  const project = params.get("project")?.trim() || null;
+  const rawPr = params.get("pr")?.trim() ?? "";
+  const parsedPr = /^\d+$/.test(rawPr) ? Number.parseInt(rawPr, 10) : null;
+  const prNumber = parsedPr !== null && parsedPr > 0 ? parsedPr : null;
+  const scopeMode: "global" | "pr" = prNumber !== null ? "pr" : "global";
+  const alertId = params.get("alert")?.trim() || null;
+  return { org, project, scopeMode, prNumber, alertId };
+}
+
+function buildWorkbenchSearch(state: DeepLinkState): string {
+  const params = new URLSearchParams();
+  if (state.org) params.set("org", state.org);
+  if (state.project) params.set("project", state.project);
+  if (state.scopeMode === "pr" && state.prNumber && state.prNumber > 0) {
+    params.set("pr", String(state.prNumber));
+  }
+  if (state.alertId) params.set("alert", state.alertId);
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
+
+function syncPathForView(view: AppView, search = "") {
+  const target = view.kind === "admin" ? `/admin/${view.tabId}` : `/${search}`;
+  const current = `${window.location.pathname}${window.location.search}`;
+  if (current !== target) {
     window.history.pushState(null, "", target);
   }
 }
@@ -37,12 +70,17 @@ const EMPTY_COUNTS: AlertBucketCounts = {
 
 export function App() {
   const queryClient = useQueryClient();
+  const [initialDeepLink] = useState<DeepLinkState>(() =>
+    parseDeepLinkFromSearch(window.location.search),
+  );
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [activeView, setActiveView] = useState<AppView>(parseInitialView);
-  const [selectedOrgSlug, setSelectedOrgSlug] = useState<string | null>(null);
-  const [selectedProject, setSelectedProject] = useState<string | null>(null);
-  const [scopeMode, setScopeMode] = useState<"global" | "pr">("global");
-  const [prNumber, setPrNumber] = useState<number | null>(null);
+  const [selectedOrgSlug, setSelectedOrgSlug] = useState<string | null>(initialDeepLink.org);
+  const [selectedProject, setSelectedProject] = useState<string | null>(initialDeepLink.project);
+  const [scopeMode, setScopeMode] = useState<"global" | "pr">(initialDeepLink.scopeMode);
+  const [prNumber, setPrNumber] = useState<number | null>(initialDeepLink.prNumber);
+  const [selectedAlertId, setSelectedAlertId] = useState<string | null>(initialDeepLink.alertId);
+  const [deepLinkAlertId, setDeepLinkAlertId] = useState<string | null>(initialDeepLink.alertId);
   const [bucket, setBucket] = useState<AlertBucketFilter>("open");
 
   useEffect(() => {
@@ -50,7 +88,16 @@ export function App() {
   }, [theme]);
 
   useEffect(() => {
-    const onPopState = () => setActiveView(parseInitialView());
+    const onPopState = () => {
+      setActiveView(parseInitialView());
+      const parsed = parseDeepLinkFromSearch(window.location.search);
+      setSelectedOrgSlug(parsed.org);
+      setSelectedProject(parsed.project);
+      setScopeMode(parsed.scopeMode);
+      setPrNumber(parsed.prNumber);
+      setSelectedAlertId(parsed.alertId);
+      setDeepLinkAlertId(parsed.alertId);
+    };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
@@ -72,6 +119,24 @@ export function App() {
   const organizations = orgsQuery.data ?? [];
   const selectedOrg =
     organizations.find((o) => o.slug === selectedOrgSlug) ?? organizations[0] ?? null;
+
+  useEffect(() => {
+    if (!me || !selectedOrg || activeView.kind !== "workbench") {
+      return;
+    }
+    const nextSearch = buildWorkbenchSearch({
+      org: selectedOrg.slug,
+      project: selectedProject,
+      scopeMode,
+      prNumber,
+      alertId: selectedAlertId,
+    });
+    const nextUrl = `/${nextSearch}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (currentUrl !== nextUrl) {
+      window.history.replaceState(null, "", nextUrl);
+    }
+  }, [me, selectedOrg, activeView.kind, selectedProject, scopeMode, prNumber, selectedAlertId]);
 
   const projectsQuery = useQuery({
     queryKey: ["projects", selectedOrg?.slug],
@@ -109,7 +174,20 @@ export function App() {
 
   function handleNavigate(view: AppView) {
     setActiveView(view);
-    syncPathForView(view);
+    if (view.kind === "workbench" && selectedOrg) {
+      syncPathForView(
+        view,
+        buildWorkbenchSearch({
+          org: selectedOrg.slug,
+          project: selectedProject,
+          scopeMode,
+          prNumber,
+          alertId: selectedAlertId,
+        }),
+      );
+    } else {
+      syncPathForView(view);
+    }
   }
 
   function handleSelectOrg(slug: string) {
@@ -117,13 +195,28 @@ export function App() {
     setSelectedProject(null);
     setScopeMode("global");
     setPrNumber(null);
+    setSelectedAlertId(null);
+    setDeepLinkAlertId(null);
+  }
+
+  function handleSelectProject(slug: string | null) {
+    setSelectedProject(slug);
+    setSelectedAlertId(null);
+    setDeepLinkAlertId(null);
+  }
+
+  function handleChangeScope(mode: "global" | "pr", pr: number | null) {
+    setScopeMode(mode);
+    setPrNumber(pr);
+    setSelectedAlertId(null);
+    setDeepLinkAlertId(null);
   }
 
   function handleAuthenticated(authenticatedMe: AuthMeResponse) {
     queryClient.setQueryData(["auth-me"], authenticatedMe);
     void queryClient.invalidateQueries({ queryKey: ["organizations"] });
     if (window.location.pathname === "/login") {
-      syncPathForView({ kind: "workbench" });
+      syncPathForView({ kind: "workbench" }, window.location.search);
       setActiveView({ kind: "workbench" });
     }
   }
@@ -141,6 +234,8 @@ export function App() {
       setSelectedProject(null);
       setScopeMode("global");
       setPrNumber(null);
+      setSelectedAlertId(null);
+      setDeepLinkAlertId(null);
       setBucket("open");
       setActiveView({ kind: "workbench" });
       syncPathForView({ kind: "workbench" });
@@ -207,13 +302,10 @@ export function App() {
         projects={projects}
         projectRisks={projectRisks}
         selectedProject={selectedProject}
-        onSelectProject={setSelectedProject}
+        onSelectProject={handleSelectProject}
         scopeMode={scopeMode}
         prNumber={prNumber}
-        onChangeScope={(mode, pr) => {
-          setScopeMode(mode);
-          setPrNumber(pr);
-        }}
+        onChangeScope={handleChangeScope}
         bucket={bucket}
         onSelectBucket={setBucket}
         bucketCounts={projectRisksQuery.data?.bucket_counts ?? EMPTY_COUNTS}
@@ -235,15 +327,15 @@ export function App() {
       projects={projects}
       projectRisks={projectRisks}
       selectedProject={selectedProject}
-      onSelectProject={setSelectedProject}
+      onSelectProject={handleSelectProject}
       scopeMode={scopeMode}
       prNumber={prNumber}
-      onChangeScope={(mode, pr) => {
-        setScopeMode(mode);
-        setPrNumber(pr);
-      }}
+      onChangeScope={handleChangeScope}
       bucket={bucket}
       onSelectBucket={setBucket}
+      selectedAlertId={selectedAlertId}
+      onSelectAlert={setSelectedAlertId}
+      deepLinkAlertId={deepLinkAlertId}
       activeView={activeView}
       onNavigate={handleNavigate}
       theme={theme}

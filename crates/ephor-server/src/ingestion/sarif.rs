@@ -343,6 +343,60 @@ pub fn parse_sarif_to_scan_report(raw_bytes: &[u8]) -> Result<ScanReport, String
     })
 }
 
+/// Resolves the [`Pillar`] of a raw JSON SARIF `result` (and optional matching `rule`) using the
+/// exact same precedence as [`parse_sarif_to_scan_report`].
+pub(crate) fn resolve_pillar_from_json(
+    result: &Value,
+    rule: Option<&Value>,
+    driver_name: &str,
+    rule_id: &str,
+) -> Pillar {
+    if let Some(p) = result
+        .pointer("/properties/pillar")
+        .and_then(Value::as_str)
+        .and_then(|s| Pillar::from_str(s).ok())
+    {
+        return p;
+    }
+    if let Some(p) = rule
+        .and_then(|r| r.pointer("/properties/pillar"))
+        .and_then(Value::as_str)
+        .and_then(|s| Pillar::from_str(s).ok())
+    {
+        return p;
+    }
+
+    for tags in [
+        result.pointer("/properties/tags").and_then(Value::as_array),
+        rule.and_then(|r| r.pointer("/properties/tags"))
+            .and_then(Value::as_array),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for tag in tags.iter().filter_map(Value::as_str) {
+            let lower = tag.trim().to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "secrets" | "secret" | "credential" | "credentials" | "cwe-798"
+            ) {
+                return Pillar::Secrets;
+            }
+            if matches!(
+                lower.as_str(),
+                "sca" | "dependency" | "dependencies" | "cve" | "ghsa"
+            ) {
+                return Pillar::Sca;
+            }
+            if lower == "sast" {
+                return Pillar::Sast;
+            }
+        }
+    }
+
+    infer_pillar_from_names(driver_name, rule_id)
+}
+
 fn lookup_rule<'a>(
     result: &SarifResult,
     driver_rules: &'a [SarifRule],
@@ -411,7 +465,7 @@ fn resolve_pillar(
     infer_pillar_from_names(driver_name, rule_id)
 }
 
-fn infer_pillar_from_names(driver_name: &str, rule_id: &str) -> Pillar {
+pub(crate) fn infer_pillar_from_names(driver_name: &str, rule_id: &str) -> Pillar {
     let lower_driver = driver_name.to_ascii_lowercase();
     let lower_rule = rule_id.to_ascii_lowercase();
 
@@ -537,7 +591,7 @@ fn extract_location_and_snippet(result: &SarifResult) -> (Location, Option<Strin
     )
 }
 
-fn clean_sarif_uri(raw: &str) -> String {
+pub(crate) fn clean_sarif_uri(raw: &str) -> String {
     let stripped = raw
         .trim()
         .strip_prefix("file://")

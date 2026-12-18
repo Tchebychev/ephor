@@ -187,13 +187,16 @@ postgresql:
 
 secrets:
   # Pre-existing Kubernetes Secret holding DATABASE_URL, EPHOR_ENCRYPTION_KEY,
+  # optional EPHOR_ENCRYPTION_KEYS (for zero-downtime key rotation),
   # and/or EPHOR_BOOTSTRAP_ADMIN_PASSWORD (compatible with External Secrets / Vault / Sealed Secrets).
   existingSecret: ""
   databaseUrlKey: DATABASE_URL
   encryptionKeyKey: EPHOR_ENCRYPTION_KEY
+  encryptionKeysKey: EPHOR_ENCRYPTION_KEYS
   bootstrapAdminPasswordKey: EPHOR_BOOTSTRAP_ADMIN_PASSWORD
   # Inline values (used ONLY when existingSecret is empty; prefer existingSecret in production).
   encryptionKey: ""
+  encryptionKeys: ""
   bootstrapAdminEmail: ""
   bootstrapAdminPassword: ""
 

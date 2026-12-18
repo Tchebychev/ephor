@@ -639,9 +639,10 @@ pub async fn browse_gitlab_projects(
         "SELECT l.gitlab_project_id, p.id, p.slug
          FROM gitlab_project_links l
          JOIN projects p ON p.id = l.project_id
-         WHERE p.organization_id = $1",
+         WHERE p.organization_id = $1 AND l.connection_id = $2",
     )
     .bind(org.id)
+    .bind(connection.id)
     .fetch_all(&state.pool)
     .await?;
 
@@ -712,16 +713,17 @@ pub async fn import_gitlab_projects(
         )));
     }
 
-    let mut seen_ids = HashSet::new();
+    let mut seen_targets = HashSet::new();
     for item in &payload.projects {
         if item.gitlab_project_id <= 0 {
             return Err(ApiError::bad_request(
                 "gitlab_project_id must be a positive integer",
             ));
         }
-        if !seen_ids.insert(item.gitlab_project_id) {
+        let normalized_subpath = db::normalize_subpath(item.subpath.as_deref())?;
+        if !seen_targets.insert((item.gitlab_project_id, normalized_subpath)) {
             return Err(ApiError::bad_request(format!(
-                "duplicate gitlab_project_id {} in import request",
+                "duplicate (gitlab_project_id {}, subpath) in import request",
                 item.gitlab_project_id
             )));
         }
@@ -777,6 +779,27 @@ pub async fn import_gitlab_projects(
         );
 
         let mut tx = state.pool.begin().await?;
+        let duplicate_link: Option<Uuid> = sqlx::query_scalar(
+            "SELECT gpl.project_id
+             FROM gitlab_project_links gpl
+             JOIN projects p ON p.id = gpl.project_id
+             WHERE gpl.connection_id = $1
+               AND gpl.gitlab_project_id = $2
+               AND p.subpath IS NOT DISTINCT FROM $3
+             LIMIT 1",
+        )
+        .bind(connection.id)
+        .bind(remote.id)
+        .bind(&subpath)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if duplicate_link.is_some() {
+            return Err(ApiError::conflict(format!(
+                "gitlab_project_id {} with the same subpath is already linked for this connection",
+                remote.id
+            )));
+        }
+
         let project_row: ProjectRow = sqlx::query_as(
             "INSERT INTO projects (
                 organization_id, slug, name, subpath, default_branch,
@@ -973,7 +996,7 @@ pub async fn receive_gitlab_webhook(
             .map(str::trim)
             .filter(|s| !s.is_empty()),
     ) {
-        let updated_project_id: Option<Uuid> = sqlx::query_scalar(
+        let updated_project_ids: Vec<Uuid> = sqlx::query_scalar(
             "UPDATE gitlab_project_links
              SET path_with_namespace = $3
              WHERE connection_id = $1 AND gitlab_project_id = $2
@@ -983,16 +1006,16 @@ pub async fn receive_gitlab_webhook(
         .bind(connection.id)
         .bind(gl_pid)
         .bind(new_path)
-        .fetch_optional(&state.pool)
+        .fetch_all(&state.pool)
         .await?;
 
-        if let Some(pid) = updated_project_id {
+        if !updated_project_ids.is_empty() {
             let _ = sqlx::query(
                 "UPDATE projects
                  SET scm_repo_full_name = $2, updated_at = now()
-                 WHERE id = $1",
+                 WHERE id = ANY($1)",
             )
-            .bind(pid)
+            .bind(&updated_project_ids)
             .bind(new_path)
             .execute(&state.pool)
             .await;

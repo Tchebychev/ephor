@@ -367,14 +367,16 @@ fn resolve_git_ci_context(
     let pr_number = resolve_pr_number(cli.pr_number, env_fn)?;
 
     let pr_base_branch = non_empty_str(cli.pr_base_branch.as_deref())
-        .or_else(|| non_empty_owned(env_fn("GITHUB_BASE_REF")))
-        .or_else(|| non_empty_owned(env_fn("CI_MERGE_REQUEST_TARGET_BRANCH_NAME")))
         .or_else(|| {
             if pr_number.is_some() {
-                diff_base_ref
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|base| base.strip_prefix("origin/").unwrap_or(base).to_string())
+                non_empty_owned(env_fn("GITHUB_BASE_REF"))
+                    .or_else(|| non_empty_owned(env_fn("CI_MERGE_REQUEST_TARGET_BRANCH_NAME")))
+                    .or_else(|| {
+                        diff_base_ref
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|base| base.strip_prefix("origin/").unwrap_or(base).to_string())
+                    })
             } else {
                 None
             }
@@ -397,8 +399,8 @@ fn resolve_git_ci_context(
         .filter(|s| !s.is_empty());
 
     let ci_run_id = non_empty_owned(env_fn("GITHUB_RUN_ID"))
-        .or_else(|| non_empty_owned(env_fn("CI_JOB_ID")))
-        .or_else(|| non_empty_owned(env_fn("CI_PIPELINE_ID")));
+        .or_else(|| non_empty_owned(env_fn("CI_PIPELINE_ID")))
+        .or_else(|| non_empty_owned(env_fn("CI_JOB_ID")));
 
     let idempotency_key = non_empty_str(cli.idempotency_key.as_deref()).unwrap_or_else(|| {
         compute_deterministic_idempotency_key(
@@ -924,5 +926,81 @@ mod tests {
             &json!({ "version": "2.1.0", "runs": [{ "tool": { "driver": { "name": "ephor" } } }] }),
         );
         assert_ne!(k1, k_sarif);
+    }
+
+    #[test]
+    fn gitlab_ci_run_id_prefers_pipeline_id_over_job_id_and_non_pr_ignores_base_ref() {
+        let settings = ResolvedServerSettings {
+            server_url: Url::parse("https://ephor.example.com").expect("url"),
+            org: "acme".to_string(),
+            project: "web".to_string(),
+            ca_cert: None,
+        };
+        let cli = ServerUploadArgs::default();
+        let report = json!({ "schema_version": 1, "outcomes": [] });
+
+        // Both CI_PIPELINE_ID and CI_JOB_ID present -> CI_PIPELINE_ID MUST win.
+        let ctx = resolve_git_ci_context(
+            &cli,
+            &settings,
+            UploadMode::Full,
+            UploadFormat::EphorJson,
+            None,
+            &report,
+            &[],
+            &|k| match k {
+                "CI_COMMIT_SHA" => Some("deadbeef".to_string()),
+                "CI_COMMIT_REF_NAME" => Some("feat/gitlab".to_string()),
+                "CI_PIPELINE_ID" => Some("88888".to_string()),
+                "CI_JOB_ID" => Some("55555".to_string()),
+                "CI_MERGE_REQUEST_TARGET_BRANCH_NAME" => Some("main".to_string()),
+                _ => None,
+            },
+        )
+        .expect("resolve gitlab ctx");
+        assert_eq!(ctx.ci_run_id.as_deref(), Some("88888"));
+        assert_eq!(
+            ctx.pr_base_branch, None,
+            "non-PR context must not inherit CI target branch as pr_base_branch"
+        );
+
+        // Fallback to CI_JOB_ID when CI_PIPELINE_ID is absent.
+        let ctx_job = resolve_git_ci_context(
+            &cli,
+            &settings,
+            UploadMode::Full,
+            UploadFormat::EphorJson,
+            None,
+            &report,
+            &[],
+            &|k| match k {
+                "CI_COMMIT_SHA" => Some("deadbeef".to_string()),
+                "CI_COMMIT_REF_NAME" => Some("main".to_string()),
+                "CI_JOB_ID" => Some("66666".to_string()),
+                _ => None,
+            },
+        )
+        .expect("resolve fallback job ctx");
+        assert_eq!(ctx_job.ci_run_id.as_deref(), Some("66666"));
+    }
+
+    #[test]
+    fn server_upload_args_debug_redacts_token() {
+        let secret_token = ["ephor_proj_", "NEVER_LOG_CLI_TOKEN_", "99887766"].concat();
+        let args = ServerUploadArgs {
+            server: Some("https://ephor.example.com".to_string()),
+            project: Some("acme/web".to_string()),
+            token: Some(secret_token.clone()),
+            ..ServerUploadArgs::default()
+        };
+        let rendered = format!("{args:?}");
+        assert!(
+            !rendered.contains(&secret_token),
+            "ServerUploadArgs Debug MUST NOT leak raw token: {rendered}"
+        );
+        assert!(
+            rendered.contains("[REDACTED]"),
+            "ServerUploadArgs Debug must show [REDACTED]: {rendered}"
+        );
     }
 }

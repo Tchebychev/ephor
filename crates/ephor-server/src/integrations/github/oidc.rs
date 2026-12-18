@@ -177,8 +177,10 @@ impl JwksCache {
     }
 }
 
-/// Validates an offline `pinned_jwks_json` value, ensuring it contains at least one parseable RSA key.
+/// Validates an offline `pinned_jwks_json` value, rejecting private/symmetric JWK secret fields
+/// and ensuring it contains at least one parseable public RSA key.
 pub fn validate_pinned_jwks(value: &Value) -> Result<JwksDocument, String> {
+    crate::auth::oidc::ensure_public_jwks_json(value)?;
     let doc: JwksDocument = serde_json::from_value(value.clone())
         .map_err(|err| format!("invalid pinned_jwks_json format: {err}"))?;
     let mut valid_rsa_keys = 0usize;
@@ -297,6 +299,18 @@ pub async fn verify_github_oidc_token(
     organization_id: Uuid,
     raw_jwt: &str,
 ) -> ApiResult<VerifiedGitHubOidc> {
+    verify_github_oidc_token_for_project(pool, runtime, organization_id, None, raw_jwt).await
+}
+
+/// Verifies a GitHub Actions OIDC Bearer JWT while preferring the installation explicitly linked
+/// to `project_ref` (when multiple installations in the organization share an OIDC issuer).
+pub async fn verify_github_oidc_token_for_project(
+    pool: &PgPool,
+    runtime: &GitHubRuntime,
+    organization_id: Uuid,
+    project_ref: Option<&str>,
+    raw_jwt: &str,
+) -> ApiResult<VerifiedGitHubOidc> {
     let header = jsonwebtoken::decode_header(raw_jwt)
         .map_err(|_| ApiError::unauthorized("invalid OIDC JWT header"))?;
 
@@ -310,7 +324,7 @@ pub async fn verify_github_oidc_token(
         .ok_or_else(|| ApiError::unauthorized("OIDC JWT missing 'iss' claim"))?;
     let normalized_iss = normalize_url_base(&unverified_iss);
 
-    let candidates: Vec<GitHubInstallationRow> = sqlx::query_as(
+    let mut candidates: Vec<GitHubInstallationRow> = sqlx::query_as(
         "SELECT id, organization_id, name, app_id, client_id, installation_id, api_base_url,
                 private_key_secret_id, webhook_secret_id, custom_ca_pem,
                 oidc_issuer_url, oidc_audience, pinned_jwks_json, oidc_allowed_owner_id,
@@ -329,6 +343,10 @@ pub async fn verify_github_oidc_token(
         return Err(ApiError::unauthorized(
             "OIDC token issuer is not configured for this organization",
         ));
+    }
+
+    if let Some(proj_ref) = project_ref {
+        prioritize_linked_installation(pool, organization_id, proj_ref, &mut candidates).await?;
     }
 
     let mut verified_match: Option<(GitHubInstallationRow, GitHubOidcClaims)> = None;
@@ -398,6 +416,32 @@ pub async fn verify_github_oidc_token(
         oidc_allowed_owner_id: inst.oidc_allowed_owner_id,
         claims,
     })
+}
+
+async fn prioritize_linked_installation(
+    pool: &PgPool,
+    organization_id: Uuid,
+    project_ref: &str,
+    candidates: &mut Vec<GitHubInstallationRow>,
+) -> ApiResult<()> {
+    let Ok(project) = find_project(pool, organization_id, project_ref).await else {
+        return Ok(());
+    };
+    let linked_inst: Option<Uuid> = sqlx::query_scalar(
+        "SELECT installation_id FROM github_project_links WHERE project_id = $1",
+    )
+    .bind(project.id)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(target_inst) = linked_inst {
+        if let Some(pos) = candidates.iter().position(|c| c.id == target_inst) {
+            if pos > 0 {
+                let preferred = candidates.remove(pos);
+                candidates.insert(0, preferred);
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn resolve_jwks_for_installation(
@@ -569,15 +613,22 @@ pub async fn authorize_or_auto_provision_project(
             }
 
             let existing_repo_project: Option<Uuid> = sqlx::query_scalar(
-                "SELECT project_id FROM github_project_links WHERE repository_id = $1",
+                "SELECT gpl.project_id
+                 FROM github_project_links gpl
+                 JOIN projects p ON p.id = gpl.project_id
+                 WHERE gpl.installation_id = $1
+                   AND gpl.repository_id = $2
+                   AND p.subpath IS NULL
+                 LIMIT 1",
             )
+            .bind(oidc.installation_uuid)
             .bind(oidc.claims.repository_id)
             .fetch_optional(pool)
             .await?;
 
             if existing_repo_project.is_some() {
                 return Err(ApiError::conflict(
-                    "GitHub repository_id is already linked to another project",
+                    "GitHub repository_id is already linked to another root project on this installation",
                 ));
             }
 
@@ -818,5 +869,39 @@ where
             "false" => Ok(Some(false)),
             _ => Ok(None),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn validate_pinned_jwks_rejects_private_and_symmetric_jwk_fields() {
+        let rsa_with_private_d = json!({
+            "keys": [{
+                "kty": "RSA",
+                "kid": "k1",
+                "n": "AQAB",
+                "e": "AQAB",
+                "d": "private-exponent-secret"
+            }]
+        });
+        assert!(
+            validate_pinned_jwks(&rsa_with_private_d).is_err(),
+            "GitHub pinned_jwks_json must reject private JWK field 'd'"
+        );
+
+        let symmetric_with_k = json!({
+            "keys": [
+                { "kty": "RSA", "kid": "k1", "n": "AQAB", "e": "AQAB" },
+                { "kty": "oct", "kid": "sym1", "k": "c2VjcmV0LWtleQ" }
+            ]
+        });
+        assert!(
+            validate_pinned_jwks(&symmetric_with_k).is_err(),
+            "GitHub pinned_jwks_json must reject symmetric JWK field 'k'"
+        );
     }
 }
