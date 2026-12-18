@@ -8,7 +8,7 @@ use sqlx::{Connection, PgConnection, PgPool};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::error::{ServerError, ServerResult};
+use crate::error::{ApiError, ApiResult, ServerError, ServerResult};
 
 /// Embedded `SQLx` migrator compiled from `crates/ephor-server/migrations/`.
 pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
@@ -26,10 +26,81 @@ pub struct Organization {
     pub slug: String,
     /// Human-readable display name.
     pub name: String,
+    /// Whether `Developer`-role users may record `AcceptedRisk` triage decisions (default `false`).
+    pub allow_developer_accepted_risk: bool,
+    /// Default minimum finding severity that fails Quality Gates (`info|low|medium|high|critical`).
+    pub quality_gate_min_severity: String,
     /// Creation timestamp (UTC).
     pub created_at: DateTime<Utc>,
     /// Last modification timestamp (UTC).
     pub updated_at: DateTime<Utc>,
+}
+
+/// Validates and normalizes a URL-safe slug (`[a-z0-9][a-z0-9-]{0,63}`).
+pub fn normalize_slug(raw: &str, field_name: &str) -> ApiResult<String> {
+    let slug = raw.trim().to_ascii_lowercase();
+    if slug.is_empty() || slug.len() > 64 {
+        return Err(ApiError::bad_request(format!(
+            "{field_name} must be 1..=64 lowercase alphanumeric or hyphen characters"
+        )));
+    }
+    let bytes = slug.as_bytes();
+    let valid_edges =
+        bytes[0].is_ascii_alphanumeric() && bytes[bytes.len() - 1].is_ascii_alphanumeric();
+    let valid_chars = bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-');
+    if !valid_edges || !valid_chars {
+        return Err(ApiError::bad_request(format!(
+            "{field_name} must start and end with [a-z0-9] and contain only [a-z0-9-]"
+        )));
+    }
+    Ok(slug)
+}
+
+/// Validates and normalizes an optional monorepo `subpath` (rejects leading `/` and `..` traversal).
+pub fn normalize_subpath(raw: Option<&str>) -> ApiResult<Option<String>> {
+    let Some(s) = raw else {
+        return Ok(None);
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return Err(ApiError::bad_request(
+            "project subpath must be relative (must not start with '/')",
+        ));
+    }
+    let normalized = trimmed.replace('\\', "/").trim_end_matches('/').to_string();
+    if normalized.is_empty() {
+        return Ok(None);
+    }
+    if normalized
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(ApiError::bad_request(
+            "project subpath must not contain empty, '.', or '..' path segments",
+        ));
+    }
+    Ok(Some(normalized))
+}
+
+/// Resolves an `Organization` by slug (or UUID string fallback).
+pub async fn find_organization(pool: &PgPool, org_ref: &str) -> ApiResult<Organization> {
+    let parsed_uuid = Uuid::parse_str(org_ref).ok();
+    let org: Option<Organization> = sqlx::query_as(
+        "SELECT id, slug, name, allow_developer_accepted_risk, quality_gate_min_severity, created_at, updated_at
+         FROM organizations
+         WHERE slug = $1 OR ($2::uuid IS NOT NULL AND id = $2)",
+    )
+    .bind(org_ref)
+    .bind(parsed_uuid)
+    .fetch_optional(pool)
+    .await?;
+
+    org.ok_or_else(|| ApiError::not_found(format!("organization '{org_ref}' not found")))
 }
 
 /// Connects a PostgreSQL connection pool with the given concurrency limit.
@@ -98,7 +169,7 @@ pub async fn bootstrap_default_organization(
     .await?;
 
     let org: Organization = sqlx::query_as(
-        "SELECT id, slug, name, created_at, updated_at
+        "SELECT id, slug, name, allow_developer_accepted_risk, quality_gate_min_severity, created_at, updated_at
          FROM organizations
          WHERE slug = $1",
     )

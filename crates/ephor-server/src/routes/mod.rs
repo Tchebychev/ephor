@@ -1,4 +1,11 @@
-//! Core HTTP route handlers (`/healthz`, `/readyz`, `/api/v1/openapi.json`).
+//! HTTP route modules for `ephor-server`.
+
+pub mod audit;
+pub mod auth;
+pub mod organizations;
+pub mod projects;
+pub mod teams;
+pub mod tokens;
 
 use axum::extract::State;
 use axum::http::StatusCode;

@@ -1,7 +1,9 @@
 //! Reusable black-box integration test harness backed by ephemeral PostgreSQL databases.
 
+use std::fmt;
 use std::net::SocketAddr;
 use std::str::FromStr;
+use std::time::Duration;
 
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, PgConnection, PgPool};
@@ -11,7 +13,13 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::app;
-use crate::config::{DEFAULT_BOOTSTRAP_ORG_NAME, DEFAULT_BOOTSTRAP_ORG_SLUG};
+use crate::auth;
+use crate::config::{
+    ServerConfig, DEFAULT_BOOTSTRAP_ADMIN_NAME, DEFAULT_BOOTSTRAP_ORG_NAME,
+    DEFAULT_BOOTSTRAP_ORG_SLUG, DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
+    DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS, DEFAULT_SESSION_ABSOLUTE_TTL_SECS,
+    DEFAULT_SESSION_SLIDING_TTL_SECS,
+};
 use crate::db::{self, Organization};
 use crate::state::AppState;
 
@@ -159,7 +167,8 @@ impl Drop for TestDb {
 }
 
 /// Configuration options for spawning a black-box [`TestServer`].
-#[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Clone)]
 pub struct TestServerOptions {
     /// Mount the vendored Swagger UI at `/api/v1/docs`.
     pub enable_swagger_ui: bool,
@@ -167,6 +176,55 @@ pub struct TestServerOptions {
     pub bootstrap_org_slug: String,
     /// Display name of the bootstrapped default `Organization`.
     pub bootstrap_org_name: String,
+    /// Optional email of the bootstrap `Admin` user.
+    pub bootstrap_admin_email: Option<String>,
+    /// Optional initial password of the bootstrap `Admin` user.
+    pub bootstrap_admin_password: Option<String>,
+    /// Display name of the bootstrap `Admin` user.
+    pub bootstrap_admin_name: String,
+    /// Enable standard local email+password authentication (`true` by default).
+    pub local_auth_enabled: bool,
+    /// Allow break-glass local logins when `local_auth_enabled` is `false`.
+    pub break_glass_enabled: bool,
+    /// Emit `Secure` attribute on session cookies (defaults to `false` for HTTP loopback tests).
+    pub session_cookie_secure: bool,
+    /// Sliding session expiration duration.
+    pub session_sliding_ttl: Duration,
+    /// Hard absolute session lifetime.
+    pub session_absolute_ttl: Duration,
+    /// Maximum failed local login attempts inside the rate-limit window.
+    pub login_rate_limit_max_attempts: u32,
+    /// Anti-bruteforce login rate-limit window.
+    pub login_rate_limit_window: Duration,
+    /// Optional canonical public base URL for CSRF `Origin` checks.
+    pub public_base_url: Option<String>,
+}
+
+impl fmt::Debug for TestServerOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TestServerOptions")
+            .field("enable_swagger_ui", &self.enable_swagger_ui)
+            .field("bootstrap_org_slug", &self.bootstrap_org_slug)
+            .field("bootstrap_org_name", &self.bootstrap_org_name)
+            .field("bootstrap_admin_email", &self.bootstrap_admin_email)
+            .field(
+                "bootstrap_admin_password",
+                &self.bootstrap_admin_password.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("bootstrap_admin_name", &self.bootstrap_admin_name)
+            .field("local_auth_enabled", &self.local_auth_enabled)
+            .field("break_glass_enabled", &self.break_glass_enabled)
+            .field("session_cookie_secure", &self.session_cookie_secure)
+            .field("session_sliding_ttl", &self.session_sliding_ttl)
+            .field("session_absolute_ttl", &self.session_absolute_ttl)
+            .field(
+                "login_rate_limit_max_attempts",
+                &self.login_rate_limit_max_attempts,
+            )
+            .field("login_rate_limit_window", &self.login_rate_limit_window)
+            .field("public_base_url", &self.public_base_url)
+            .finish()
+    }
 }
 
 impl Default for TestServerOptions {
@@ -175,6 +233,17 @@ impl Default for TestServerOptions {
             enable_swagger_ui: false,
             bootstrap_org_slug: DEFAULT_BOOTSTRAP_ORG_SLUG.to_string(),
             bootstrap_org_name: DEFAULT_BOOTSTRAP_ORG_NAME.to_string(),
+            bootstrap_admin_email: None,
+            bootstrap_admin_password: None,
+            bootstrap_admin_name: DEFAULT_BOOTSTRAP_ADMIN_NAME.to_string(),
+            local_auth_enabled: true,
+            break_glass_enabled: true,
+            session_cookie_secure: false,
+            session_sliding_ttl: Duration::from_secs(DEFAULT_SESSION_SLIDING_TTL_SECS),
+            session_absolute_ttl: Duration::from_secs(DEFAULT_SESSION_ABSOLUTE_TTL_SECS),
+            login_rate_limit_max_attempts: DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
+            login_rate_limit_window: Duration::from_secs(DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS),
+            public_base_url: None,
         }
     }
 }
@@ -209,11 +278,39 @@ impl TestServer {
         .await
         .expect("default organization bootstrap must succeed");
 
-        let state = AppState::new(
-            db.pool().clone(),
-            default_organization.clone(),
-            options.enable_swagger_ui,
-        );
+        if let (Some(email), Some(password)) = (
+            options.bootstrap_admin_email.as_deref(),
+            options.bootstrap_admin_password.as_deref(),
+        ) {
+            auth::bootstrap_admin_user(
+                db.pool(),
+                default_organization.id,
+                email,
+                password,
+                &options.bootstrap_admin_name,
+                true,
+            )
+            .await
+            .expect("bootstrap admin creation must succeed");
+        }
+
+        let mut cfg = ServerConfig::with_defaults(db.database_url());
+        cfg.enable_swagger_ui = options.enable_swagger_ui;
+        cfg.bootstrap_org_slug = options.bootstrap_org_slug;
+        cfg.bootstrap_org_name = options.bootstrap_org_name;
+        cfg.bootstrap_admin_email = options.bootstrap_admin_email;
+        cfg.bootstrap_admin_password = options.bootstrap_admin_password;
+        cfg.bootstrap_admin_name = options.bootstrap_admin_name;
+        cfg.local_auth_enabled = options.local_auth_enabled;
+        cfg.break_glass_enabled = options.break_glass_enabled;
+        cfg.session_cookie_secure = options.session_cookie_secure;
+        cfg.session_sliding_ttl = options.session_sliding_ttl;
+        cfg.session_absolute_ttl = options.session_absolute_ttl;
+        cfg.login_rate_limit_max_attempts = options.login_rate_limit_max_attempts;
+        cfg.login_rate_limit_window = options.login_rate_limit_window;
+        cfg.public_base_url = options.public_base_url;
+
+        let state = AppState::from_config(&cfg, db.pool().clone(), default_organization.clone());
         let router = app::build_router(state);
 
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -227,11 +324,14 @@ impl TestServer {
         let shutdown = CancellationToken::new();
         let shutdown_signal = shutdown.clone();
         let server_task = tokio::spawn(async move {
-            let _ = axum::serve(listener, router)
-                .with_graceful_shutdown(async move {
-                    shutdown_signal.cancelled().await;
-                })
-                .await;
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                shutdown_signal.cancelled().await;
+            })
+            .await;
         });
 
         Some(Self {

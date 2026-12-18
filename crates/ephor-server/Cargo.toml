@@ -16,13 +16,17 @@ name = "ephor-server"
 path = "src/main.rs"
 
 [dependencies]
+argon2 = { version = "0.5", features = ["std"] }
 axum = "0.8"
+base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { workspace = true, features = ["env"] }
 ephor-core.workspace = true
 ephor-engines.workspace = true
+hex = "0.4"
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 sqlx = { version = "0.9", default-features = false, features = [
     "runtime-tokio",
     "tls-rustls",
@@ -33,6 +37,7 @@ sqlx = { version = "0.9", default-features = false, features = [
     "migrate",
     "macros",
 ] }
+subtle = "2.6"
 thiserror.workspace = true
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net"] }
 tokio-util = "0.7"
