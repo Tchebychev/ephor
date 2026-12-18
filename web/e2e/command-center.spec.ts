@@ -174,13 +174,13 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await page.getByTestId("create-team-btn").click();
   await expect(page.getByTestId("team-item-appsec-core")).toBeVisible();
 
-  await page.getByTestId("admin-tab-projects").click();
+  await page.getByTestId("admin-nav-projects").click();
   await page.getByTestId("project-slug-input").fill("checkout-web");
   await page.getByTestId("project-name-input").fill("Checkout Web");
   await page.getByTestId("create-project-btn").click();
   await expect(page.getByTestId("project-row-checkout-web")).toBeVisible();
 
-  await page.getByTestId("admin-tab-tokens").click();
+  await page.getByTestId("admin-nav-tokens").click();
   await page.getByTestId("token-name-input").fill("ci-e2e-runner");
   await page.getByTestId("create-token-btn").click();
   await expect(page.getByTestId("one-time-token-banner")).toBeVisible();
@@ -198,7 +198,7 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await expect(page.getByTestId("tokens-table-card")).toContainText("Révoqué");
 
   // AuditLog verification & JSON export
-  await page.getByTestId("admin-tab-audit").click();
+  await page.getByTestId("admin-nav-audit").click();
   await expect(page.getByTestId("audit-log-table")).toContainText("api_token.revoked");
   await expect(page.getByTestId("audit-log-table")).toContainText("api_token.created");
   await expect(page.getByTestId("audit-log-table")).toContainText("alert.triaged");
