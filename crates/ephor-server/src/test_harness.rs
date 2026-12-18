@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -202,6 +203,8 @@ pub struct TestServerOptions {
     pub login_rate_limit_window: Duration,
     /// Optional canonical public base URL for CSRF `Origin` checks.
     pub public_base_url: Option<String>,
+    /// Optional directory containing the built Web Console SPA assets.
+    pub web_dir: Option<PathBuf>,
     /// Maximum decompressed scan ingestion payload size in bytes (defaults to 50 MiB).
     pub max_ingestion_bytes: usize,
     /// Start an embedded PostgreSQL `SKIP LOCKED` worker running built-in handlers (`ingest_scan`).
@@ -231,6 +234,7 @@ impl fmt::Debug for TestServerOptions {
             )
             .field("login_rate_limit_window", &self.login_rate_limit_window)
             .field("public_base_url", &self.public_base_url)
+            .field("web_dir", &self.web_dir)
             .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("run_worker", &self.run_worker)
             .finish()
@@ -254,6 +258,7 @@ impl Default for TestServerOptions {
             login_rate_limit_max_attempts: DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
             login_rate_limit_window: Duration::from_secs(DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS),
             public_base_url: None,
+            web_dir: None,
             max_ingestion_bytes: DEFAULT_MAX_INGESTION_BYTES,
             run_worker: false,
         }
@@ -322,6 +327,7 @@ impl TestServer {
         cfg.login_rate_limit_max_attempts = options.login_rate_limit_max_attempts;
         cfg.login_rate_limit_window = options.login_rate_limit_window;
         cfg.public_base_url = options.public_base_url;
+        cfg.web_dir = options.web_dir;
         cfg.max_ingestion_bytes = options.max_ingestion_bytes;
 
         let state = AppState::from_config(&cfg, db.pool().clone(), default_organization.clone());

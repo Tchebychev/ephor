@@ -17,8 +17,8 @@ use crate::state::AppState;
 /// Header name carrying the session-bound CSRF token on mutating requests.
 pub const CSRF_HEADER_NAME: &str = "x-csrf-token";
 
-/// Strict Content-Security-Policy with zero `'unsafe-inline'` in `script-src`.
-pub const STRICT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+/// Strict Content-Security-Policy with zero `'unsafe-inline'` in `script-src` and zero external CDNs.
+pub const STRICT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
 /// `axum` extractor yielding the authenticated browser [`AuthenticatedSession`].
 #[derive(Debug, Clone)]

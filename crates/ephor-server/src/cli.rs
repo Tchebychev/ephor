@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::{ArgAction, Args, Parser, Subcommand};
@@ -49,6 +50,16 @@ pub enum Command {
     Migrate,
     /// Re-encrypt `encrypted_secrets` rows to the active AEAD key in zero-downtime batches.
     RotateKeys(RotateKeysArgs),
+    /// Export the compile-time `OpenAPI` 3.1 JSON specification without connecting to PostgreSQL.
+    Openapi(OpenapiArgs),
+}
+
+/// Flags for the `ephor-server openapi` subcommand.
+#[derive(Debug, Clone, Args)]
+pub struct OpenapiArgs {
+    /// Optional output file path (writes to stdout when omitted).
+    #[arg(long, short = 'o')]
+    pub output: Option<PathBuf>,
 }
 
 /// Flags for the `ephor-server rotate-keys` subcommand.
@@ -198,6 +209,10 @@ pub struct ServeArgs {
     #[arg(long, env = "EPHOR_PUBLIC_BASE_URL")]
     pub public_base_url: Option<String>,
 
+    /// Optional directory containing the built Web Console SPA assets (served with SPA fallback).
+    #[arg(long, env = "EPHOR_WEB_DIR")]
+    pub web_dir: Option<PathBuf>,
+
     /// Maximum PostgreSQL pool connections.
     #[arg(
         long,
@@ -260,6 +275,7 @@ impl fmt::Debug for ServeArgs {
                 &self.login_rate_limit_window_secs,
             )
             .field("public_base_url", &self.public_base_url)
+            .field("web_dir", &self.web_dir)
             .field("max_db_connections", &self.max_db_connections)
             .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("worker_poll_interval_ms", &self.worker_poll_interval_ms)
@@ -288,11 +304,21 @@ pub enum Action {
         /// Rows rotated per transaction batch.
         batch_size: i64,
     },
+    /// Export the compile-time `OpenAPI` 3.1 JSON schema and exit.
+    Openapi {
+        /// Optional output path (stdout when `None`).
+        output: Option<PathBuf>,
+    },
 }
 
 impl Cli {
     /// Resolves parsed CLI arguments into a validated [`Action`].
     pub fn into_action(self) -> ServerResult<Action> {
+        if let Some(Command::Openapi(args)) = self.command {
+            let output = args.output.filter(|p| !p.as_os_str().is_empty());
+            return Ok(Action::Openapi { output });
+        }
+
         let database_url = self
             .database_url
             .map(|url| url.trim().to_string())
@@ -322,6 +348,7 @@ impl Cli {
                     batch_size: args.batch_size,
                 })
             }
+            Some(Command::Openapi(_)) => unreachable!("handled above"),
             Some(Command::Serve(args)) => {
                 Ok(Action::Serve(build_serve_config(database_url, &args)?))
             }
@@ -410,6 +437,8 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
+    let web_dir = args.web_dir.clone().filter(|p| !p.as_os_str().is_empty());
+
     Ok(ServerConfig {
         role: args.role,
         bind: args.bind,
@@ -429,6 +458,7 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         login_rate_limit_max_attempts: args.login_rate_limit_max_attempts,
         login_rate_limit_window: Duration::from_secs(args.login_rate_limit_window_secs),
         public_base_url,
+        web_dir,
         max_db_connections: args.max_db_connections,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         max_ingestion_bytes: args.max_ingestion_bytes,

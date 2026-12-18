@@ -1,5 +1,6 @@
 //! Shared application state passed into `axum` handlers.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -39,6 +40,8 @@ pub struct AppState {
     pub session_absolute_ttl: Duration,
     /// Optional canonical public base URL for CSRF `Origin` checks.
     pub public_base_url: Option<String>,
+    /// Optional directory containing the built Web Console SPA assets.
+    pub web_dir: Option<PathBuf>,
 }
 
 impl AppState {
@@ -66,6 +69,7 @@ impl AppState {
             session_sliding_ttl: config.session_sliding_ttl,
             session_absolute_ttl: config.session_absolute_ttl,
             public_base_url: config.public_base_url.clone(),
+            web_dir: config.web_dir.clone(),
         }
     }
 
@@ -89,6 +93,7 @@ impl AppState {
             session_sliding_ttl: Duration::from_secs(DEFAULT_SESSION_SLIDING_TTL_SECS),
             session_absolute_ttl: Duration::from_secs(DEFAULT_SESSION_ABSOLUTE_TTL_SECS),
             public_base_url: None,
+            web_dir: None,
         }
     }
 

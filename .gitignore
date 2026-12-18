@@ -7,6 +7,12 @@
 .ephor-cache/
 *.sarif.json
 
+# Web Console SPA build & Playwright artifacts
+web/node_modules/
+web/dist/
+web/playwright-report/
+web/test-results/
+
 # OS & editor files
 .DS_Store
 Thumbs.db

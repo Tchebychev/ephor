@@ -4,10 +4,12 @@ use std::sync::Arc;
 use clap::Parser;
 use ephor_server::cli::{Action, Cli};
 use ephor_server::ingestion::register_ingestion_handlers;
+use ephor_server::openapi::ApiDoc;
 use ephor_server::runtime::{run_migrate, run_rotate_keys, run_server, wait_for_shutdown_signal};
 use ephor_server::worker::JobRegistry;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
+use utoipa::OpenApi;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -61,6 +63,31 @@ async fn main() -> ExitCode {
                     tracing::error!(error = %err, "encrypted secret key rotation failed");
                     ExitCode::FAILURE
                 }
+            }
+        }
+        Action::Openapi { output } => {
+            let json = match serde_json::to_string_pretty(&ApiDoc::openapi()) {
+                Ok(doc) => doc,
+                Err(err) => {
+                    tracing::error!(error = %err, "failed to serialize OpenAPI specification");
+                    return ExitCode::FAILURE;
+                }
+            };
+            if let Some(path) = output {
+                if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    if let Err(err) = std::fs::create_dir_all(parent) {
+                        tracing::error!(error = %err, path = %path.display(), "failed to create OpenAPI output directory");
+                        return ExitCode::FAILURE;
+                    }
+                }
+                if let Err(err) = std::fs::write(&path, format!("{json}\n")) {
+                    tracing::error!(error = %err, path = %path.display(), "failed to write OpenAPI specification");
+                    return ExitCode::FAILURE;
+                }
+                ExitCode::SUCCESS
+            } else {
+                println!("{json}");
+                ExitCode::SUCCESS
             }
         }
         Action::Serve(config) => {

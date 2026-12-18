@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::ValueEnum;
@@ -111,6 +112,8 @@ pub struct ServerConfig {
     pub login_rate_limit_window: Duration,
     /// Optional canonical public base URL (e.g. `https://ephor.example.com`) for CSRF `Origin` checks.
     pub public_base_url: Option<String>,
+    /// Optional path to the built Web Console SPA static directory (served with SPA fallback).
+    pub web_dir: Option<PathBuf>,
     /// Maximum PostgreSQL pool connections.
     pub max_db_connections: u32,
     /// Maximum HTTP request body size in bytes.
@@ -150,6 +153,7 @@ impl fmt::Debug for ServerConfig {
             )
             .field("login_rate_limit_window", &self.login_rate_limit_window)
             .field("public_base_url", &self.public_base_url)
+            .field("web_dir", &self.web_dir)
             .field("max_db_connections", &self.max_db_connections)
             .field("max_body_bytes", &self.max_body_bytes)
             .field("max_ingestion_bytes", &self.max_ingestion_bytes)
@@ -181,6 +185,7 @@ impl ServerConfig {
             login_rate_limit_max_attempts: DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
             login_rate_limit_window: Duration::from_secs(DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS),
             public_base_url: None,
+            web_dir: None,
             max_db_connections: DEFAULT_MAX_DB_CONNECTIONS,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             max_ingestion_bytes: DEFAULT_MAX_INGESTION_BYTES,
