@@ -1,0 +1,405 @@
+import type {
+  AlertBucketFilter,
+  AlertDetailResponse,
+  AlertEventResponse,
+  AlertListResponse,
+  AlertPillar,
+  ApiErrorBody,
+  ApiTokenSummary,
+  AuditLogEntry,
+  AuditLogPageResponse,
+  AuthMeResponse,
+  AuthModeStatus,
+  CreateApiTokenRequest,
+  CreateLocalUserRequest,
+  CreateOrganizationRequest,
+  CreateProjectRequest,
+  CreateTeamRequest,
+  CreatedApiTokenResponse,
+  LoginRequest,
+  Organization,
+  OrganizationMemberResponse,
+  ProjectResponse,
+  QualityGateSeverity,
+  RbacRole,
+  Team,
+  TeamDetailResponse,
+  TriageAlertRequest,
+  UpdateOrganizationRequest,
+  UpdateProjectRequest,
+  UserSummary,
+} from "../types/domain";
+
+/**
+ * In-memory session-bound CSRF token obtained exclusively from `/api/v1/auth/me` or
+ * `/api/v1/auth/login`. Never persisted to `localStorage` or `sessionStorage`.
+ */
+let csrfTokenInMemory: string | null = null;
+
+export function setCsrfToken(token: string | null): void {
+  csrfTokenInMemory = token;
+}
+
+export function getCsrfToken(): string | null {
+  return csrfTokenInMemory;
+}
+
+export class ApiClientError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = "ApiClientError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+interface RequestOptions {
+  method?: string;
+  body?: unknown;
+  skipCsrf?: boolean;
+  responseType?: "json" | "void" | "blob";
+}
+
+async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const method = (options.method ?? "GET").toUpperCase();
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+
+  if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  if (MUTATING_METHODS.has(method) && !options.skipCsrf && csrfTokenInMemory) {
+    headers["X-CSRF-Token"] = csrfTokenInMemory;
+  }
+
+  const response = await fetch(path, {
+    method,
+    credentials: "include",
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+
+  if (!response.ok) {
+    let code = `http_${response.status}`;
+    let message = response.statusText || "Request failed";
+    try {
+      const errBody = (await response.json()) as Partial<ApiErrorBody>;
+      if (typeof errBody.error === "string") code = errBody.error;
+      if (typeof errBody.message === "string") message = errBody.message;
+    } catch {
+      // Ignore non-JSON error payloads.
+    }
+    throw new ApiClientError(response.status, code, message);
+  }
+
+  if (options.responseType === "void" || response.status === 204) {
+    return undefined as T;
+  }
+
+  if (options.responseType === "blob") {
+    return (await response.blob()) as T;
+  }
+
+  return (await response.json()) as T;
+}
+
+function buildQuery(params: Record<string, string | number | undefined | null>): string {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && String(v).trim() !== "") {
+      qs.set(k, String(v));
+    }
+  }
+  const encoded = qs.toString();
+  return encoded ? `?${encoded}` : "";
+}
+
+export interface AlertQueryParams {
+  project?: string | null;
+  branch?: string | null;
+  pr_number?: number | null;
+  pillar?: AlertPillar | null;
+  severity?: QualityGateSeverity | null;
+  bucket?: AlertBucketFilter;
+  q?: string | null;
+  limit?: number;
+  offset?: number;
+}
+
+export interface AuditLogQueryParams {
+  action?: string | null;
+  target_type?: string | null;
+  limit?: number;
+  offset?: number;
+}
+
+export const api = {
+  // Authentication & Session
+  getAuthModes(): Promise<AuthModeStatus> {
+    return apiRequest<AuthModeStatus>("/api/v1/auth/modes");
+  },
+
+  async login(payload: LoginRequest): Promise<AuthMeResponse> {
+    const me = await apiRequest<AuthMeResponse>("/api/v1/auth/login", {
+      method: "POST",
+      body: payload,
+      skipCsrf: true,
+    });
+    setCsrfToken(me.csrf_token);
+    return me;
+  },
+
+  async logout(): Promise<void> {
+    await apiRequest<void>("/api/v1/auth/logout", {
+      method: "POST",
+      responseType: "void",
+    });
+    setCsrfToken(null);
+  },
+
+  async getMe(): Promise<AuthMeResponse> {
+    const me = await apiRequest<AuthMeResponse>("/api/v1/auth/me");
+    setCsrfToken(me.csrf_token);
+    return me;
+  },
+
+  // Organizations & Members
+  listOrganizations(): Promise<Organization[]> {
+    return apiRequest<Organization[]>("/api/v1/organizations");
+  },
+
+  createOrganization(payload: CreateOrganizationRequest): Promise<Organization> {
+    return apiRequest<Organization>("/api/v1/organizations", {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  updateOrganization(org: string, payload: UpdateOrganizationRequest): Promise<Organization> {
+    return apiRequest<Organization>(`/api/v1/organizations/${encodeURIComponent(org)}`, {
+      method: "PATCH",
+      body: payload,
+    });
+  },
+
+  listOrgMembers(org: string): Promise<OrganizationMemberResponse[]> {
+    return apiRequest<OrganizationMemberResponse[]>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/members`,
+    );
+  },
+
+  createLocalUser(org: string, payload: CreateLocalUserRequest): Promise<UserSummary> {
+    return apiRequest<UserSummary>(`/api/v1/organizations/${encodeURIComponent(org)}/users`, {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  upsertOrgMember(org: string, userId: string, role: RbacRole): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/members/${encodeURIComponent(userId)}`,
+      { method: "PUT", body: { role }, responseType: "void" },
+    );
+  },
+
+  removeOrgMember(org: string, userId: string): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/members/${encodeURIComponent(userId)}`,
+      { method: "DELETE", responseType: "void" },
+    );
+  },
+
+  // Teams & N:N Team-Project roles
+  listTeams(org: string): Promise<Team[]> {
+    return apiRequest<Team[]>(`/api/v1/organizations/${encodeURIComponent(org)}/teams`);
+  },
+
+  getTeam(org: string, team: string): Promise<TeamDetailResponse> {
+    return apiRequest<TeamDetailResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}`,
+    );
+  },
+
+  createTeam(org: string, payload: CreateTeamRequest): Promise<Team> {
+    return apiRequest<Team>(`/api/v1/organizations/${encodeURIComponent(org)}/teams`, {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  updateTeam(org: string, team: string, name: string): Promise<Team> {
+    return apiRequest<Team>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}`,
+      { method: "PATCH", body: { name } },
+    );
+  },
+
+  deleteTeam(org: string, team: string): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}`,
+      { method: "DELETE", responseType: "void" },
+    );
+  },
+
+  addTeamMember(org: string, team: string, userId: string): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/members/${encodeURIComponent(userId)}`,
+      { method: "PUT", responseType: "void" },
+    );
+  },
+
+  removeTeamMember(org: string, team: string, userId: string): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/members/${encodeURIComponent(userId)}`,
+      { method: "DELETE", responseType: "void" },
+    );
+  },
+
+  upsertTeamProjectRole(
+    org: string,
+    team: string,
+    project: string,
+    role: RbacRole,
+  ): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/projects/${encodeURIComponent(project)}`,
+      { method: "PUT", body: { role }, responseType: "void" },
+    );
+  },
+
+  removeTeamProjectRole(org: string, team: string, project: string): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/projects/${encodeURIComponent(project)}`,
+      { method: "DELETE", responseType: "void" },
+    );
+  },
+
+  // Projects
+  listProjects(org: string): Promise<ProjectResponse[]> {
+    return apiRequest<ProjectResponse[]>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/projects`,
+    );
+  },
+
+  createProject(org: string, payload: CreateProjectRequest): Promise<ProjectResponse> {
+    return apiRequest<ProjectResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/projects`,
+      { method: "POST", body: payload },
+    );
+  },
+
+  updateProject(
+    org: string,
+    project: string,
+    payload: UpdateProjectRequest,
+  ): Promise<ProjectResponse> {
+    return apiRequest<ProjectResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}`,
+      { method: "PATCH", body: payload },
+    );
+  },
+
+  deleteProject(org: string, project: string): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}`,
+      { method: "DELETE", responseType: "void" },
+    );
+  },
+
+  // Alerts & Collaborative Triage
+  listOrgAlerts(org: string, params: AlertQueryParams = {}): Promise<AlertListResponse> {
+    const query = buildQuery({
+      project: params.project ?? undefined,
+      branch: params.branch ?? undefined,
+      pr_number: params.pr_number ?? undefined,
+      pillar: params.pillar ?? undefined,
+      severity: params.severity ?? undefined,
+      bucket: params.bucket ?? "all",
+      q: params.q ?? undefined,
+      limit: params.limit ?? 200,
+      offset: params.offset ?? 0,
+    });
+    return apiRequest<AlertListResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/alerts${query}`,
+    );
+  },
+
+  getAlert(alertId: string): Promise<AlertDetailResponse> {
+    return apiRequest<AlertDetailResponse>(`/api/v1/alerts/${encodeURIComponent(alertId)}`);
+  },
+
+  triageAlert(alertId: string, payload: TriageAlertRequest): Promise<AlertDetailResponse> {
+    return apiRequest<AlertDetailResponse>(
+      `/api/v1/alerts/${encodeURIComponent(alertId)}/triage`,
+      { method: "POST", body: payload },
+    );
+  },
+
+  reopenAlert(alertId: string, reason?: string): Promise<AlertDetailResponse> {
+    return apiRequest<AlertDetailResponse>(
+      `/api/v1/alerts/${encodeURIComponent(alertId)}/reopen`,
+      { method: "POST", body: reason?.trim() ? { reason: reason.trim() } : {} },
+    );
+  },
+
+  createAlertComment(alertId: string, body: string): Promise<AlertEventResponse> {
+    return apiRequest<AlertEventResponse>(
+      `/api/v1/alerts/${encodeURIComponent(alertId)}/comments`,
+      { method: "POST", body: { body } },
+    );
+  },
+
+  // API Tokens
+  listApiTokens(org: string): Promise<ApiTokenSummary[]> {
+    return apiRequest<ApiTokenSummary[]>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/tokens`,
+    );
+  },
+
+  createApiToken(
+    org: string,
+    payload: CreateApiTokenRequest,
+  ): Promise<CreatedApiTokenResponse> {
+    return apiRequest<CreatedApiTokenResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/tokens`,
+      { method: "POST", body: payload },
+    );
+  },
+
+  revokeApiToken(org: string, tokenId: string): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/tokens/${encodeURIComponent(tokenId)}`,
+      { method: "DELETE", responseType: "void" },
+    );
+  },
+
+  // Audit Logs
+  listAuditLogs(org: string, params: AuditLogQueryParams = {}): Promise<AuditLogPageResponse> {
+    const query = buildQuery({
+      action: params.action ?? undefined,
+      target_type: params.target_type ?? undefined,
+      limit: params.limit ?? 50,
+      offset: params.offset ?? 0,
+    });
+    return apiRequest<AuditLogPageResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/audit-logs${query}`,
+    );
+  },
+
+  exportAuditLogs(org: string, params: AuditLogQueryParams = {}): Promise<AuditLogEntry[]> {
+    const query = buildQuery({
+      action: params.action ?? undefined,
+      target_type: params.target_type ?? undefined,
+    });
+    return apiRequest<AuditLogEntry[]>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/audit-logs/export${query}`,
+    );
+  },
+};

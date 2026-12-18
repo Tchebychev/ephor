@@ -1,24 +1,30 @@
 //! `axum` HTTP router and middleware composition.
 
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{Method, StatusCode};
 use axum::middleware::from_fn_with_state;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::Router;
+use tower::ServiceExt;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
 use tower_http::decompression::RequestDecompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use utoipa::OpenApi;
 use utoipa_swagger_ui::SwaggerUi;
 
+use crate::error::ApiError;
 use crate::middleware::{security_headers_middleware, session_and_csrf_middleware};
 use crate::openapi::ApiDoc;
 use crate::routes;
 use crate::state::AppState;
 
 /// Builds the complete `ephor-server` HTTP [`Router`] with probes, authentication, RBAC CRUD,
-/// `OpenAPI` 3.1, optional vendored Swagger UI, security headers, CSRF guard, and `tower-http`.
+/// `OpenAPI` 3.1, optional vendored Swagger UI, optional embedded SPA static asset serving,
+/// security headers, CSRF guard, and `tower-http`.
 pub fn build_router(state: AppState) -> Router {
     let enable_swagger_ui = state.enable_swagger_ui;
     let max_body_bytes = state.max_body_bytes.max(state.max_ingestion_bytes);
@@ -36,6 +42,7 @@ pub fn build_router(state: AppState) -> Router {
     }
 
     router
+        .fallback(spa_or_api_fallback)
         .layer(from_fn_with_state(
             state.clone(),
             session_and_csrf_middleware,
@@ -51,6 +58,31 @@ pub fn build_router(state: AppState) -> Router {
         .layer(CompressionLayer::new())
         .layer(CorsLayer::new())
         .layer(TraceLayer::new_for_http())
+}
+
+async fn spa_or_api_fallback(State(state): State<AppState>, req: Request) -> Response {
+    let path = req.uri().path();
+    if path == "/api" || path.starts_with("/api/") {
+        return ApiError::not_found("API endpoint not found").into_response();
+    }
+
+    if path == "/healthz" || path == "/readyz" {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+
+    if !matches!(*req.method(), Method::GET | Method::HEAD) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    let Some(web_dir) = state.web_dir.as_ref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+
+    let service = ServeDir::new(web_dir).fallback(ServeFile::new(web_dir.join("index.html")));
+    match service.oneshot(req).await {
+        Ok(resp) => resp.into_response(),
+        Err(infallible) => match infallible {},
+    }
 }
 
 fn api_v1_router() -> Router<AppState> {
