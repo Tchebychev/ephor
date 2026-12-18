@@ -48,6 +48,8 @@ use utoipa::OpenApi;
         crate::routes::tokens::token_self,
         crate::routes::audit::list_audit_logs,
         crate::routes::audit::export_audit_logs,
+        crate::routes::scans::ingest_scan,
+        crate::routes::scans::get_scan_run,
     ),
     components(schemas(
         crate::routes::HealthResponse,
@@ -84,6 +86,16 @@ use utoipa::OpenApi;
         crate::auth::token::ApiTokenSummary,
         crate::auth::token::CreatedApiTokenResponse,
         crate::auth::token::AuthenticatedApiToken,
+        crate::ingestion::ScanRunMode,
+        crate::ingestion::ScanFormat,
+        crate::ingestion::ScanRunStatus,
+        crate::ingestion::QualityGateStatus,
+        crate::ingestion::PresenceState,
+        crate::ingestion::TriageDecisionKind,
+        crate::ingestion::EffectiveAlertBucket,
+        crate::routes::scans::IngestScanContext,
+        crate::routes::scans::IngestScanAcceptedResponse,
+        crate::routes::scans::ScanRunResponse,
     )),
     tags(
         (name = "health", description = "Liveness and readiness probes"),
@@ -93,6 +105,7 @@ use utoipa::OpenApi;
         (name = "projects", description = "Projects, TrackedBranches, and Quality Gate thresholds"),
         (name = "tokens", description = "Scoped SHA-256 ingestion API tokens"),
         (name = "audit", description = "Append-only security AuditLog query and export"),
+        (name = "scans", description = "Asynchronous ScanReport & SARIF 2.1.0 ingestion and ScanRun status"),
     )
 )]
 pub struct ApiDoc;

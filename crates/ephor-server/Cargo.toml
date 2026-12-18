@@ -19,11 +19,15 @@ path = "src/main.rs"
 argon2 = { version = "0.5", features = ["std"] }
 axum = "0.8"
 base64 = "0.22"
+bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { workspace = true, features = ["env"] }
 ephor-core.workspace = true
 ephor-engines.workspace = true
+flate2.workspace = true
 hex = "0.4"
+http-body-util = "0.1"
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

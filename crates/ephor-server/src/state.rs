@@ -9,7 +9,8 @@ use crate::auth::rate_limit::LoginRateLimiter;
 use crate::auth::{AuthModeStatus, LocalAuthProvider};
 use crate::config::{
     ServerConfig, DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS, DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS,
-    DEFAULT_MAX_BODY_BYTES, DEFAULT_SESSION_ABSOLUTE_TTL_SECS, DEFAULT_SESSION_SLIDING_TTL_SECS,
+    DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_INGESTION_BYTES, DEFAULT_SESSION_ABSOLUTE_TTL_SECS,
+    DEFAULT_SESSION_SLIDING_TTL_SECS,
 };
 use crate::db::Organization;
 
@@ -22,6 +23,8 @@ pub struct AppState {
     pub enable_swagger_ui: bool,
     /// Maximum request body size enforced by HTTP middleware.
     pub max_body_bytes: usize,
+    /// Maximum decompressed scan ingestion payload size in bytes.
+    pub max_ingestion_bytes: usize,
     /// Bootstrapped default `Organization` for this instance.
     pub default_organization: Organization,
     /// Built-in local Argon2id authentication provider.
@@ -49,6 +52,7 @@ impl AppState {
             pool,
             enable_swagger_ui: config.enable_swagger_ui,
             max_body_bytes: config.max_body_bytes,
+            max_ingestion_bytes: config.max_ingestion_bytes,
             default_organization,
             local_auth: Arc::new(LocalAuthProvider {
                 local_auth_enabled: config.local_auth_enabled,
@@ -71,6 +75,7 @@ impl AppState {
             pool,
             enable_swagger_ui,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            max_ingestion_bytes: DEFAULT_MAX_INGESTION_BYTES,
             default_organization,
             local_auth: Arc::new(LocalAuthProvider {
                 local_auth_enabled: true,

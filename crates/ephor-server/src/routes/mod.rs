@@ -4,6 +4,7 @@ pub mod audit;
 pub mod auth;
 pub mod organizations;
 pub mod projects;
+pub mod scans;
 pub mod teams;
 pub mod tokens;
 
