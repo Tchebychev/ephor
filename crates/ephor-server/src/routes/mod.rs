@@ -9,6 +9,7 @@ pub mod ldap;
 pub mod oidc;
 pub mod organizations;
 pub mod projects;
+pub mod retention;
 pub mod scans;
 pub mod teams;
 pub mod tokens;

@@ -1,0 +1,115 @@
+{{- if .Values.postgresql.devBundled.enabled -}}
+# DEV-ONLY, NON-HA PostgreSQL Deployment for local/evaluation quickstarts.
+# Production HA clusters MUST use an external HA PostgreSQL cluster (CloudNativePG, Patroni, RDS, etc.).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ephor-server.fullname" . }}-postgresql
+  labels:
+    {{- include "ephor-server.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgresql-dev
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ephor-server.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: postgresql-dev
+  template:
+    metadata:
+      labels:
+        {{- include "ephor-server.labels" . | nindent 8 }}
+        app.kubernetes.io/component: postgresql-dev
+    spec:
+      serviceAccountName: {{ include "ephor-server.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      {{- include "ephor-server.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgresql
+          image: {{ include "ephor-server.devPostgresImage" . | quote }}
+          imagePullPolicy: {{ .Values.postgresql.devBundled.image.pullPolicy }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 70
+            runAsGroup: 70
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: postgres
+              containerPort: 5432
+              protocol: TCP
+          env:
+            - name: POSTGRES_DB
+              value: {{ .Values.postgresql.devBundled.database | quote }}
+            - name: POSTGRES_USER
+              value: {{ .Values.postgresql.devBundled.username | quote }}
+            - name: POSTGRES_PASSWORD
+              value: {{ include "ephor-server.devPostgresPassword" . | quote }}
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          readinessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -U
+                - {{ .Values.postgresql.devBundled.username | quote }}
+                - -d
+                - {{ .Values.postgresql.devBundled.database | quote }}
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -U
+                - {{ .Values.postgresql.devBundled.username | quote }}
+                - -d
+                - {{ .Values.postgresql.devBundled.database | quote }}
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.postgresql.devBundled.resources | nindent 12 }}
+          volumeMounts:
+            - name: pg-data
+              mountPath: /var/lib/postgresql/data
+            - name: pg-run
+              mountPath: /var/run/postgresql
+            - name: pg-tmp
+              mountPath: /tmp
+      volumes:
+        - name: pg-data
+          emptyDir: {}
+        - name: pg-run
+          emptyDir: {}
+        - name: pg-tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ephor-server.fullname" . }}-postgresql
+  labels:
+    {{- include "ephor-server.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgresql-dev
+spec:
+  type: ClusterIP
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+      protocol: TCP
+  selector:
+    {{- include "ephor-server.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: postgresql-dev
+{{- end }}
