@@ -96,6 +96,12 @@ pub async fn session_and_csrf_middleware(
     let is_mutating = is_mutating_method(&method);
     let is_login_route = path == "/api/v1/auth/login";
 
+    // Incoming SCM webhook deliveries authenticate strictly via cryptographic webhook signatures
+    // or tokens (never browser cookies), so bypass browser session/CSRF middleware entirely.
+    if path.starts_with("/api/v1/webhooks/") {
+        return next.run(req).await;
+    }
+
     // Block cross-site browser login CSRF attempts if Origin or Sec-Fetch-Site signals cross-site.
     if is_login_route && is_mutating {
         if let Err(err) = validate_optional_browser_origin(&req, state.public_base_url.as_deref()) {

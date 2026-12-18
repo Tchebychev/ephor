@@ -1,12 +1,13 @@
 import type { ComponentType } from "react";
 import type { LucideIcon } from "lucide-react";
-import { Building2, FolderKanban, KeyRound, ScrollText } from "lucide-react";
+import { Building2, FolderKanban, GitBranch, KeyRound, ScrollText } from "lucide-react";
 
 import type { AuthMeResponse, AuthModeStatus, Organization, RbacRole } from "../types/domain";
 import { OrganizationsTeamsTab } from "../components/admin/OrganizationsTeamsTab";
 import { ProjectsTab } from "../components/admin/ProjectsTab";
 import { ApiTokensTab } from "../components/admin/ApiTokensTab";
 import { AuditLogTab } from "../components/admin/AuditLogTab";
+import { GitLabIntegrationTab } from "../components/admin/GitLabIntegrationTab";
 
 /**
  * Props injected into every Admin tab module registered in `ADMIN_TABS`.
@@ -67,6 +68,14 @@ export const ADMIN_TABS: AdminTabDefinition[] = [
     icon: KeyRound,
     minRole: "security_lead",
     component: ApiTokensTab,
+  },
+  {
+    id: "gitlab",
+    label: "GitLab & Import",
+    shortLabel: "GitLab",
+    icon: GitBranch,
+    minRole: "security_lead",
+    component: GitLabIntegrationTab,
   },
   {
     id: "audit",

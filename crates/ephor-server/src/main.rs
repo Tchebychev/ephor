@@ -3,7 +3,12 @@ use std::sync::Arc;
 
 use clap::Parser;
 use ephor_server::cli::{Action, Cli};
-use ephor_server::ingestion::register_ingestion_handlers;
+use ephor_server::ingestion::{
+    register_ingestion_handlers_with_hook, CompositePostScanHook, PostScanHook,
+};
+use ephor_server::integrations::gitlab::feedback::{
+    register_gitlab_feedback_handler, GitLabPostScanHook, GitLabWorkerContext,
+};
 use ephor_server::openapi::ApiDoc;
 use ephor_server::runtime::{run_migrate, run_rotate_keys, run_server, wait_for_shutdown_signal};
 use ephor_server::worker::JobRegistry;
@@ -93,9 +98,7 @@ async fn main() -> ExitCode {
         Action::Serve(config) => {
             let shutdown = CancellationToken::new();
             let signal_task = tokio::spawn(wait_for_shutdown_signal(shutdown.clone()));
-            let mut registry = JobRegistry::new();
-            register_ingestion_handlers(&mut registry);
-            let registry = Arc::new(registry);
+            let registry = build_job_registry(&config);
 
             let result = run_server(config, registry, shutdown.clone()).await;
             shutdown.cancel();
@@ -113,6 +116,22 @@ async fn main() -> ExitCode {
             }
         }
     }
+}
+
+fn build_job_registry(config: &ephor_server::config::ServerConfig) -> Arc<JobRegistry> {
+    let mut registry = JobRegistry::new();
+    let post_scan_hook: Arc<dyn PostScanHook> =
+        Arc::new(CompositePostScanHook::new(vec![Arc::new(
+            GitLabPostScanHook,
+        )]));
+    register_ingestion_handlers_with_hook(&mut registry, post_scan_hook);
+    let gitlab_ctx = Arc::new(GitLabWorkerContext::new(
+        config.encryption_keyring.clone().map(Arc::new),
+        config.outbound_http_config(),
+        config.public_base_url.clone(),
+    ));
+    register_gitlab_feedback_handler(&mut registry, gitlab_ctx);
+    Arc::new(registry)
 }
 
 fn init_tracing() {
