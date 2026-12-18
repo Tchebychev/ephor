@@ -3,6 +3,7 @@
 use std::fmt;
 use std::net::SocketAddr;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -17,11 +18,13 @@ use crate::auth;
 use crate::config::{
     ServerConfig, DEFAULT_BOOTSTRAP_ADMIN_NAME, DEFAULT_BOOTSTRAP_ORG_NAME,
     DEFAULT_BOOTSTRAP_ORG_SLUG, DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
-    DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS, DEFAULT_SESSION_ABSOLUTE_TTL_SECS,
-    DEFAULT_SESSION_SLIDING_TTL_SECS,
+    DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS, DEFAULT_MAX_INGESTION_BYTES,
+    DEFAULT_SESSION_ABSOLUTE_TTL_SECS, DEFAULT_SESSION_SLIDING_TTL_SECS,
 };
 use crate::db::{self, Organization};
+use crate::ingestion::register_ingestion_handlers;
 use crate::state::AppState;
+use crate::worker::{run_worker_loop, JobRegistry, WorkerConfig};
 
 /// Environment variable pointing to an administrative PostgreSQL connection URL
 /// used to create and drop ephemeral `ephor_test_<uuid>` databases.
@@ -199,6 +202,10 @@ pub struct TestServerOptions {
     pub login_rate_limit_window: Duration,
     /// Optional canonical public base URL for CSRF `Origin` checks.
     pub public_base_url: Option<String>,
+    /// Maximum decompressed scan ingestion payload size in bytes (defaults to 50 MiB).
+    pub max_ingestion_bytes: usize,
+    /// Start an embedded PostgreSQL `SKIP LOCKED` worker running built-in handlers (`ingest_scan`).
+    pub run_worker: bool,
 }
 
 impl fmt::Debug for TestServerOptions {
@@ -224,6 +231,8 @@ impl fmt::Debug for TestServerOptions {
             )
             .field("login_rate_limit_window", &self.login_rate_limit_window)
             .field("public_base_url", &self.public_base_url)
+            .field("max_ingestion_bytes", &self.max_ingestion_bytes)
+            .field("run_worker", &self.run_worker)
             .finish()
     }
 }
@@ -245,6 +254,8 @@ impl Default for TestServerOptions {
             login_rate_limit_max_attempts: DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
             login_rate_limit_window: Duration::from_secs(DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS),
             public_base_url: None,
+            max_ingestion_bytes: DEFAULT_MAX_INGESTION_BYTES,
+            run_worker: false,
         }
     }
 }
@@ -259,6 +270,7 @@ pub struct TestServer {
     default_organization: Organization,
     shutdown: CancellationToken,
     server_task: Option<JoinHandle<()>>,
+    worker_task: Option<JoinHandle<()>>,
 }
 
 impl TestServer {
@@ -310,6 +322,7 @@ impl TestServer {
         cfg.login_rate_limit_max_attempts = options.login_rate_limit_max_attempts;
         cfg.login_rate_limit_window = options.login_rate_limit_window;
         cfg.public_base_url = options.public_base_url;
+        cfg.max_ingestion_bytes = options.max_ingestion_bytes;
 
         let state = AppState::from_config(&cfg, db.pool().clone(), default_organization.clone());
         let router = app::build_router(state);
@@ -335,6 +348,25 @@ impl TestServer {
             .await;
         });
 
+        let worker_task = if options.run_worker {
+            let mut registry = JobRegistry::new();
+            register_ingestion_handlers(&mut registry);
+            let worker_pool = db.pool().clone();
+            let worker_shutdown = shutdown.clone();
+            let worker_cfg = WorkerConfig {
+                poll_interval: Duration::from_millis(15),
+                base_retry_backoff: Duration::from_millis(25),
+                ..WorkerConfig::default()
+            };
+            Some(tokio::spawn(async move {
+                let _ =
+                    run_worker_loop(worker_pool, Arc::new(registry), worker_cfg, worker_shutdown)
+                        .await;
+            }))
+        } else {
+            None
+        };
+
         Some(Self {
             db: Some(db),
             addr,
@@ -342,6 +374,7 @@ impl TestServer {
             default_organization,
             shutdown,
             server_task: Some(server_task),
+            worker_task,
         })
     }
 
@@ -382,6 +415,9 @@ impl TestServer {
         if let Some(task) = self.server_task.take() {
             let _ = task.await;
         }
+        if let Some(task) = self.worker_task.take() {
+            let _ = task.await;
+        }
         if let Some(db) = self.db.take() {
             db.cleanup().await;
         }
@@ -392,6 +428,9 @@ impl Drop for TestServer {
     fn drop(&mut self) {
         self.shutdown.cancel();
         if let Some(task) = self.server_task.take() {
+            task.abort();
+        }
+        if let Some(task) = self.worker_task.take() {
             task.abort();
         }
         // Dropping `self.db` triggers ephemeral database teardown automatically.

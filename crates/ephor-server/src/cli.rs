@@ -11,8 +11,9 @@ use crate::config::{
     ServerConfig, DEFAULT_BIND_ADDR, DEFAULT_BOOTSTRAP_ADMIN_NAME, DEFAULT_BOOTSTRAP_ORG_NAME,
     DEFAULT_BOOTSTRAP_ORG_SLUG, DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
     DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS, DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_DB_CONNECTIONS,
-    DEFAULT_SESSION_ABSOLUTE_TTL_SECS, DEFAULT_SESSION_SLIDING_TTL_SECS,
-    DEFAULT_WORKER_LEASE_TIMEOUT_SECS, DEFAULT_WORKER_POLL_INTERVAL_MS,
+    DEFAULT_MAX_INGESTION_BYTES, DEFAULT_SESSION_ABSOLUTE_TTL_SECS,
+    DEFAULT_SESSION_SLIDING_TTL_SECS, DEFAULT_WORKER_LEASE_TIMEOUT_SECS,
+    DEFAULT_WORKER_POLL_INTERVAL_MS,
 };
 use crate::crypto::{KeyRing, DEFAULT_ROTATION_BATCH_SIZE};
 use crate::error::{ServerError, ServerResult};
@@ -205,6 +206,14 @@ pub struct ServeArgs {
     )]
     pub max_db_connections: u32,
 
+    /// Maximum decompressed scan ingestion payload size in bytes (default 50 MiB).
+    #[arg(
+        long,
+        env = "EPHOR_MAX_INGESTION_BYTES",
+        default_value_t = DEFAULT_MAX_INGESTION_BYTES
+    )]
+    pub max_ingestion_bytes: usize,
+
     /// Worker poll interval in milliseconds when no job is immediately available.
     #[arg(
         long,
@@ -252,6 +261,7 @@ impl fmt::Debug for ServeArgs {
             )
             .field("public_base_url", &self.public_base_url)
             .field("max_db_connections", &self.max_db_connections)
+            .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("worker_poll_interval_ms", &self.worker_poll_interval_ms)
             .field("worker_lease_timeout_secs", &self.worker_lease_timeout_secs)
             .finish()
@@ -363,6 +373,12 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         ));
     }
 
+    if args.max_ingestion_bytes == 0 {
+        return Err(ServerError::Config(
+            "--max-ingestion-bytes must be greater than zero".to_string(),
+        ));
+    }
+
     if args.worker_lease_timeout_secs <= 0 {
         return Err(ServerError::Config(
             "--worker-lease-timeout-secs must be positive".to_string(),
@@ -415,6 +431,7 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         public_base_url,
         max_db_connections: args.max_db_connections,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        max_ingestion_bytes: args.max_ingestion_bytes,
         worker_poll_interval: Duration::from_millis(args.worker_poll_interval_ms.max(10)),
         worker_lease_timeout_secs: args.worker_lease_timeout_secs,
     })
