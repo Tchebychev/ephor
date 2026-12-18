@@ -327,7 +327,7 @@ export function AlertInspector({ me, organization, alertId }: AlertInspectorProp
               }}
             >
               <Lock size={11} />
-              Redaction garantie
+              Secret masqué
             </span>
           )}
         </div>
@@ -340,7 +340,7 @@ export function AlertInspector({ me, organization, alertId }: AlertInspectorProp
               lineHeight: 1.4,
             }}
           >
-            Les valeurs de secrets brutes sont systématiquement redactées côté serveur avant
+            Les valeurs de secrets en clair sont systématiquement masquées côté serveur avant
             stockage et affichage.
           </div>
         )}
