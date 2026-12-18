@@ -13,6 +13,7 @@ use ephor_toolchain::resolver::ToolchainResolver;
 
 use crate::args::ScanArgs;
 use crate::commands::{resolve_config_path, resolve_engine_paths};
+use crate::upload::{upload_report_bytes, UploadFormat, UploadMode};
 
 pub fn run(args: &ScanArgs) -> ExitCode {
     let config_path = resolve_config_path(&args.target, args.config.as_deref());
@@ -36,6 +37,7 @@ pub fn run(args: &ScanArgs) -> ExitCode {
     } else {
         ScanMode::Full
     };
+    let upload_mode = UploadMode::from(&mode);
 
     let diff_scope = match resolve_diff_scope(&args.target, &mode) {
         Ok(scope) => scope,
@@ -109,5 +111,72 @@ pub fn run(args: &ScanArgs) -> ExitCode {
 
     let fail_on = args.fail_on.map_or(config.scan.fail_on, Into::into);
     let allow_partial = args.allow_partial || config.scan.allow_partial;
-    evaluate_exit_code(&report, fail_on, allow_partial)
+    let scan_exit = evaluate_exit_code(&report, fail_on, allow_partial);
+
+    if !args.upload {
+        return scan_exit;
+    }
+
+    upload_scan_report(
+        args,
+        &report,
+        upload_mode,
+        &config.server,
+        config_path.parent(),
+        scan_exit,
+    )
+}
+
+fn upload_scan_report(
+    args: &ScanArgs,
+    report: &ephor_core::model::ScanReport,
+    upload_mode: UploadMode,
+    server_cfg: &ephor_core::config::ServerConfig,
+    config_dir: Option<&std::path::Path>,
+    scan_exit: ExitCode,
+) -> ExitCode {
+    let payload = match serde_json::to_vec(report) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            if args.allow_upload_failure {
+                eprintln!("warning: failed to serialize scan report for upload: {err}");
+                return scan_exit;
+            }
+            eprintln!("error: failed to serialize scan report for upload: {err}");
+            return ExitCode::Error;
+        }
+    };
+
+    let git_dir = if args.target.is_dir() {
+        args.target.as_path()
+    } else {
+        args.target
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+    };
+
+    match upload_report_bytes(
+        &payload,
+        Some(UploadFormat::EphorJson),
+        upload_mode,
+        args.diff.as_deref(),
+        &args.server,
+        server_cfg,
+        config_dir,
+        &[git_dir],
+    ) {
+        Ok(outcome) => {
+            eprintln!("{}", outcome.format_summary());
+            scan_exit
+        }
+        Err(err) => {
+            if args.allow_upload_failure {
+                eprintln!("warning: failed to upload scan report: {err}");
+                scan_exit
+            } else {
+                eprintln!("error: failed to upload scan report: {err}");
+                ExitCode::Error
+            }
+        }
+    }
 }
