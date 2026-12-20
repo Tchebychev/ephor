@@ -2,7 +2,9 @@
 
 use std::str::FromStr;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::http::header::AUTHORIZATION;
+use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::Json;
 use chrono::{DateTime, Utc};
@@ -10,6 +12,10 @@ use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
+use crate::auth::session::AuthenticatedSession;
+use crate::auth::token::{
+    verify_bearer_token, ApiTokenPermission, ApiTokenScope, AuthenticatedApiToken,
+};
 use crate::db;
 use crate::error::{ApiError, ApiErrorBody, ApiResult};
 use crate::ingestion::TriageDecisionKind;
@@ -17,9 +23,82 @@ use crate::middleware::SessionUser;
 use crate::rbac::QualityGateSeverity;
 use crate::state::AppState;
 use crate::triage::{
-    self, AlertBucketFilter, AlertDetailResponse, AlertEventResponse, AlertListResponse,
-    AlertPillar, AlertQueryOptions, TriageActor, TriageAlertInput, DEFAULT_ALERT_PAGE_LIMIT,
+    self, AlertBucketFilter, AlertCaller, AlertDetailResponse, AlertEventResponse,
+    AlertListResponse, AlertPillar, AlertQueryOptions, TriageActor, TriageAlertInput,
+    DEFAULT_ALERT_PAGE_LIMIT,
 };
+
+/// Authenticated caller for read-only alert endpoints (browser session or scoped Bearer API token).
+#[derive(Debug, Clone)]
+pub enum AlertReadPrincipal {
+    ApiToken(AuthenticatedApiToken),
+    Session(AuthenticatedSession),
+}
+
+impl AlertReadPrincipal {
+    fn into_org_caller(self, organization_id: Uuid) -> ApiResult<AlertCaller> {
+        match self {
+            Self::Session(session) => Ok(AlertCaller::User(session.user.id)),
+            Self::ApiToken(token) => {
+                if token.organization_id != organization_id {
+                    return Err(ApiError::forbidden(
+                        "API token is not authorized for this organization",
+                    ));
+                }
+                if !token.has_permission(ApiTokenPermission::AlertsRead) {
+                    return Err(ApiError::forbidden(
+                        "API token lacks required permission 'alerts:read'",
+                    ));
+                }
+                match token.scope {
+                    ApiTokenScope::Organization => Ok(AlertCaller::OrganizationToken),
+                    ApiTokenScope::Project => {
+                        let pid = token.project_id.ok_or_else(|| {
+                            ApiError::unauthorized("project API token is missing project binding")
+                        })?;
+                        Ok(AlertCaller::ProjectToken(pid))
+                    }
+                    ApiTokenScope::User => {
+                        let uid = token.owner_user_id.ok_or_else(|| {
+                            ApiError::unauthorized("personal API token is missing owner binding")
+                        })?;
+                        Ok(AlertCaller::User(uid))
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl FromRequestParts<AppState> for AlertReadPrincipal {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        if let Some(auth_val) = parts
+            .headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+        {
+            let raw_token = auth_val
+                .strip_prefix("Bearer ")
+                .or_else(|| auth_val.strip_prefix("bearer "))
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| ApiError::unauthorized("invalid Authorization header scheme"))?;
+            let verified = verify_bearer_token(&state.pool, raw_token).await?;
+            return Ok(Self::ApiToken(verified));
+        }
+
+        if let Some(session) = parts.extensions.get::<AuthenticatedSession>().cloned() {
+            return Ok(Self::Session(session));
+        }
+
+        Err(ApiError::unauthorized("authentication required"))
+    }
+}
 
 /// Query parameters for `GET /api/v1/organizations/{org}/alerts`.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
@@ -108,11 +187,12 @@ pub struct ProjectAlertsQuery {
 )]
 pub async fn list_org_alerts(
     State(state): State<AppState>,
-    SessionUser(session): SessionUser,
+    principal: AlertReadPrincipal,
     Path(org_ref): Path<String>,
     Query(query): Query<OrgAlertsQuery>,
 ) -> ApiResult<Json<AlertListResponse>> {
     let org = db::find_organization(&state.pool, &org_ref).await?;
+    let caller = principal.into_org_caller(org.id)?;
     let options = build_query_options(
         query.project.as_deref(),
         query.branch,
@@ -126,7 +206,7 @@ pub async fn list_org_alerts(
         query.offset,
     )?;
 
-    let response = triage::query_alerts(&state.pool, org, session.user.id, options).await?;
+    let response = triage::query_alerts_for_caller(&state.pool, org, caller, options).await?;
     Ok(Json(response))
 }
 
@@ -150,11 +230,12 @@ pub async fn list_org_alerts(
 )]
 pub async fn list_project_alerts(
     State(state): State<AppState>,
-    SessionUser(session): SessionUser,
+    principal: AlertReadPrincipal,
     Path((org_ref, project_ref)): Path<(String, String)>,
     Query(query): Query<ProjectAlertsQuery>,
 ) -> ApiResult<Json<AlertListResponse>> {
     let org = db::find_organization(&state.pool, &org_ref).await?;
+    let caller = principal.into_org_caller(org.id)?;
     let options = build_query_options(
         Some(&project_ref),
         query.branch,
@@ -168,7 +249,7 @@ pub async fn list_project_alerts(
         query.offset,
     )?;
 
-    let response = triage::query_alerts(&state.pool, org, session.user.id, options).await?;
+    let response = triage::query_alerts_for_caller(&state.pool, org, caller, options).await?;
     Ok(Json(response))
 }
 
@@ -215,10 +296,17 @@ pub struct CreateAlertCommentRequest {
 )]
 pub async fn get_alert(
     State(state): State<AppState>,
-    SessionUser(session): SessionUser,
+    principal: AlertReadPrincipal,
     Path(alert_id): Path<Uuid>,
 ) -> ApiResult<Json<AlertDetailResponse>> {
-    let detail = triage::get_alert_detail(&state.pool, alert_id, session.user.id).await?;
+    let detail = match principal {
+        AlertReadPrincipal::Session(session) => {
+            triage::get_alert_detail(&state.pool, alert_id, session.user.id).await?
+        }
+        AlertReadPrincipal::ApiToken(token) => {
+            triage::get_alert_detail_for_token(&state.pool, alert_id, &token).await?
+        }
+    };
     Ok(Json(detail))
 }
 

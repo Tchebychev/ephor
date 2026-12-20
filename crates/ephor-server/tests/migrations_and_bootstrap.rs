@@ -250,3 +250,130 @@ async fn seed_legacy_branch_history(pool: &PgPool) -> (Uuid, Uuid, Uuid, Uuid) {
 
     (project, branch, scan, alert)
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn api_token_scopes_upgrade_preserves_legacy_permissions_and_enforces_constraints() {
+    let Some(db) = TestDb::connect_or_skip().await else {
+        return;
+    };
+    let pool = db.pool();
+    Migrator {
+        migrations: Cow::Owned(
+            MIGRATOR
+                .iter()
+                .filter(|m| m.version <= 13)
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    }
+    .run(pool)
+    .await
+    .expect("install schema up to v13");
+
+    let org = bootstrap_default_organization(pool, "default", "Default Organization")
+        .await
+        .expect("bootstrap org");
+    let project_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO projects (organization_id, slug, name, default_branch)
+         VALUES ($1, 'legacy-proj', 'Legacy Proj', 'main') RETURNING id",
+    )
+    .bind(org.id)
+    .fetch_one(pool)
+    .await
+    .expect("create project");
+    let user_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (email, display_name)
+         VALUES ('owner@ephor.local', 'Owner') RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("create user");
+
+    let legacy_org_tok: Uuid = sqlx::query_scalar(
+        "INSERT INTO api_tokens (organization_id, project_id, name, token_prefix, token_hash)
+         VALUES ($1, NULL, 'legacy-org', '12345678', repeat('a', 64)) RETURNING id",
+    )
+    .bind(org.id)
+    .fetch_one(pool)
+    .await
+    .expect("insert legacy org token");
+    let legacy_proj_tok: Uuid = sqlx::query_scalar(
+        "INSERT INTO api_tokens (organization_id, project_id, name, token_prefix, token_hash)
+         VALUES ($1, $2, 'legacy-proj', '87654321', repeat('b', 64)) RETURNING id",
+    )
+    .bind(org.id)
+    .bind(project_id)
+    .fetch_one(pool)
+    .await
+    .expect("insert legacy project token");
+
+    run_migrations(pool)
+        .await
+        .expect("upgrade to api_token scopes migration");
+
+    for token_id in [legacy_org_tok, legacy_proj_tok] {
+        let (owner, perms): (Option<Uuid>, Vec<String>) =
+            sqlx::query_as("SELECT owner_user_id, permissions FROM api_tokens WHERE id = $1")
+                .bind(token_id)
+                .fetch_one(pool)
+                .await
+                .expect("query upgraded token");
+        assert_eq!(owner, None);
+        assert_eq!(
+            perms,
+            vec!["scans:write".to_string(), "scans:read".to_string()]
+        );
+    }
+
+    // Mutually exclusive project_id and owner_user_id constraint.
+    assert!(
+        sqlx::query(
+            "INSERT INTO api_tokens
+                (organization_id, project_id, owner_user_id, name, token_prefix, token_hash, permissions)
+             VALUES ($1, $2, $3, 'invalid-both', '11111111', repeat('c', 64), ARRAY['scans:read'])",
+        )
+        .bind(org.id)
+        .bind(project_id)
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .is_err()
+    );
+
+    // Empty permissions rejected.
+    assert!(sqlx::query(
+        "INSERT INTO api_tokens
+                (organization_id, name, token_prefix, token_hash, permissions)
+             VALUES ($1, 'empty-perms', '22222222', repeat('d', 64), ARRAY[]::text[])",
+    )
+    .bind(org.id)
+    .execute(pool)
+    .await
+    .is_err());
+
+    // Unknown permission rejected.
+    assert!(sqlx::query(
+        "INSERT INTO api_tokens
+                (organization_id, name, token_prefix, token_hash, permissions)
+             VALUES ($1, 'bad-perm', '33333333', repeat('e', 64), ARRAY['alerts:write'])",
+    )
+    .bind(org.id)
+    .execute(pool)
+    .await
+    .is_err());
+
+    // NULL element inside permissions rejected.
+    assert!(sqlx::query(
+        "INSERT INTO api_tokens
+                (organization_id, name, token_prefix, token_hash, permissions)
+             VALUES ($1, 'null-perm', '44444444', repeat('f', 64), ARRAY['scans:read', NULL])",
+    )
+    .bind(org.id)
+    .execute(pool)
+    .await
+    .is_err());
+
+    db.cleanup().await;
+}

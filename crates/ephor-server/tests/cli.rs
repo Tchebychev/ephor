@@ -361,7 +361,9 @@ fn parses_metrics_bind_default_ephemeral_and_disabled() {
 fn secret_bearing_server_dtos_redact_plaintext_secrets_in_debug() {
     use chrono::Utc;
     use ephor_server::auth::session::{AuthenticatedSession, CreatedSession};
-    use ephor_server::auth::token::{ApiTokenScope, ApiTokenSummary, CreatedApiTokenResponse};
+    use ephor_server::auth::token::{
+        ApiTokenPermission, ApiTokenScope, ApiTokenSummary, CreatedApiTokenResponse,
+    };
     use ephor_server::auth::{AuthMethod, UserSummary};
     use ephor_server::routes::webhooks::{
         CreateOutboundWebhookRequest, UpdateOutboundWebhookRequest,
@@ -441,7 +443,11 @@ fn secret_bearing_server_dtos_redact_plaintext_secrets_in_debug() {
             id: Uuid::new_v4(),
             organization_id: Uuid::new_v4(),
             project_id: None,
+            project_slug: None,
+            owner_user_id: None,
+            owner_email: None,
             scope: ApiTokenScope::Organization,
+            permissions: ApiTokenPermission::DEFAULT_INGESTION.to_vec(),
             name: "ci".to_string(),
             token_prefix: "ephor_or".to_string(),
             expires_at: None,

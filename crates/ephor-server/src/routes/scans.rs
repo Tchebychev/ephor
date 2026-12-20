@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use crate::audit::{self, AuditEvent};
 use crate::auth::session::{sha256_hex, AuthenticatedSession};
-use crate::auth::token::{verify_bearer_token, AuthenticatedApiToken};
+use crate::auth::token::{verify_bearer_token, ApiTokenPermission, AuthenticatedApiToken};
 use crate::db;
 use crate::error::{ApiError, ApiErrorBody, ApiResult};
 use crate::git_refs::{
@@ -81,17 +81,20 @@ impl IngestionPrincipal {
         pool: &PgPool,
         organization_id: Uuid,
         project_id: Uuid,
+        required_permission: ApiTokenPermission,
         min_session_role: RbacRole,
     ) -> ApiResult<()> {
         match self {
             Self::ApiToken(token) => {
-                if token.authorizes_project(organization_id, project_id) {
-                    Ok(())
-                } else {
-                    Err(ApiError::forbidden(
-                        "API token is not authorized for this project",
-                    ))
-                }
+                token
+                    .authorize_project_action(
+                        pool,
+                        organization_id,
+                        project_id,
+                        required_permission,
+                        min_session_role,
+                    )
+                    .await
             }
             Self::OidcJwt(_) => Err(ApiError::unauthorized(
                 "OIDC CI upload tokens are single-use for POST /scans; use a session or Bearer API token to poll scan status",
@@ -112,7 +115,8 @@ impl IngestionPrincipal {
 
     fn actor_user_id(&self) -> Option<Uuid> {
         match self {
-            Self::ApiToken(_) | Self::OidcJwt(_) => None,
+            Self::ApiToken(token) => token.owner_user_id,
+            Self::OidcJwt(_) => None,
             Self::Session(session) => Some(session.user.id),
         }
     }
@@ -386,7 +390,13 @@ pub async fn ingest_scan(
         } else {
             let project = find_project(&state.pool, org.id, &project_ref).await?;
             principal
-                .authorize_project(&state.pool, org.id, project.id, RbacRole::Developer)
+                .authorize_project(
+                    &state.pool,
+                    org.id,
+                    project.id,
+                    ApiTokenPermission::ScansWrite,
+                    RbacRole::Developer,
+                )
                 .await?;
             (
                 project,
@@ -673,6 +683,7 @@ pub async fn get_scan_run(
             &state.pool,
             row.organization_id,
             row.project_id,
+            ApiTokenPermission::ScansRead,
             RbacRole::Viewer,
         )
         .await?;

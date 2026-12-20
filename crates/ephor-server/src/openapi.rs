@@ -142,6 +142,7 @@ use utoipa::OpenApi;
         crate::rbac::OrganizationRoleGrant,
         crate::rbac::ProjectRoleGrant,
         crate::audit::AuditLogEntry,
+        crate::auth::token::ApiTokenPermission,
         crate::auth::token::ApiTokenScope,
         crate::auth::token::ApiTokenSummary,
         crate::auth::token::CreatedApiTokenResponse,

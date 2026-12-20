@@ -465,11 +465,27 @@ pub struct AlertQueryOptions {
     pub offset: i64,
 }
 
+/// Authorized caller for alert read queries (browser session or scoped Bearer API token with `alerts:read`).
+#[derive(Debug, Clone, Copy)]
+pub enum AlertCaller {
+    /// Authenticated human user (session or personal token owner), evaluated against live RBAC.
+    User(Uuid),
+    /// Organization-scoped API token already validated for `alerts:read` in the target organization.
+    OrganizationToken,
+    /// Project-scoped API token already validated for `alerts:read` on a single project.
+    ProjectToken(Uuid),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum AlertVisibility {
+    AllOrgProjects,
+    UserProjects(Uuid),
+}
+
 #[derive(Debug)]
 struct ResolvedAlertScope<'a> {
     organization: Organization,
-    has_org_role: bool,
-    user_id: Uuid,
+    visibility: AlertVisibility,
     project_id: Option<Uuid>,
     project_qg_override: Option<String>,
     git_ref: Option<GitReference<'a>>,
@@ -566,12 +582,98 @@ struct AlertEventDbRow {
     created_at: DateTime<Utc>,
 }
 
-/// Queries filtered, paginated, RBAC-scoped `Alert`s along with left-rail bucket counts
-/// and live Quality Gate status.
+/// Queries filtered, paginated, RBAC-scoped `Alert`s for a human user along with left-rail bucket
+/// counts and live Quality Gate status.
 pub async fn query_alerts(
     pool: &PgPool,
     organization: Organization,
     user_id: Uuid,
+    options: AlertQueryOptions,
+) -> ApiResult<AlertListResponse> {
+    query_alerts_for_caller(pool, organization, AlertCaller::User(user_id), options).await
+}
+
+async fn resolve_caller_alert_visibility(
+    pool: &PgPool,
+    organization_id: Uuid,
+    caller: AlertCaller,
+    requested_project: Option<&str>,
+) -> ApiResult<(AlertVisibility, Option<Uuid>, Option<String>)> {
+    match caller {
+        AlertCaller::User(user_id) => {
+            let org_role = effective_org_role(pool, user_id, organization_id).await?;
+            if org_role.is_none() && !has_any_access_to_org(pool, user_id, organization_id).await? {
+                return Err(ApiError::forbidden(
+                    "not authorized to access alerts in this organization",
+                ));
+            }
+            let (project_id, project_qg_override) = if let Some(project_ref) = requested_project {
+                let project = find_project(pool, organization_id, project_ref).await?;
+                require_project_role(pool, user_id, organization_id, project.id, RbacRole::Viewer)
+                    .await?;
+                (Some(project.id), project.quality_gate_min_severity)
+            } else {
+                (None, None)
+            };
+            let visibility = if org_role.is_some() {
+                AlertVisibility::AllOrgProjects
+            } else {
+                AlertVisibility::UserProjects(user_id)
+            };
+            Ok((visibility, project_id, project_qg_override))
+        }
+        AlertCaller::OrganizationToken => {
+            let (project_id, project_qg_override) = if let Some(project_ref) = requested_project {
+                let project = find_project(pool, organization_id, project_ref).await?;
+                (Some(project.id), project.quality_gate_min_severity)
+            } else {
+                (None, None)
+            };
+            Ok((
+                AlertVisibility::AllOrgProjects,
+                project_id,
+                project_qg_override,
+            ))
+        }
+        AlertCaller::ProjectToken(bound_project_id) => {
+            // Load the token's own project first so mismatched slugs return 403 without leaking
+            // whether other project slugs exist in the organization.
+            let bound_project: Option<(Uuid, String, Option<String>)> = sqlx::query_as(
+                "SELECT id, slug, quality_gate_min_severity
+                 FROM projects
+                 WHERE id = $1 AND organization_id = $2",
+            )
+            .bind(bound_project_id)
+            .bind(organization_id)
+            .fetch_optional(pool)
+            .await?;
+
+            let Some((pid, slug, qg_override)) = bound_project else {
+                return Err(ApiError::forbidden(
+                    "API token is not authorized for this project",
+                ));
+            };
+
+            if let Some(project_ref) = requested_project {
+                let matches_bound =
+                    project_ref == slug || Uuid::parse_str(project_ref).is_ok_and(|u| u == pid);
+                if !matches_bound {
+                    return Err(ApiError::forbidden(
+                        "API token is not authorized for this project",
+                    ));
+                }
+            }
+
+            Ok((AlertVisibility::AllOrgProjects, Some(pid), qg_override))
+        }
+    }
+}
+
+/// Queries filtered, paginated `Alert`s for a human user or a scoped API token carrying `alerts:read`.
+pub async fn query_alerts_for_caller(
+    pool: &PgPool,
+    organization: Organization,
+    caller: AlertCaller,
     options: AlertQueryOptions,
 ) -> ApiResult<AlertListResponse> {
     if (options.branch.is_some() && options.pr_number.is_some())
@@ -589,20 +691,9 @@ pub async fn query_alerts(
         }
     }
 
-    let org_role = effective_org_role(pool, user_id, organization.id).await?;
-    if org_role.is_none() && !has_any_access_to_org(pool, user_id, organization.id).await? {
-        return Err(ApiError::forbidden(
-            "not authorized to access alerts in this organization",
-        ));
-    }
-
-    let (project_id, project_qg_override) = if let Some(ref project_ref) = options.project {
-        let project = find_project(pool, organization.id, project_ref).await?;
-        require_project_role(pool, user_id, organization.id, project.id, RbacRole::Viewer).await?;
-        (Some(project.id), project.quality_gate_min_severity)
-    } else {
-        (None, None)
-    };
+    let (visibility, project_id, project_qg_override) =
+        resolve_caller_alert_visibility(pool, organization.id, caller, options.project.as_deref())
+            .await?;
 
     let limit = options.limit.clamp(1, MAX_ALERT_PAGE_LIMIT);
     let offset = options.offset.max(0);
@@ -626,8 +717,7 @@ pub async fn query_alerts(
 
     let scope = ResolvedAlertScope {
         organization,
-        has_org_role: org_role.is_some(),
-        user_id,
+        visibility,
         project_id,
         project_qg_override,
         git_ref,
@@ -683,6 +773,37 @@ pub async fn get_alert_detail(
         RbacRole::Viewer,
     )
     .await?;
+
+    let events = fetch_alert_events(pool, alert_id).await?;
+    let scm_link = fetch_project_scm_link(pool, row.project_id).await?;
+    row.into_detail(events, scm_link.as_ref())
+}
+
+/// Fetches the complete `Alert` detail for an authenticated Bearer API token carrying `alerts:read`.
+pub async fn get_alert_detail_for_token(
+    pool: &PgPool,
+    alert_id: Uuid,
+    token: &crate::auth::token::AuthenticatedApiToken,
+) -> ApiResult<AlertDetailResponse> {
+    if !token.has_permission(crate::auth::token::ApiTokenPermission::AlertsRead) {
+        return Err(ApiError::forbidden(
+            "API token lacks required permission 'alerts:read'",
+        ));
+    }
+
+    let row = fetch_alert_joined_by_id(pool, alert_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found(format!("alert '{alert_id}' not found")))?;
+
+    token
+        .authorize_project_action(
+            pool,
+            row.organization_id,
+            row.project_id,
+            crate::auth::token::ApiTokenPermission::AlertsRead,
+            RbacRole::Viewer,
+        )
+        .await?;
 
     let events = fetch_alert_events(pool, alert_id).await?;
     let scm_link = fetch_project_scm_link(pool, row.project_id).await?;
@@ -1250,14 +1371,14 @@ async fn fetch_latest_scan_in_scope(
     if let Some(project_id) = scope.project_id {
         scan_qb.push(" AND sr.project_id = ");
         scan_qb.push_bind(project_id);
-    } else if !scope.has_org_role {
+    } else if let AlertVisibility::UserProjects(user_id) = scope.visibility {
         scan_qb.push(
             " AND (
                 EXISTS (
                     SELECT 1 FROM project_members pm
                     WHERE pm.project_id = p.id AND pm.user_id = ",
         );
-        scan_qb.push_bind(scope.user_id);
+        scan_qb.push_bind(user_id);
         scan_qb.push(
             "   )
                 OR EXISTS (
@@ -1265,7 +1386,7 @@ async fn fetch_latest_scan_in_scope(
                     JOIN team_members tm ON tm.team_id = tpr.team_id
                     WHERE tpr.project_id = p.id AND tm.user_id = ",
         );
-        scan_qb.push_bind(scope.user_id);
+        scan_qb.push_bind(user_id);
         scan_qb.push("   ))");
     }
     if let Some(pr_number) = scope.pr_number {
@@ -1288,14 +1409,14 @@ fn push_project_and_reference_scope(
     if let Some(project_id) = scope.project_id {
         qb.push(" AND a.project_id = ");
         qb.push_bind(project_id);
-    } else if !scope.has_org_role {
+    } else if let AlertVisibility::UserProjects(user_id) = scope.visibility {
         qb.push(
             " AND (
                 EXISTS (
                     SELECT 1 FROM project_members pm
                     WHERE pm.project_id = p.id AND pm.user_id = ",
         );
-        qb.push_bind(scope.user_id);
+        qb.push_bind(user_id);
         qb.push(
             "   )
                 OR EXISTS (
@@ -1303,7 +1424,7 @@ fn push_project_and_reference_scope(
                     JOIN team_members tm ON tm.team_id = tpr.team_id
                     WHERE tpr.project_id = p.id AND tm.user_id = ",
         );
-        qb.push_bind(scope.user_id);
+        qb.push_bind(user_id);
         qb.push("   ))");
     }
 

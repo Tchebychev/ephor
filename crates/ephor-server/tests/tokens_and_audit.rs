@@ -138,7 +138,7 @@ async fn api_tokens_one_time_display_sha256_storage_scope_rbac_expiry_revocation
         .expect("sec create org token");
     assert_eq!(sec_org_tok.status(), StatusCode::FORBIDDEN);
 
-    // Developer & Viewer CANNOT create project tokens or list tokens.
+    // Developer & Viewer CANNOT create project or org tokens, and listing exposes only their own personal tokens.
     for actor in [&dev, &viewer] {
         let create_resp = client
             .post(format!("{base}/api/v1/organizations/default/tokens"))
@@ -157,7 +157,9 @@ async fn api_tokens_one_time_display_sha256_storage_scope_rbac_expiry_revocation
             .send()
             .await
             .expect("dev/viewer list tokens");
-        assert_eq!(list_resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let listed: Vec<Value> = list_resp.json().await.expect("list json");
+        assert_eq!(listed, Vec::<Value>::new());
     }
 
     // Admin creates an org-scoped token (`ephor_org_...`).
@@ -615,5 +617,722 @@ async fn audit_logs_are_append_only_admin_only_filterable_exportable_and_documen
     }
 
     let _ = sec_user;
+    server.shutdown().await;
+}
+
+fn minimal_sast_report(rule_id: &str, fp: &str) -> Value {
+    json!({
+        "schema_version": 1,
+        "target": ".",
+        "findings": [{
+            "pillar": "sast",
+            "rule_id": rule_id,
+            "title": format!("Finding {rule_id}"),
+            "message": "Potential SQL injection",
+            "severity": "high",
+            "location": {
+                "file": "src/app.py",
+                "start_line": 12
+            },
+            "fingerprint": fp,
+            "engine": "opengrep",
+            "snippet": "cursor.execute(f'SELECT {x}')",
+            "remediation": { "summary": "Parameterize the query" },
+            "metadata": {}
+        }],
+        "suppressed": [],
+        "outcomes": [{
+            "engine": "opengrep",
+            "pillar": "sast",
+            "status": { "state": "succeeded" },
+            "findings_count": 1,
+            "duration_ms": 20
+        }],
+        "warnings": [],
+        "summary": {
+            "total_active": 1,
+            "total_suppressed": 0,
+            "by_severity": { "high": 1 },
+            "by_pillar": { "sast": 1 },
+            "engines_succeeded": 1,
+            "engines_failed": 0,
+            "engines_skipped": 0
+        }
+    })
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn scoped_and_personal_api_tokens_enforce_permissions_and_live_rbac() {
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        run_worker: true,
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login_as(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+
+    // Create second organization to test cross-org isolation of personal tokens.
+    let other_org_resp = client
+        .post(format!("{base}/api/v1/organizations"))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "slug": "other-org", "name": "Other Org" }))
+        .send()
+        .await
+        .expect("create other-org");
+    assert_eq!(other_org_resp.status(), StatusCode::CREATED);
+
+    // Create two projects in default org and one in other-org.
+    for (org, slug, name) in [
+        ("default", "repo-alpha", "Repo Alpha"),
+        ("default", "repo-beta", "Repo Beta"),
+        ("other-org", "other-repo", "Other Repo"),
+    ] {
+        let resp = client
+            .post(format!("{base}/api/v1/organizations/{org}/projects"))
+            .header(COOKIE, &admin.cookie)
+            .header(ORIGIN, base)
+            .header("X-CSRF-Token", &admin.csrf)
+            .json(&json!({ "slug": slug, "name": name }))
+            .send()
+            .await
+            .expect("create project");
+        assert_eq!(resp.status(), StatusCode::CREATED);
+    }
+
+    // Create users:
+    // - dev_alpha: no org role in default, Developer ONLY on repo-alpha; Admin on other-org.
+    // - viewer_org: Viewer on default org.
+    // - outsider: Admin on other-org ONLY (zero membership in default).
+    let dev_user: Value = client
+        .post(format!("{base}/api/v1/organizations/other-org/users"))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "email": "dev-alpha@ephor.local",
+            "display_name": "Dev Alpha",
+            "password": "DevAlpha-Pass-42!",
+            "role": "admin"
+        }))
+        .send()
+        .await
+        .expect("create dev_alpha")
+        .json()
+        .await
+        .expect("dev json");
+    let dev_id = dev_user["id"].as_str().expect("dev id").to_string();
+
+    assert_eq!(
+        client
+            .put(format!(
+                "{base}/api/v1/organizations/default/projects/repo-alpha/members/{dev_id}"
+            ))
+            .header(COOKIE, &admin.cookie)
+            .header(ORIGIN, base)
+            .header("X-CSRF-Token", &admin.csrf)
+            .json(&json!({ "role": "developer" }))
+            .send()
+            .await
+            .expect("grant dev on repo-alpha")
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+
+    assert_eq!(
+        client
+            .post(format!("{base}/api/v1/organizations/default/users"))
+            .header(COOKIE, &admin.cookie)
+            .header(ORIGIN, base)
+            .header("X-CSRF-Token", &admin.csrf)
+            .json(&json!({
+                "email": "viewer-default@ephor.local",
+                "display_name": "Viewer Default",
+                "password": "ViewerDef-Pass-42!",
+                "role": "viewer"
+            }))
+            .send()
+            .await
+            .expect("create viewer")
+            .status(),
+        StatusCode::CREATED
+    );
+
+    assert_eq!(
+        client
+            .post(format!("{base}/api/v1/organizations/other-org/users"))
+            .header(COOKIE, &admin.cookie)
+            .header(ORIGIN, base)
+            .header("X-CSRF-Token", &admin.csrf)
+            .json(&json!({
+                "email": "outsider@ephor.local",
+                "display_name": "Outsider",
+                "password": "Outsider-Pass-42!",
+                "role": "admin"
+            }))
+            .send()
+            .await
+            .expect("create outsider")
+            .status(),
+        StatusCode::CREATED
+    );
+
+    let dev = login_as(&client, base, "dev-alpha@ephor.local", "DevAlpha-Pass-42!").await;
+    let viewer = login_as(
+        &client,
+        base,
+        "viewer-default@ephor.local",
+        "ViewerDef-Pass-42!",
+    )
+    .await;
+    let outsider = login_as(&client, base, "outsider@ephor.local", "Outsider-Pass-42!").await;
+
+    // Seed one completed scan + alert on repo-alpha and one on repo-beta via admin session.
+    let mut scan_ids = Vec::new();
+    for (proj, fp) in [("repo-alpha", "fp-alpha-1"), ("repo-beta", "fp-beta-1")] {
+        let resp = client
+            .post(format!("{base}/api/v1/projects/default/{proj}/scans"))
+            .header(COOKIE, &admin.cookie)
+            .header(ORIGIN, base)
+            .header("X-CSRF-Token", &admin.csrf)
+            .json(&json!({
+                "context": { "commit_sha": "1111111111111111111111111111111111111111", "ref_name": "main" },
+                "report": minimal_sast_report("sast.py.sqli", fp)
+            }))
+            .send()
+            .await
+            .expect("seed scan");
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        let body: Value = resp.json().await.expect("scan json");
+        let scan_id = body["scan_run_id"]
+            .as_str()
+            .expect("scan_run_id")
+            .to_string();
+        let mut completed = false;
+        for _ in 0..80 {
+            let status_json: Value = client
+                .get(format!("{base}/api/v1/scans/{scan_id}"))
+                .header(COOKIE, &admin.cookie)
+                .send()
+                .await
+                .expect("poll scan")
+                .json()
+                .await
+                .expect("poll json");
+            if status_json["status"] == "completed" {
+                completed = true;
+                break;
+            }
+            assert_ne!(
+                status_json["status"], "failed",
+                "seed scan failed: {}",
+                status_json["error_message"]
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(completed, "timed out waiting for seed scan {scan_id}");
+        scan_ids.push(scan_id);
+    }
+    let alpha_scan_id = &scan_ids[0];
+
+    let alpha_alerts: Value = client
+        .get(format!("{base}/api/v1/projects/default/repo-alpha/alerts"))
+        .header(COOKIE, &admin.cookie)
+        .send()
+        .await
+        .expect("admin alpha alerts")
+        .json()
+        .await
+        .expect("json");
+    let alpha_alert_id = alpha_alerts["items"][0]["id"]
+        .as_str()
+        .expect("alpha alert id")
+        .to_string();
+    let beta_alerts: Value = client
+        .get(format!("{base}/api/v1/projects/default/repo-beta/alerts"))
+        .header(COOKIE, &admin.cookie)
+        .send()
+        .await
+        .expect("admin beta alerts")
+        .json()
+        .await
+        .expect("json");
+    let beta_alert_id = beta_alerts["items"][0]["id"]
+        .as_str()
+        .expect("beta alert id")
+        .to_string();
+
+    // Validation rejections: empty permissions, mismatched scope/project, outsider.
+    for invalid_payload in [
+        json!({ "name": "empty-perms", "scope": "organization", "permissions": [] }),
+        json!({ "name": "proj-no-slug", "scope": "project", "permissions": ["scans:write"] }),
+        json!({ "name": "org-with-slug", "scope": "organization", "project_slug": "repo-alpha" }),
+        json!({ "name": "user-with-slug", "scope": "user", "project_slug": "repo-alpha" }),
+    ] {
+        let resp = client
+            .post(format!("{base}/api/v1/organizations/default/tokens"))
+            .header(COOKIE, &admin.cookie)
+            .header(ORIGIN, base)
+            .header("X-CSRF-Token", &admin.csrf)
+            .json(&invalid_payload)
+            .send()
+            .await
+            .expect("invalid token req");
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "payload {invalid_payload} must return 400"
+        );
+    }
+
+    assert_eq!(
+        client
+            .post(format!("{base}/api/v1/organizations/default/tokens"))
+            .header(COOKIE, &outsider.cookie)
+            .header(ORIGIN, base)
+            .header("X-CSRF-Token", &outsider.csrf)
+            .json(
+                &json!({ "name": "outsider-pat", "scope": "user", "permissions": ["alerts:read"] })
+            )
+            .send()
+            .await
+            .expect("outsider create user token")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/v1/organizations/default/tokens"))
+            .header(COOKIE, &outsider.cookie)
+            .send()
+            .await
+            .expect("outsider list tokens")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // 1. Legacy/default permissions token (omitted permissions => scans:write + scans:read, NO alerts:read).
+    let legacy_tok: Value = client
+        .post(format!("{base}/api/v1/organizations/default/tokens"))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "name": "legacy-default-org" }))
+        .send()
+        .await
+        .expect("create legacy org token")
+        .json()
+        .await
+        .expect("json");
+    let raw_legacy = legacy_tok["raw_token"].as_str().expect("raw");
+    assert_eq!(
+        legacy_tok["token"]["permissions"],
+        json!(["scans:write", "scans:read"])
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/v1/scans/{alpha_scan_id}"))
+            .header(AUTHORIZATION, format!("Bearer {raw_legacy}"))
+            .send()
+            .await
+            .expect("legacy scan read")
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/v1/organizations/default/alerts"))
+            .header(AUTHORIZATION, format!("Bearer {raw_legacy}"))
+            .send()
+            .await
+            .expect("legacy alerts denied")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // 2. Org token with ONLY alerts:read -> reads alerts, denied scans:write, scans:read, alert writes, other APIs.
+    let org_alerts_tok: Value = client
+        .post(format!("{base}/api/v1/organizations/default/tokens"))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "name": "org-alerts-only",
+            "scope": "organization",
+            "permissions": ["alerts:read"]
+        }))
+        .send()
+        .await
+        .expect("create org alerts token")
+        .json()
+        .await
+        .expect("json");
+    let raw_org_alerts = org_alerts_tok["raw_token"].as_str().expect("raw");
+    let org_alerts_resp: Value = client
+        .get(format!("{base}/api/v1/organizations/default/alerts"))
+        .header(AUTHORIZATION, format!("Bearer {raw_org_alerts}"))
+        .send()
+        .await
+        .expect("org token list alerts")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(org_alerts_resp["total"], 2);
+    assert_eq!(
+        client
+            .get(format!("{base}/api/v1/alerts/{alpha_alert_id}"))
+            .header(AUTHORIZATION, format!("Bearer {raw_org_alerts}"))
+            .send()
+            .await
+            .expect("org token get alert")
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/v1/scans/{alpha_scan_id}"))
+            .header(AUTHORIZATION, format!("Bearer {raw_org_alerts}"))
+            .send()
+            .await
+            .expect("org alerts-only denied scan read")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/v1/projects/default/repo-alpha/scans"))
+            .header(AUTHORIZATION, format!("Bearer {raw_org_alerts}"))
+            .json(&json!({
+                "context": { "commit_sha": "2222222222222222222222222222222222222222", "ref_name": "main" },
+                "report": minimal_sast_report("sast.py.sqli", "fp-denied")
+            }))
+            .send()
+            .await
+            .expect("org alerts-only denied scan write")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/v1/alerts/{alpha_alert_id}/triage"))
+            .header(AUTHORIZATION, format!("Bearer {raw_org_alerts}"))
+            .json(&json!({ "decision": "false_positive", "reason": "nope" }))
+            .send()
+            .await
+            .expect("bearer denied triage")
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/v1/organizations/default/projects"))
+            .header(AUTHORIZATION, format!("Bearer {raw_org_alerts}"))
+            .send()
+            .await
+            .expect("bearer denied projects API")
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // 3. Project token on repo-alpha with ONLY alerts:read -> isolated to repo-alpha, no slug enumeration.
+    let proj_alerts_tok: Value = client
+        .post(format!("{base}/api/v1/organizations/default/tokens"))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "name": "alpha-alerts-only",
+            "scope": "project",
+            "project_slug": "repo-alpha",
+            "permissions": ["alerts:read"]
+        }))
+        .send()
+        .await
+        .expect("create project alerts token")
+        .json()
+        .await
+        .expect("json");
+    let raw_proj_alerts = proj_alerts_tok["raw_token"].as_str().expect("raw");
+    let proj_scoped_org_alerts: Value = client
+        .get(format!("{base}/api/v1/organizations/default/alerts"))
+        .header(AUTHORIZATION, format!("Bearer {raw_proj_alerts}"))
+        .send()
+        .await
+        .expect("project token org alerts")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(proj_scoped_org_alerts["total"], 1);
+    assert_eq!(
+        proj_scoped_org_alerts["items"][0]["project_slug"],
+        "repo-alpha"
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/v1/projects/default/repo-beta/alerts"))
+            .header(AUTHORIZATION, format!("Bearer {raw_proj_alerts}"))
+            .send()
+            .await
+            .expect("project token beta denied")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .get(format!(
+                "{base}/api/v1/organizations/default/alerts?project=nonexistent-slug"
+            ))
+            .header(AUTHORIZATION, format!("Bearer {raw_proj_alerts}"))
+            .send()
+            .await
+            .expect("project token no enumeration")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/v1/alerts/{beta_alert_id}"))
+            .header(AUTHORIZATION, format!("Bearer {raw_proj_alerts}"))
+            .send()
+            .await
+            .expect("project token beta alert detail denied")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // 4. Personal token created by dev_alpha in default org: live RBAC + cross-org isolation.
+    let dev_pat_resp = client
+        .post(format!("{base}/api/v1/organizations/default/tokens"))
+        .header(COOKIE, &dev.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &dev.csrf)
+        .json(&json!({
+            "name": "dev-local-cli",
+            "scope": "user",
+            "permissions": ["scans:write", "scans:read", "alerts:read"]
+        }))
+        .send()
+        .await
+        .expect("dev create personal token");
+    assert_eq!(dev_pat_resp.status(), StatusCode::CREATED);
+    let dev_pat_body: Value = dev_pat_resp.json().await.expect("pat json");
+    let raw_dev_pat = dev_pat_body["raw_token"]
+        .as_str()
+        .expect("raw pat")
+        .to_string();
+    let dev_pat_id = dev_pat_body["token"]["id"]
+        .as_str()
+        .expect("pat id")
+        .to_string();
+    assert!(raw_dev_pat.starts_with("ephor_user_"));
+    assert_eq!(dev_pat_body["token"]["scope"], "user");
+    assert_eq!(dev_pat_body["token"]["owner_user_id"], dev_id);
+
+    // Listing isolation: dev sees ONLY own personal token; viewer sees []; admin sees all.
+    let dev_list: Vec<Value> = client
+        .get(format!("{base}/api/v1/organizations/default/tokens"))
+        .header(COOKIE, &dev.cookie)
+        .send()
+        .await
+        .expect("dev list own")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(dev_list.len(), 1);
+    assert_eq!(dev_list[0]["id"], dev_pat_id);
+
+    let viewer_list: Vec<Value> = client
+        .get(format!("{base}/api/v1/organizations/default/tokens"))
+        .header(COOKIE, &viewer.cookie)
+        .send()
+        .await
+        .expect("viewer list own")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(viewer_list, Vec::<Value>::new());
+
+    // Viewer cannot revoke dev's personal token.
+    assert_eq!(
+        client
+            .delete(format!(
+                "{base}/api/v1/organizations/default/tokens/{dev_pat_id}"
+            ))
+            .header(COOKIE, &viewer.cookie)
+            .header(ORIGIN, base)
+            .header("X-CSRF-Token", &viewer.csrf)
+            .send()
+            .await
+            .expect("viewer revoke dev pat")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // dev's personal token works on repo-alpha (Developer), denied on repo-beta (no access) and other-org (wrong org).
+    let dev_org_alerts: Value = client
+        .get(format!("{base}/api/v1/organizations/default/alerts"))
+        .header(AUTHORIZATION, format!("Bearer {raw_dev_pat}"))
+        .send()
+        .await
+        .expect("dev pat org alerts")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(dev_org_alerts["total"], 1);
+    assert_eq!(dev_org_alerts["items"][0]["project_slug"], "repo-alpha");
+
+    assert_eq!(
+        client
+            .post(format!("{base}/api/v1/projects/default/repo-alpha/scans"))
+            .header(AUTHORIZATION, format!("Bearer {raw_dev_pat}"))
+            .json(&json!({
+                "context": { "commit_sha": "3333333333333333333333333333333333333333", "ref_name": "main" },
+                "report": minimal_sast_report("sast.py.sqli", "fp-alpha-1")
+            }))
+            .send()
+            .await
+            .expect("dev pat push alpha")
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/v1/projects/default/repo-beta/scans"))
+            .header(AUTHORIZATION, format!("Bearer {raw_dev_pat}"))
+            .json(&json!({
+                "context": { "commit_sha": "3333333333333333333333333333333333333333", "ref_name": "main" },
+                "report": minimal_sast_report("sast.py.sqli", "fp-beta-1")
+            }))
+            .send()
+            .await
+            .expect("dev pat push beta denied")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/v1/projects/other-org/other-repo/scans"))
+            .header(AUTHORIZATION, format!("Bearer {raw_dev_pat}"))
+            .json(&json!({
+                "context": { "commit_sha": "3333333333333333333333333333333333333333", "ref_name": "main" },
+                "report": minimal_sast_report("sast.py.sqli", "fp-other")
+            }))
+            .send()
+            .await
+            .expect("dev pat cross-org denied")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // Downgrade dev_alpha on repo-alpha from developer -> viewer: scans:write immediately denied, reads still allowed!
+    assert_eq!(
+        client
+            .put(format!(
+                "{base}/api/v1/organizations/default/projects/repo-alpha/members/{dev_id}"
+            ))
+            .header(COOKIE, &admin.cookie)
+            .header(ORIGIN, base)
+            .header("X-CSRF-Token", &admin.csrf)
+            .json(&json!({ "role": "viewer" }))
+            .send()
+            .await
+            .expect("downgrade dev to viewer")
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/v1/projects/default/repo-alpha/scans"))
+            .header(AUTHORIZATION, format!("Bearer {raw_dev_pat}"))
+            .json(&json!({
+                "context": { "commit_sha": "4444444444444444444444444444444444444444", "ref_name": "main" },
+                "report": minimal_sast_report("sast.py.sqli", "fp-alpha-1")
+            }))
+            .send()
+            .await
+            .expect("downgraded dev pat denied scan write")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/v1/projects/default/repo-alpha/alerts"))
+            .header(AUTHORIZATION, format!("Bearer {raw_dev_pat}"))
+            .send()
+            .await
+            .expect("downgraded dev pat still reads alerts")
+            .status(),
+        StatusCode::OK
+    );
+
+    // Remove dev_alpha from repo-alpha: alerts immediately denied.
+    assert_eq!(
+        client
+            .delete(format!(
+                "{base}/api/v1/organizations/default/projects/repo-alpha/members/{dev_id}"
+            ))
+            .header(COOKIE, &admin.cookie)
+            .header(ORIGIN, base)
+            .header("X-CSRF-Token", &admin.csrf)
+            .send()
+            .await
+            .expect("remove dev membership")
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/v1/alerts/{alpha_alert_id}"))
+            .header(AUTHORIZATION, format!("Bearer {raw_dev_pat}"))
+            .send()
+            .await
+            .expect("removed dev pat denied alert detail")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // Deactivating the user immediately rejects the personal token with 401.
+    let dev_uuid: Uuid = dev_id.parse().expect("dev uuid");
+    sqlx::query("UPDATE users SET is_active = FALSE WHERE id = $1")
+        .bind(dev_uuid)
+        .execute(server.pool())
+        .await
+        .expect("deactivate user");
+    assert_eq!(
+        client
+            .get(format!("{base}/api/v1/tokens/self"))
+            .header(AUTHORIZATION, format!("Bearer {raw_dev_pat}"))
+            .send()
+            .await
+            .expect("deactivated user pat rejected")
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Admin can revoke a member's personal token.
+    assert_eq!(
+        client
+            .delete(format!(
+                "{base}/api/v1/organizations/default/tokens/{dev_pat_id}"
+            ))
+            .header(COOKIE, &admin.cookie)
+            .header(ORIGIN, base)
+            .header("X-CSRF-Token", &admin.csrf)
+            .send()
+            .await
+            .expect("admin revokes dev pat")
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+
     server.shutdown().await;
 }
