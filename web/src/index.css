@@ -338,3 +338,126 @@ button:disabled {
   color: #e2e8f0;
   margin: 0;
 }
+
+.cc-diff {
+  background: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  overflow: hidden;
+  color: #e2e8f0;
+}
+
+.cc-diff-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 11px;
+  color: #cbd5e1;
+  background: rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.cc-diff-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.cc-diff-stat-del {
+  color: #ff7b72;
+}
+
+.cc-diff-stat-add {
+  color: #3fb950;
+}
+
+.cc-diff-body {
+  overflow-x: auto;
+  padding: 4px 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.cc-diff-row {
+  display: grid;
+  align-items: baseline;
+  white-space: pre;
+  min-width: max-content;
+  padding-right: 12px;
+}
+
+.cc-diff-row-numbered {
+  grid-template-columns: 38px 38px 20px minmax(0, 1fr);
+}
+
+.cc-diff-row-unnumbered {
+  grid-template-columns: 20px minmax(0, 1fr);
+}
+
+.cc-diff-row-context {
+  background: transparent;
+  color: #cbd5e1;
+}
+
+.cc-diff-row-removed {
+  background: rgba(248, 81, 73, 0.16);
+  color: #ffdcd7;
+}
+
+.cc-diff-row-added {
+  background: rgba(46, 160, 67, 0.17);
+  color: #d2fedb;
+}
+
+.cc-diff-ln {
+  color: #64748b;
+  text-align: right;
+  padding-right: 8px;
+  font-size: 11px;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.cc-diff-row-removed .cc-diff-ln {
+  color: rgba(255, 123, 114, 0.72);
+}
+
+.cc-diff-row-added .cc-diff-ln {
+  color: rgba(63, 185, 80, 0.75);
+}
+
+.cc-diff-sign {
+  text-align: center;
+  font-weight: 700;
+  user-select: none;
+}
+
+.cc-diff-row-removed .cc-diff-sign {
+  color: #ff7b72;
+}
+
+.cc-diff-row-added .cc-diff-sign {
+  color: #3fb950;
+}
+
+.cc-diff-code {
+  padding-left: 2px;
+}
+
+.cc-diff-mark-removed {
+  background: rgba(248, 81, 73, 0.44);
+  color: #fff1f0;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.cc-diff-mark-added {
+  background: rgba(46, 160, 67, 0.46);
+  color: #ecfdf5;
+  border-radius: 3px;
+  padding: 0 2px;
+}

@@ -27,6 +27,7 @@ import {
   roleSatisfies,
 } from "../types/domain";
 import { AlertStatusBadge, PillarBadge, SeverityBadge, triageLabel } from "./Badges";
+import { ScaRemediationDiffCard } from "./ScaRemediationDiffCard";
 
 export interface AlertInspectorProps {
   me: AuthMeResponse;
@@ -304,108 +305,115 @@ export function AlertInspector({ me, organization, alertId }: AlertInspectorProp
         </div>
       </div>
 
-      {/* Redacted Code / Manifest Snippet */}
-      <section className="cc-card" data-testid="inspector-snippet-card">
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            marginBottom: 8,
-            gap: 8,
-          }}
-        >
-          <CardHeading>Extrait ({alert.engine})</CardHeading>
-          {alert.pillar === "secrets" && (
-            <span
-              data-testid="secrets-redaction-notice"
-              className="cc-badge"
+      {/* SCA: unified inline git-diff combining Snippet + Remediation in one view */}
+      {alert.pillar === "sca" ? (
+        <ScaRemediationDiffCard alert={alert} safeRefUrl={safeRefUrl} />
+      ) : (
+        <>
+          {/* Redacted Code / Manifest Snippet */}
+          <section className="cc-card" data-testid="inspector-snippet-card">
+            <div
               style={{
-                background: "var(--pil-secrets-bg)",
-                color: "var(--pil-secrets-fg)",
-                borderColor: "var(--pil-secrets-bd)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                marginBottom: 8,
+                gap: 8,
               }}
             >
-              <Lock size={11} />
-              Secret masqué
-            </span>
-          )}
-        </div>
-        {alert.pillar === "secrets" && (
-          <div
-            style={{
-              fontSize: 11.5,
-              color: "var(--text-muted)",
-              marginBottom: 8,
-              lineHeight: 1.4,
-            }}
-          >
-            Les valeurs de secrets en clair sont systématiquement masquées côté serveur avant
-            stockage et affichage.
-          </div>
-        )}
-        {alert.snippet ? (
-          <pre className="cc-code-block font-mono" data-testid="inspector-snippet">
-            {formatSnippetLines(alert.snippet, alert.start_line)}
-          </pre>
-        ) : (
-          <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            Aucun extrait de code disponible pour cette détection.
-          </div>
-        )}
-      </section>
+              <CardHeading>Extrait ({alert.engine})</CardHeading>
+              {alert.pillar === "secrets" && (
+                <span
+                  data-testid="secrets-redaction-notice"
+                  className="cc-badge"
+                  style={{
+                    background: "var(--pil-secrets-bg)",
+                    color: "var(--pil-secrets-fg)",
+                    borderColor: "var(--pil-secrets-bd)",
+                  }}
+                >
+                  <Lock size={11} />
+                  Secret masqué
+                </span>
+              )}
+            </div>
+            {alert.pillar === "secrets" && (
+              <div
+                style={{
+                  fontSize: 11.5,
+                  color: "var(--text-muted)",
+                  marginBottom: 8,
+                  lineHeight: 1.4,
+                }}
+              >
+                Les valeurs de secrets en clair sont systématiquement masquées côté serveur avant
+                stockage et affichage.
+              </div>
+            )}
+            {alert.snippet ? (
+              <pre className="cc-code-block font-mono" data-testid="inspector-snippet">
+                {formatSnippetLines(alert.snippet, alert.start_line)}
+              </pre>
+            ) : (
+              <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                Aucun extrait de code disponible pour cette détection.
+              </div>
+            )}
+          </section>
 
-      {/* Remediation + SCA Fixed Version */}
-      <section className="cc-card" data-testid="inspector-remediation-card">
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            marginBottom: 8,
-            gap: 8,
-            flexWrap: "wrap",
-          }}
-        >
-          <CardHeading>
-            <Wrench size={11} style={{ display: "inline", marginRight: 5 }} />
-            Remédiation
-          </CardHeading>
-          {alert.fixed_version && (
-            <span
-              data-testid="inspector-fixed-version"
-              className="cc-badge font-mono"
+          {/* Remediation */}
+          <section className="cc-card" data-testid="inspector-remediation-card">
+            <div
               style={{
-                background: "var(--st-fixed-bg)",
-                color: "var(--st-fixed-fg)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                marginBottom: 8,
+                gap: 8,
+                flexWrap: "wrap",
               }}
             >
-              Fix : {alert.fixed_version}
-            </span>
-          )}
-        </div>
-        <div style={{ fontSize: 12.5, lineHeight: 1.5, color: "var(--text-secondary)" }}>
-          {alert.remediation_summary || alert.message}
-        </div>
-        {safeRefUrl && (
-          <a
-            href={safeRefUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 4,
-              marginTop: 8,
-              fontSize: 11.5,
-              color: "var(--accent-border)",
-              textDecoration: "none",
-            }}
-          >
-            Documentation / Advisory <ExternalLink size={11} />
-          </a>
-        )}
-      </section>
+              <CardHeading>
+                <Wrench size={11} style={{ display: "inline", marginRight: 5 }} />
+                Remédiation
+              </CardHeading>
+              {alert.fixed_version && (
+                <span
+                  data-testid="inspector-fixed-version"
+                  className="cc-badge font-mono"
+                  style={{
+                    background: "var(--st-fixed-bg)",
+                    color: "var(--st-fixed-fg)",
+                  }}
+                >
+                  Fix : {alert.fixed_version}
+                </span>
+              )}
+            </div>
+            <div style={{ fontSize: 12.5, lineHeight: 1.5, color: "var(--text-secondary)" }}>
+              {alert.remediation_summary || alert.message}
+            </div>
+            {safeRefUrl && (
+              <a
+                href={safeRefUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                  marginTop: 8,
+                  fontSize: 11.5,
+                  color: "var(--accent-border)",
+                  textDecoration: "none",
+                }}
+              >
+                Documentation / Advisory <ExternalLink size={11} />
+              </a>
+            )}
+          </section>
+        </>
+      )}
 
       {/* Git SuppressedInCode notice */}
       {alert.suppression && (

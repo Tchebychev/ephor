@@ -82,8 +82,15 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
 
   await page.getByTestId("filter-pillar-sca").click();
   await expect(page.locator('[data-pillar="sca"]')).toHaveCount(1);
-  await expect(page.getByTestId("inspector-fixed-version")).toContainText("2.3.1");
+  await expect(page.getByTestId("inspector-fixed-version")).toContainText("2.2.3 → 2.3.1");
   await expect(page.getByTestId("inspector-remediation-card")).toContainText("Upgrade urllib3");
+  await expect(page.getByTestId("inspector-snippet-card")).toHaveCount(0);
+  await expect(page.getByTestId("sca-inline-diff")).toBeVisible();
+  await expect(page.locator('[data-diff-kind="context"]')).toHaveCount(2);
+  await expect(page.locator('[data-diff-kind="removed"]')).toContainText('version = "2.2.3"');
+  await expect(page.locator('[data-diff-kind="added"]')).toContainText('version = "2.3.1"');
+  await expect(page.locator('[data-diff-kind="removed"] mark')).toHaveText("2.2.3");
+  await expect(page.locator('[data-diff-kind="added"] mark')).toHaveText("2.3.1");
 
   await page.getByTestId("filter-pillar-secrets").click();
   await expect(page.locator('[data-pillar="secrets"]')).toHaveCount(1);
