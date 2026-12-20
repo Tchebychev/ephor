@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { RotateCcw, Search } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronUp, Filter, RotateCcw, X } from "lucide-react";
 
 import { api } from "../api/client";
 import type {
@@ -15,6 +15,7 @@ import type {
 import { AlertInspector } from "../components/AlertInspector";
 import { AlertsTable } from "../components/AlertsTable";
 import { QualityGateBadge } from "../components/Badges";
+import { HeaderSearch } from "../components/HeaderSearch";
 import type { AppView, ProjectRiskSummary } from "../components/LeftRail";
 import { LeftRail } from "../components/LeftRail";
 
@@ -42,15 +43,23 @@ export interface WorkbenchPageProps {
   onLogout: () => void;
 }
 
+const BUCKET_FILTERS: { id: AlertBucketFilter; label: string }[] = [
+  { id: "open", label: "Open" },
+  { id: "suppressed", label: "SuppressedInCode" },
+  { id: "triaged", label: "Triées" },
+  { id: "fixed", label: "Fixed" },
+  { id: "all", label: "Toutes" },
+];
+
 const PILLARS: { id: AlertPillar | "all"; label: string }[] = [
-  { id: "all", label: "Tous piliers" },
+  { id: "all", label: "Tous" },
   { id: "sast", label: "SAST" },
   { id: "sca", label: "SCA" },
   { id: "secrets", label: "Secrets" },
 ];
 
 const SEVERITIES: { id: QualityGateSeverity | "all"; label: string }[] = [
-  { id: "all", label: "Toutes sév." },
+  { id: "all", label: "Toutes" },
   { id: "critical", label: "CRITICAL" },
   { id: "high", label: "HIGH" },
   { id: "medium", label: "MEDIUM" },
@@ -91,6 +100,7 @@ export function WorkbenchPage({
   const [pillar, setPillar] = useState<AlertPillar | "all">("all");
   const [severity, setSeverity] = useState<QualityGateSeverity | "all">("all");
   const [search, setSearch] = useState("");
+  const [filtersOpen, setFiltersOpen] = useState(true);
   const expandedDeepLinkRef = useRef<string | null>(null);
 
   const alertsQuery = useQuery({
@@ -158,17 +168,29 @@ export function WorkbenchPage({
     onSelectAlert,
   ]);
 
-  const hasActiveFilters = pillar !== "all" || severity !== "all" || search.trim() !== "";
+  const activeFilterCount =
+    (pillar !== "all" ? 1 : 0) +
+    (severity !== "all" ? 1 : 0) +
+    (bucket !== "open" ? 1 : 0) +
+    (search.trim() !== "" ? 1 : 0);
+  const hasActiveFilters = activeFilterCount > 0;
   const activeProjectObj = selectedProject
     ? projects.find((p) => p.slug === selectedProject)
     : null;
 
+  const pageTitle =
+    scopeMode === "pr" && prNumber
+      ? `Delta PR #${prNumber}`
+      : activeProjectObj
+        ? activeProjectObj.name
+        : "Toutes les alertes";
+
   const scopeSubtitle =
     scopeMode === "pr" && prNumber
-      ? `Delta PR/MR #${prNumber}${activeProjectObj ? ` · ${activeProjectObj.name}` : ""}`
+      ? `${activeProjectObj ? `${activeProjectObj.name} · ` : ""}Comparaison avec la branche cible`
       : activeProjectObj
-        ? `${activeProjectObj.name} · branche ${activeProjectObj.default_branch}`
-        : `${projects.length} projet(s) · TrackedBranch`;
+        ? `branche ${activeProjectObj.default_branch}${activeProjectObj.subpath ? ` · ${activeProjectObj.subpath}` : ""}`
+        : `${projects.length} projet(s) · SAST, SCA & Secrets`;
 
   return (
     <div className="cc-shell" data-testid="command-center-workbench">
@@ -185,9 +207,6 @@ export function WorkbenchPage({
         scopeMode={scopeMode}
         prNumber={prNumber}
         onChangeScope={onChangeScope}
-        bucket={bucket}
-        onSelectBucket={onSelectBucket}
-        bucketCounts={bucketCounts}
         qualityGate={qualityGate}
         activeView={activeView}
         onNavigate={onNavigate}
@@ -205,27 +224,63 @@ export function WorkbenchPage({
           overflow: "hidden",
         }}
       >
-        {/* Top Status Bar with Quality Gate */}
+        {/* Global Top Header: Title + Searchbar + Quality Gate */}
         <header
           style={{
-            padding: "11px 16px",
+            padding: "10px 16px",
             borderBottom: "1px solid var(--border-subtle)",
             background: "var(--bg-topbar)",
             display: "flex",
             flexWrap: "wrap",
             alignItems: "center",
             justifyContent: "space-between",
-            gap: 10,
+            gap: 12,
           }}
         >
-          <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
-            <h1 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: "var(--text-strong)" }}>
-              Triage Workbench
-            </h1>
-            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              {alertsQuery.data?.total ?? items.length} Alert(s) · {scopeSubtitle}
-            </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+            {activeProjectObj && scopeMode !== "pr" && (
+              <button
+                type="button"
+                className="cc-btn"
+                data-testid="back-to-projects-btn"
+                onClick={() => onNavigate({ kind: "projects" })}
+                style={{ padding: "4px 8px", fontSize: 12 }}
+              >
+                <ArrowLeft size={13} /> Projets
+              </button>
+            )}
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+                <h1
+                  style={{
+                    margin: 0,
+                    fontSize: 15,
+                    fontWeight: 700,
+                    color: "var(--text-strong)",
+                  }}
+                >
+                  {pageTitle}
+                </h1>
+                <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                  {alertsQuery.data?.total ?? items.length} alerte(s) · {scopeSubtitle}
+                </span>
+              </div>
+            </div>
           </div>
+
+          <HeaderSearch
+            value={search}
+            onChange={setSearch}
+            projects={projects}
+            projectRisks={projectRisks}
+            onJumpToProject={(slug) => {
+              onSelectProject(slug);
+              onChangeScope("global", null);
+              onNavigate({ kind: "workbench" });
+            }}
+            onOpenProjectsDirectory={() => onNavigate({ kind: "projects" })}
+            testId="workbench-search-input"
+          />
 
           <div
             data-testid="quality-gate-bar"
@@ -256,84 +311,190 @@ export function WorkbenchPage({
           </div>
         </header>
 
-        {/* Filter Bar: Instant Search + Pillar Pills + Severity Pills */}
-        <div
+        {/* Dedicated Collapsible "Filtres" Section: Status + Pillar + Severity + Project */}
+        <section
+          data-testid="workbench-filters-section"
           style={{
-            padding: "9px 16px",
             borderBottom: "1px solid var(--border-subtle)",
-            display: "flex",
-            flexWrap: "wrap",
-            gap: 7,
-            alignItems: "center",
             background: "var(--bg-canvas)",
+            padding: "8px 16px",
           }}
         >
-          <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
-            <Search
-              size={13}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <button
+              type="button"
+              data-testid="toggle-filters-btn"
+              onClick={() => setFiltersOpen((v) => !v)}
               style={{
-                position: "absolute",
-                left: 9,
-                color: "var(--text-dim)",
-                pointerEvents: "none",
+                background: "transparent",
+                border: "none",
+                color: "var(--text-secondary)",
+                fontSize: 11.5,
+                fontWeight: 700,
+                textTransform: "uppercase",
+                letterSpacing: "0.06em",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                padding: "2px 0",
               }}
-            />
-            <input
-              type="search"
-              className="cc-input"
-              data-testid="workbench-search-input"
-              placeholder="Filtrer règle, fichier, CVE/CWE…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              style={{ paddingLeft: 28, minWidth: 215, fontSize: 12 }}
-            />
+            >
+              <Filter size={12} />
+              Filtres
+              {activeFilterCount > 0 && (
+                <span
+                  style={{
+                    fontSize: 10.5,
+                    background: "var(--accent)",
+                    color: "#fff",
+                    padding: "0 6px",
+                    borderRadius: 999,
+                  }}
+                >
+                  {activeFilterCount}
+                </span>
+              )}
+              {filtersOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+            </button>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              {activeProjectObj && (
+                <span
+                  className="cc-badge"
+                  style={{
+                    background: "var(--bg-surface)",
+                    color: "var(--text-secondary)",
+                    borderColor: "var(--border-strong)",
+                    gap: 5,
+                  }}
+                >
+                  Projet : {activeProjectObj.name}
+                  <button
+                    type="button"
+                    aria-label="Retirer le filtre projet"
+                    onClick={() => onSelectProject(null)}
+                    style={{
+                      background: "transparent",
+                      border: "none",
+                      color: "var(--text-dim)",
+                      padding: 0,
+                      display: "inline-flex",
+                    }}
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              )}
+
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  className="cc-btn"
+                  data-testid="reset-filters-btn"
+                  onClick={() => {
+                    setPillar("all");
+                    setSeverity("all");
+                    onSelectBucket("open");
+                    setSearch("");
+                  }}
+                  style={{ padding: "3px 8px", fontSize: 11.5 }}
+                >
+                  <RotateCcw size={11} /> Réinitialiser
+                </button>
+              )}
+            </div>
           </div>
 
-          {PILLARS.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              data-testid={`filter-pillar-${p.id}`}
-              className={`cc-chip ${pillar === p.id ? "cc-chip-active" : ""}`}
-              onClick={() => setPillar(p.id)}
-            >
-              {p.label}
-            </button>
-          ))}
-
-          <span
-            aria-hidden="true"
-            style={{ width: 1, height: 18, background: "var(--border-subtle)", margin: "0 2px" }}
-          />
-
-          {SEVERITIES.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              data-testid={`filter-severity-${s.id}`}
-              className={`cc-chip ${severity === s.id ? "cc-chip-active" : ""}`}
-              onClick={() => setSeverity(s.id)}
-            >
-              {s.label}
-            </button>
-          ))}
-
-          {hasActiveFilters && (
-            <button
-              type="button"
-              className="cc-btn"
-              data-testid="reset-filters-btn"
-              onClick={() => {
-                setPillar("all");
-                setSeverity("all");
-                setSearch("");
+          {filtersOpen && (
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 7,
+                marginTop: 8,
+                paddingTop: 8,
+                borderTop: "1px solid var(--border-row)",
               }}
-              style={{ padding: "4px 8px", fontSize: 11.5 }}
             >
-              <RotateCcw size={12} /> Réinitialiser
-            </button>
+              {/* Row 1: Statut */}
+              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                <FilterGroupLabel>Statut</FilterGroupLabel>
+                {BUCKET_FILTERS.map((item) => {
+                  const count = bucketCounts[item.id];
+                  const isActive = bucket === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`bucket-nav-${item.id}`}
+                      className={`cc-chip ${isActive ? "cc-chip-active" : ""}`}
+                      onClick={() => onSelectBucket(item.id)}
+                      style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                    >
+                      <span>{item.label}</span>
+                      <span
+                        data-testid={`bucket-count-${item.id}`}
+                        style={{
+                          fontSize: 10.5,
+                          opacity: isActive ? 0.95 : 0.75,
+                          fontVariantNumeric: "tabular-nums",
+                        }}
+                      >
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Row 2: Pilier + Sévérité */}
+              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                <FilterGroupLabel>Pilier</FilterGroupLabel>
+                {PILLARS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    data-testid={`filter-pillar-${p.id}`}
+                    className={`cc-chip ${pillar === p.id ? "cc-chip-active" : ""}`}
+                    onClick={() => setPillar(p.id)}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: 1,
+                    height: 18,
+                    background: "var(--border-subtle)",
+                    margin: "0 6px",
+                  }}
+                />
+
+                <FilterGroupLabel>Sévérité</FilterGroupLabel>
+                {SEVERITIES.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    data-testid={`filter-severity-${s.id}`}
+                    className={`cc-chip ${severity === s.id ? "cc-chip-active" : ""}`}
+                    onClick={() => setSeverity(s.id)}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
-        </div>
+        </section>
 
         {/* Virtualized Dense Table */}
         <AlertsTable
@@ -347,5 +508,22 @@ export function WorkbenchPage({
       {/* Zone 3: Always-Open Right Inspector */}
       <AlertInspector me={me} organization={selectedOrg} alertId={selectedAlertId} />
     </div>
+  );
+}
+
+function FilterGroupLabel({ children }: { children: string }) {
+  return (
+    <span
+      style={{
+        fontSize: 10.5,
+        fontWeight: 700,
+        color: "var(--text-dim)",
+        textTransform: "uppercase",
+        letterSpacing: "0.05em",
+        minWidth: 56,
+      }}
+    >
+      {children}
+    </span>
   );
 }

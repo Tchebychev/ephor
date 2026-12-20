@@ -1,21 +1,16 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import {
-  ChevronDown,
-  ChevronUp,
+  FolderKanban,
   GitPullRequest,
-  Globe,
   LogOut,
   Moon,
-  Search,
+  ShieldAlert,
   ShieldCheck,
   Sun,
-  X,
 } from "lucide-react";
 
 import { ADMIN_CATEGORIES, ADMIN_TABS } from "../extensions/registry";
 import type {
-  AlertBucketCounts,
-  AlertBucketFilter,
   AuthMeResponse,
   Organization,
   ProjectResponse,
@@ -26,6 +21,7 @@ import { QualityGateBadge } from "./Badges";
 
 export type AppView =
   | { kind: "workbench" }
+  | { kind: "projects" }
   | { kind: "admin"; tabId: string };
 
 export interface ProjectRiskSummary {
@@ -45,9 +41,6 @@ export interface LeftRailProps {
   scopeMode: "global" | "pr";
   prNumber: number | null;
   onChangeScope: (mode: "global" | "pr", prNumber: number | null) => void;
-  bucket: AlertBucketFilter;
-  onSelectBucket: (bucket: AlertBucketFilter) => void;
-  bucketCounts: AlertBucketCounts;
   qualityGate: QualityGateOverview | null | undefined;
   activeView: AppView;
   onNavigate: (view: AppView) => void;
@@ -55,17 +48,6 @@ export interface LeftRailProps {
   onToggleTheme: () => void;
   onLogout: () => void;
 }
-
-const BUCKET_ITEMS: { id: AlertBucketFilter; label: string }[] = [
-  { id: "open", label: "Open (Actives)" },
-  { id: "suppressed", label: "SuppressedInCode" },
-  { id: "triaged", label: "Triées (FP / Risk / Mit.)" },
-  { id: "fixed", label: "Fixed" },
-  { id: "all", label: "Toutes" },
-];
-
-const MAX_COLLAPSED_PROJECTS = 8;
-const MAX_SEARCH_RESULTS = 50;
 
 export function LeftRail({
   me,
@@ -79,9 +61,6 @@ export function LeftRail({
   scopeMode,
   prNumber,
   onChangeScope,
-  bucket,
-  onSelectBucket,
-  bucketCounts,
   qualityGate,
   activeView,
   onNavigate,
@@ -90,8 +69,6 @@ export function LeftRail({
   onLogout,
 }: LeftRailProps) {
   const [prDraft, setPrDraft] = useState<string>(prNumber ? String(prNumber) : "");
-  const [projectSearch, setProjectSearch] = useState<string>("");
-  const [showAllProjects, setShowAllProjects] = useState<boolean>(false);
   const userRole = highestRoleInOrg(me, selectedOrg);
 
   const visibleAdminTabs = ADMIN_TABS.filter((tab) => roleSatisfies(userRole, tab.minRole));
@@ -100,57 +77,6 @@ export function LeftRail({
     (sum, item) => sum + item.openCount,
     0,
   );
-
-  // Sort by risk descending (critical -> open count -> name), filter by search, and bound height/count.
-  const { displayedProjects, totalMatchingProjects, hasMoreHidden } = useMemo(() => {
-    const sorted = [...projects].sort((a, b) => {
-      const ra = projectRisks[a.slug] ?? { openCount: 0, hasCritical: false };
-      const rb = projectRisks[b.slug] ?? { openCount: 0, hasCritical: false };
-      if (ra.hasCritical !== rb.hasCritical) return ra.hasCritical ? -1 : 1;
-      if (ra.openCount !== rb.openCount) return rb.openCount - ra.openCount;
-      return a.name.localeCompare(b.name);
-    });
-
-    const q = projectSearch.trim().toLowerCase();
-    const matching = q
-      ? sorted.filter(
-          (p) =>
-            p.name.toLowerCase().includes(q) ||
-            p.slug.toLowerCase().includes(q) ||
-            (p.subpath ?? "").toLowerCase().includes(q),
-        )
-      : sorted;
-
-    if (q) {
-      const sliced = matching.slice(0, MAX_SEARCH_RESULTS);
-      return {
-        displayedProjects: sliced,
-        totalMatchingProjects: matching.length,
-        hasMoreHidden: matching.length > MAX_SEARCH_RESULTS,
-      };
-    }
-
-    if (showAllProjects || matching.length <= MAX_COLLAPSED_PROJECTS) {
-      return {
-        displayedProjects: matching,
-        totalMatchingProjects: matching.length,
-        hasMoreHidden: false,
-      };
-    }
-
-    const top = matching.slice(0, MAX_COLLAPSED_PROJECTS);
-    if (selectedProject && !top.some((p) => p.slug === selectedProject)) {
-      const active = matching.find((p) => p.slug === selectedProject);
-      if (active) {
-        top.unshift(active);
-      }
-    }
-    return {
-      displayedProjects: top,
-      totalMatchingProjects: matching.length,
-      hasMoreHidden: true,
-    };
-  }, [projects, projectRisks, projectSearch, showAllProjects, selectedProject]);
 
   function handleApplyPr(e: React.FormEvent) {
     e.preventDefault();
@@ -313,7 +239,7 @@ export function LeftRail({
         </div>
       </div>
 
-      {/* Scope: Global TrackedBranch vs PR/MR Delta */}
+      {/* Scope: Toutes les alertes vs Annuaire Projets vs Delta PR/MR */}
       <SectionLabel>Périmètre</SectionLabel>
       <button
         type="button"
@@ -330,10 +256,31 @@ export function LeftRail({
         }}
       >
         <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-          <Globe size={13} />
-          Tous les projets
+          <ShieldAlert size={13} />
+          Toutes les alertes
         </span>
         <CountPill value={totalOpenAcrossProjects} />
+      </button>
+
+      <button
+        type="button"
+        data-testid="scope-projects-btn"
+        className={`cc-nav-btn ${
+          activeView.kind === "projects" ||
+          (activeView.kind === "workbench" && selectedProject !== null && scopeMode === "global")
+            ? "cc-nav-btn-active"
+            : ""
+        }`}
+        onClick={() => {
+          onChangeScope("global", null);
+          onNavigate({ kind: "projects" });
+        }}
+      >
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <FolderKanban size={13} />
+          Projets
+        </span>
+        <CountPill value={projects.length} />
       </button>
 
       <button
@@ -378,229 +325,6 @@ export function LeftRail({
           </button>
         </form>
       )}
-
-      {/* Projects list: searchable, risk-sorted, bounded scroll container (scales to 1000+ projects) */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          margin: "11px 6px 5px",
-        }}
-      >
-        <span
-          style={{
-            fontSize: 10,
-            textTransform: "uppercase",
-            letterSpacing: "0.08em",
-            color: "var(--text-dim)",
-            fontWeight: 700,
-          }}
-        >
-          Projets ({projects.length})
-        </span>
-        {projects.length > MAX_COLLAPSED_PROJECTS && !projectSearch.trim() && (
-          <button
-            type="button"
-            data-testid="toggle-all-projects-btn"
-            onClick={() => setShowAllProjects((v) => !v)}
-            style={{
-              background: "transparent",
-              border: "none",
-              color: "var(--accent-border)",
-              fontSize: 10.5,
-              fontWeight: 600,
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 2,
-              padding: 0,
-            }}
-          >
-            {showAllProjects ? (
-              <>
-                Top {MAX_COLLAPSED_PROJECTS} <ChevronUp size={11} />
-              </>
-            ) : (
-              <>
-                Tout ({projects.length}) <ChevronDown size={11} />
-              </>
-            )}
-          </button>
-        )}
-      </div>
-
-      {projects.length > 0 && (
-        <div style={{ position: "relative", marginBottom: 6 }}>
-          <Search
-            size={12}
-            style={{
-              position: "absolute",
-              left: 8,
-              top: "50%",
-              transform: "translateY(-50%)",
-              color: "var(--text-dim)",
-              pointerEvents: "none",
-            }}
-          />
-          <input
-            type="text"
-            className="cc-input"
-            data-testid="project-filter-input"
-            placeholder="Filtrer les projets…"
-            value={projectSearch}
-            onChange={(e) => setProjectSearch(e.target.value)}
-            style={{
-              width: "100%",
-              padding: "4px 24px 4px 26px",
-              fontSize: 11.5,
-            }}
-          />
-          {projectSearch && (
-            <button
-              type="button"
-              aria-label="Effacer le filtre projets"
-              onClick={() => setProjectSearch("")}
-              style={{
-                position: "absolute",
-                right: 6,
-                top: "50%",
-                transform: "translateY(-50%)",
-                background: "transparent",
-                border: "none",
-                color: "var(--text-dim)",
-                padding: 2,
-                display: "inline-flex",
-              }}
-            >
-              <X size={11} />
-            </button>
-          )}
-        </div>
-      )}
-
-      {projects.length === 0 ? (
-        <div style={{ fontSize: 11.5, color: "var(--text-dim)", padding: "4px 8px" }}>
-          Aucun projet configuré
-        </div>
-      ) : displayedProjects.length === 0 ? (
-        <div style={{ fontSize: 11.5, color: "var(--text-dim)", padding: "4px 8px" }}>
-          Aucun projet pour « {projectSearch} »
-        </div>
-      ) : (
-        <div
-          data-testid="project-list-scroll"
-          style={{
-            maxHeight: 224,
-            overflowY: "auto",
-            paddingRight: 2,
-          }}
-        >
-          {displayedProjects.map((proj) => {
-            const risk = projectRisks[proj.slug] ?? { openCount: 0, hasCritical: false };
-            const dotColor =
-              risk.hasCritical || risk.openCount >= 2
-                ? "#ef4444"
-                : risk.openCount === 1
-                  ? "#f59e0b"
-                  : "#22c55e";
-            const isSelected = activeView.kind === "workbench" && selectedProject === proj.slug;
-            return (
-              <button
-                key={proj.id}
-                type="button"
-                data-testid={`project-nav-${proj.slug}`}
-                className={`cc-nav-btn ${isSelected ? "cc-nav-btn-active" : ""}`}
-                onClick={() => {
-                  onSelectProject(proj.slug);
-                  onNavigate({ kind: "workbench" });
-                }}
-                title={proj.subpath ? `${proj.name} (${proj.subpath})` : proj.name}
-              >
-                <span
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 7,
-                    minWidth: 0,
-                  }}
-                >
-                  <span
-                    aria-hidden="true"
-                    style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: "50%",
-                      background: dotColor,
-                      flexShrink: 0,
-                    }}
-                  />
-                  <span
-                    style={{
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {proj.name}
-                  </span>
-                </span>
-                <CountPill value={risk.openCount} />
-              </button>
-            );
-          })}
-          {hasMoreHidden && !projectSearch.trim() && (
-            <button
-              type="button"
-              className="cc-nav-btn"
-              onClick={() => setShowAllProjects(true)}
-              style={{
-                justifyContent: "center",
-                fontSize: 11,
-                color: "var(--accent-border)",
-                marginTop: 2,
-              }}
-            >
-              + {totalMatchingProjects - displayedProjects.length} autre(s) projet(s)…
-            </button>
-          )}
-          {hasMoreHidden && projectSearch.trim() && (
-            <div
-              style={{
-                fontSize: 10.5,
-                color: "var(--text-dim)",
-                padding: "4px 6px",
-                textAlign: "center",
-              }}
-            >
-              {MAX_SEARCH_RESULTS} affichés sur {totalMatchingProjects} — affinez la recherche
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Quick Bucket Views */}
-      <SectionLabel>Vues rapides</SectionLabel>
-      {BUCKET_ITEMS.map((item) => {
-        const count = bucketCounts[item.id];
-        const isActive = activeView.kind === "workbench" && bucket === item.id;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            data-testid={`bucket-nav-${item.id}`}
-            className={`cc-nav-btn ${isActive ? "cc-nav-btn-active" : ""}`}
-            onClick={() => {
-              onSelectBucket(item.id);
-              onNavigate({ kind: "workbench" });
-            }}
-          >
-            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {item.label}
-            </span>
-            <CountPill value={count} testId={`bucket-count-${item.id}`} />
-          </button>
-        );
-      })}
 
       {/* Admin Navigation (role-gated & categorized under Administration) */}
       {visibleAdminTabs.length > 0 && (

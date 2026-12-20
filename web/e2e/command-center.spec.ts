@@ -206,8 +206,28 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await page.getByTestId("audit-export-btn").click();
   await expect(page.getByTestId("audit-export-status")).toContainText("exporté(s)");
 
+  // 7b. Dedicated Projects overview (/projects) & Header project quick-jump
+  await page.getByTestId("scope-projects-btn").click();
+  await expect(page.getByTestId("projects-overview-page")).toBeVisible();
+  await expect(page.getByTestId("project-overview-row-checkout-web")).toBeVisible();
+  await expect(page.getByTestId(`project-overview-row-${server.projectSlug}`)).toBeVisible();
+
+  await page.getByTestId("projects-header-search-input").fill("checkout");
+  await expect(page.getByTestId("project-overview-row-checkout-web")).toBeVisible();
+  await expect(page.getByTestId(`project-overview-row-${server.projectSlug}`)).toHaveCount(0);
+
+  // Clicking a project row opens its scoped Workbench with back-to-projects breadcrumb
+  await page.getByTestId("project-overview-row-checkout-web").click();
+  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await expect(page.getByTestId("back-to-projects-btn")).toBeVisible();
+
+  // Header search quick-jump switches directly to another project
+  await page.getByTestId("workbench-search-input").fill(server.projectSlug);
+  await page.getByTestId(`header-jump-project-${server.projectSlug}`).click();
+  await expect(page.getByTestId("bucket-count-triaged")).toHaveText("3");
+
   // 8. Verify PR/MR Delta scope toggle isolates PR #184 alerts and logout revokes session
-  await page.getByTestId("back-to-workbench-btn").click();
+  await page.getByTestId("scope-global-btn").click();
   await page.getByTestId("scope-pr-btn").click();
   await page.getByTestId("pr-number-input").fill(String(server.prNumber));
   await page.getByTestId("pr-number-input").press("Enter");

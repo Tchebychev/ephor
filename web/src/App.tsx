@@ -2,14 +2,18 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, ApiClientError, setCsrfToken } from "./api/client";
-import type { AlertBucketCounts, AlertBucketFilter, AuthMeResponse } from "./types/domain";
+import type { AlertBucketFilter, AuthMeResponse } from "./types/domain";
 import type { AppView, ProjectRiskSummary } from "./components/LeftRail";
 import { AdminPage } from "./pages/AdminPage";
 import { LoginPage } from "./pages/LoginPage";
+import { ProjectsOverviewPage } from "./pages/ProjectsOverviewPage";
 import { WorkbenchPage } from "./pages/WorkbenchPage";
 
 function parseInitialView(): AppView {
   const path = window.location.pathname;
+  if (path === "/projects") {
+    return { kind: "projects" };
+  }
   if (path.startsWith("/admin/")) {
     const tabId = path.slice("/admin/".length).split("/")[0] || "organizations";
     return { kind: "admin", tabId };
@@ -53,20 +57,17 @@ function buildWorkbenchSearch(state: DeepLinkState): string {
 }
 
 function syncPathForView(view: AppView, search = "") {
-  const target = view.kind === "admin" ? `/admin/${view.tabId}` : `/${search}`;
+  const target =
+    view.kind === "admin"
+      ? `/admin/${view.tabId}`
+      : view.kind === "projects"
+        ? "/projects"
+        : `/${search}`;
   const current = `${window.location.pathname}${window.location.search}`;
   if (current !== target) {
     window.history.pushState(null, "", target);
   }
 }
-
-const EMPTY_COUNTS: AlertBucketCounts = {
-  open: 0,
-  suppressed: 0,
-  triaged: 0,
-  fixed: 0,
-  all: 0,
-};
 
 export function App() {
   const queryClient = useQueryClient();
@@ -145,18 +146,6 @@ export function App() {
   });
 
   const projects = projectsQuery.data ?? [];
-
-  // Lightweight count-only query (limit=1) so LeftRail bucket counts remain accurate on AdminPage.
-  const adminBucketCountsQuery = useQuery({
-    queryKey: ["admin-bucket-counts", selectedOrg?.slug],
-    queryFn: () =>
-      api.listOrgAlerts(selectedOrg!.slug, {
-        bucket: "open",
-        limit: 1,
-        offset: 0,
-      }),
-    enabled: Boolean(me && selectedOrg && activeView.kind === "admin"),
-  });
 
   // Exact PostgreSQL-aggregated open & critical counts returned directly by GET /projects.
   const projectRisks = useMemo<Record<string, ProjectRiskSummary>>(() => {
@@ -290,6 +279,45 @@ export function App() {
     );
   }
 
+  if (activeView.kind === "projects") {
+    return (
+      <ProjectsOverviewPage
+        me={me}
+        organizations={organizations}
+        selectedOrg={selectedOrg}
+        onSelectOrg={handleSelectOrg}
+        projects={projects}
+        projectRisks={projectRisks}
+        scopeMode={scopeMode}
+        prNumber={prNumber}
+        onChangeScope={handleChangeScope}
+        onOpenProject={(slug) => {
+          setSelectedProject(slug);
+          setScopeMode("global");
+          setPrNumber(null);
+          setSelectedAlertId(null);
+          setDeepLinkAlertId(null);
+          const nextView: AppView = { kind: "workbench" };
+          setActiveView(nextView);
+          syncPathForView(
+            nextView,
+            buildWorkbenchSearch({
+              org: selectedOrg.slug,
+              project: slug,
+              scopeMode: "global",
+              prNumber: null,
+              alertId: null,
+            }),
+          );
+        }}
+        onNavigate={handleNavigate}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+        onLogout={() => void handleLogout()}
+      />
+    );
+  }
+
   if (activeView.kind === "admin") {
     return (
       <AdminPage
@@ -304,9 +332,6 @@ export function App() {
         scopeMode={scopeMode}
         prNumber={prNumber}
         onChangeScope={handleChangeScope}
-        bucket={bucket}
-        onSelectBucket={setBucket}
-        bucketCounts={adminBucketCountsQuery.data?.bucket_counts ?? EMPTY_COUNTS}
         tabId={activeView.tabId}
         onNavigate={handleNavigate}
         theme={theme}
