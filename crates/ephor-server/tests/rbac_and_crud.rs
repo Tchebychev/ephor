@@ -587,6 +587,20 @@ async fn projects_teams_and_n_to_n_team_project_roles_enforce_strict_rbac() {
         .await
         .expect("scoped get secret-infra");
     assert_eq!(secret_get.status(), StatusCode::FORBIDDEN);
+    for (project, status) in [
+        ("billing-api", StatusCode::OK),
+        ("secret-infra", StatusCode::FORBIDDEN),
+    ] {
+        let response = client
+            .get(format!(
+                "{base}/api/v1/organizations/default/projects/{project}/refs"
+            ))
+            .header(COOKIE, &scoped.cookie)
+            .send()
+            .await
+            .expect("scoped reference inventory");
+        assert_eq!(response.status(), status);
+    }
 
     // `scoped` is only Developer on billing-api -> PATCH forbidden (403).
     let dev_patch_p1 = client

@@ -7,7 +7,7 @@ import {
 } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 
-import type { AlertSummary } from "../types/domain";
+import { gitReferenceLabel, type AlertSummary } from "../types/domain";
 import { AlertStatusBadge, PillarBadge, SeverityBadge } from "./Badges";
 
 export interface AlertsTableProps {
@@ -16,6 +16,7 @@ export interface AlertsTableProps {
   selectedRowRef: Ref<HTMLDivElement>;
   onSelectAlert: (alertId: string) => void;
   isLoading: boolean;
+  showGitRef: boolean;
 }
 
 const columnHelper = createColumnHelper<AlertSummary>();
@@ -29,6 +30,7 @@ export function AlertsTable({
   selectedRowRef,
   onSelectAlert,
   isLoading,
+  showGitRef,
 }: AlertsTableProps) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
@@ -86,8 +88,9 @@ export function AlertsTable({
         header: "Projet",
         cell: ({ row }) => {
           const a = row.original;
+          const reference = showGitRef && a.git_ref ? gitReferenceLabel(a.git_ref) : null;
           return (
-            <div style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
+            <div className={reference ? "cc-alert-project cc-alert-project-with-ref" : "cc-alert-project"}>
               <span
                 style={{
                   fontSize: 12,
@@ -100,6 +103,7 @@ export function AlertsTable({
               >
                 {a.project_slug}
               </span>
+              {reference && <span className="cc-alert-project-ref" title={reference}>{reference}</span>}
               {a.pr_number ? (
                 <span
                   className="cc-badge"
@@ -132,7 +136,7 @@ export function AlertsTable({
         },
       }),
     ],
-    [],
+    [showGitRef],
   );
 
   const table = useReactTable({

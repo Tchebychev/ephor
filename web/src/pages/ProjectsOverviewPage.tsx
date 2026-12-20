@@ -248,7 +248,7 @@ export function ProjectsOverviewPage({
           }}
         >
           <span>Projet</span>
-          <span>Branche</span>
+          <span>Branche par défaut</span>
           <span>État</span>
           <span>Critiques</span>
           <span>Ouvertes</span>

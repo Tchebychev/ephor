@@ -671,7 +671,7 @@ pub async fn authorize_or_auto_provision_project(
             sqlx::query(
                 "INSERT INTO tracked_branches (project_id, name, is_default)
                  VALUES ($1, $2, TRUE)
-                 ON CONFLICT (project_id, name) DO NOTHING",
+                 ON CONFLICT (project_id, ref_kind, name) DO NOTHING",
             )
             .bind(project.id)
             .bind(&default_branch)

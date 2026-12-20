@@ -60,10 +60,13 @@ export type QualityGateOverview = components["schemas"]["QualityGateOverview"];
 export type QualityGateSeverity = components["schemas"]["QualityGateSeverity"];
 export type QualityGateStatus = components["schemas"]["QualityGateStatus"];
 export type RbacRole = components["schemas"]["RbacRole"];
+export type ScannedGitReference = components["schemas"]["ScannedGitReference"];
+export type ScannedGitReferencesPage = components["schemas"]["ScannedGitReferencesPage"];
 export type Team = components["schemas"]["Team"];
 export type TeamDetailResponse = components["schemas"]["TeamDetailResponse"];
 export type TriageAlertRequest = components["schemas"]["TriageAlertRequest"];
 export type TriageDecisionKind = components["schemas"]["TriageDecisionKind"];
+
 export type UpdateGitHubInstallationRequest =
   components["schemas"]["UpdateGitHubInstallationRequest"];
 export type UpdateGitHubProjectLinkRequest =
@@ -78,6 +81,12 @@ export type WebhookDeliveryListResponse = components["schemas"]["WebhookDelivery
 export type WebhookDeliveryResponse = components["schemas"]["WebhookDeliveryResponse"];
 export type WebhookDeliveryStatus = components["schemas"]["WebhookDeliveryStatus"];
 export type WebhookEventType = components["schemas"]["WebhookEventType"];
+
+export function gitReferenceLabel(gitRef: string): string {
+  if (gitRef.startsWith("refs/tags/")) return `Tag : ${gitRef.slice("refs/tags/".length)}`;
+  if (gitRef.startsWith("refs/heads/")) return `Branche : ${gitRef.slice("refs/heads/".length)}`;
+  return gitRef;
+}
 
 const ROLE_WEIGHT: Record<RbacRole, number> = {
   viewer: 1,

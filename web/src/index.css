@@ -276,6 +276,48 @@ button:disabled {
   box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
 }
 
+.cc-ref-bar {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.cc-ref-selector {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cc-ref-selector .cc-input {
+  max-width: min(100%, 320px);
+}
+
+.cc-alert-project {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.cc-alert-project-with-ref {
+  display: block;
+}
+
+.cc-alert-project-with-ref > span {
+  display: block;
+}
+
+.cc-alert-project-ref {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .cc-btn {
   display: inline-flex;
   align-items: center;

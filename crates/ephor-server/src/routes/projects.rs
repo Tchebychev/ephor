@@ -2,19 +2,20 @@
 
 use std::collections::HashMap;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::audit::{self, AuditEvent};
 use crate::db::{self, Organization};
 use crate::error::{ApiError, ApiErrorBody, ApiResult};
+use crate::git_refs::GitRefKind;
 use crate::middleware::SessionUser;
 use crate::rbac::{
     effective_org_role, require_org_role, require_project_role, QualityGateSeverity, RbacRole,
@@ -37,6 +38,54 @@ pub struct TrackedBranch {
     pub created_at: DateTime<Utc>,
     /// Last modification timestamp (UTC).
     pub updated_at: DateTime<Utc>,
+}
+
+/// Last successful non-PR scan for a branch or tag available in a project's inventory.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ScannedGitReference {
+    /// Full reference (`refs/heads/...` or `refs/tags/...`).
+    pub git_ref: String,
+    /// The short reference name.
+    pub name: String,
+    /// Branch or tag.
+    pub kind: GitRefKind,
+    /// Most recent successfully processed scan's commit SHA.
+    pub last_commit_sha: String,
+    /// Completion time, or creation time for legacy scans without a completion timestamp.
+    pub last_scanned_at: DateTime<Utc>,
+}
+
+/// A page of scanned Git references.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ScannedGitReferencesPage {
+    /// Scanned branches and tags in default-selection order.
+    pub items: Vec<ScannedGitReference>,
+    /// Number of scanned references across all pages.
+    pub total: i64,
+    /// Applied page size.
+    pub limit: i64,
+    /// Applied page offset.
+    pub offset: i64,
+    /// Canonical default reference regardless of page; absent on a project without scans.
+    pub default_ref: Option<String>,
+}
+
+/// Pagination for a project's scanned branches and tags.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct GitReferencesQuery {
+    /// Page size (`1..=200`, default `50`).
+    pub limit: Option<i64>,
+    /// Page offset (`>= 0`).
+    pub offset: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct ScannedGitReferenceRow {
+    name: String,
+    ref_kind: GitRefKind,
+    last_commit_sha: String,
+    last_scanned_at: DateTime<Utc>,
 }
 
 /// Raw database row for `projects`.
@@ -198,7 +247,7 @@ pub(crate) async fn hydrate_projects(
     let all_branches: Vec<TrackedBranch> = sqlx::query_as(
         "SELECT id, project_id, name, is_default, created_at, updated_at
          FROM tracked_branches
-         WHERE project_id = ANY($1)
+         WHERE project_id = ANY($1) AND ref_kind = 'branch'
          ORDER BY project_id, is_default DESC, name ASC",
     )
     .bind(&project_ids)
@@ -487,6 +536,96 @@ pub async fn get_project(
     Ok(Json(response))
 }
 
+/// Lists only branches and tags with a successful non-PR scan, requiring project Viewer access.
+#[utoipa::path(
+    get,
+    path = "/api/v1/organizations/{org}/projects/{project}/refs",
+    tag = "projects",
+    params(
+        ("org" = String, Path, description = "Organization slug or UUID"),
+        ("project" = String, Path, description = "Project slug or UUID"),
+        GitReferencesQuery
+    ),
+    responses(
+        (status = 200, description = "Page of scanned Git references", body = ScannedGitReferencesPage),
+        (status = 401, description = "Authentication required", body = ApiErrorBody),
+        (status = 403, description = "Access denied", body = ApiErrorBody),
+        (status = 404, description = "Organization or project not found", body = ApiErrorBody),
+    )
+)]
+pub async fn list_scanned_references(
+    State(state): State<AppState>,
+    SessionUser(session): SessionUser,
+    Path((org_ref, project_ref)): Path<(String, String)>,
+    Query(query): Query<GitReferencesQuery>,
+) -> ApiResult<Json<ScannedGitReferencesPage>> {
+    let org = db::find_organization(&state.pool, &org_ref).await?;
+    let project = find_project(&state.pool, org.id, &project_ref).await?;
+    require_project_role(
+        &state.pool,
+        session.user.id,
+        org.id,
+        project.id,
+        RbacRole::Viewer,
+    )
+    .await?;
+
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let offset = query.offset.unwrap_or(0).max(0);
+    let (total, default_ref, page): (i64, Option<String>, sqlx::types::Json<Vec<ScannedGitReferenceRow>>) =
+        sqlx::query_as(
+        "WITH scanned AS (
+             SELECT tb.name, tb.ref_kind, tb.is_default,
+                    sr.commit_sha AS last_commit_sha,
+                    COALESCE(sr.completed_at, sr.created_at) AS last_scanned_at
+             FROM tracked_branches tb
+             JOIN LATERAL (
+                 SELECT sr.commit_sha, sr.created_at, sr.completed_at
+                 FROM scan_runs sr
+                 WHERE sr.project_id = $1 AND sr.tracked_branch_id = tb.id
+                   AND sr.pr_number IS NULL AND sr.status = 'completed'
+                   AND sr.outcomes_json @> '[{\"status\":{\"state\":\"succeeded\"}}]'::jsonb
+                 ORDER BY sr.created_at DESC, sr.id DESC
+                 LIMIT 1
+             ) sr ON TRUE
+             WHERE tb.project_id = $1
+         )
+         SELECT (SELECT COUNT(*) FROM scanned),
+                (SELECT CASE ref_kind WHEN 'tag' THEN 'refs/tags/' ELSE 'refs/heads/' END || name
+                 FROM scanned ORDER BY is_default DESC, last_scanned_at DESC, ref_kind, name LIMIT 1),
+                COALESCE(
+                    (SELECT jsonb_agg(to_jsonb(page) ORDER BY is_default DESC, last_scanned_at DESC, ref_kind, name)
+                     FROM (SELECT * FROM scanned ORDER BY is_default DESC, last_scanned_at DESC, ref_kind, name
+                           LIMIT $2 OFFSET $3) page),
+                    '[]'::jsonb
+                )",
+        )
+        .bind(project.id)
+        .bind(limit)
+        .bind(offset)
+        .fetch_one(&state.pool)
+        .await?;
+
+    let items = page
+        .0
+        .into_iter()
+        .map(|row| ScannedGitReference {
+            git_ref: row.ref_kind.qualify(&row.name),
+            name: row.name,
+            kind: row.ref_kind,
+            last_commit_sha: row.last_commit_sha,
+            last_scanned_at: row.last_scanned_at,
+        })
+        .collect();
+    Ok(Json(ScannedGitReferencesPage {
+        items,
+        total,
+        limit,
+        offset,
+        default_ref,
+    }))
+}
+
 /// Updates a `Project`'s metadata, default `TrackedBranch`, or Quality Gate override (`SecurityLead` or `Admin`).
 #[utoipa::path(
     patch,
@@ -632,7 +771,7 @@ async fn promote_default_tracked_branch(
     sqlx::query(
         "INSERT INTO tracked_branches (project_id, name, is_default)
          VALUES ($1, $2, TRUE)
-         ON CONFLICT (project_id, name)
+         ON CONFLICT (project_id, ref_kind, name)
          DO UPDATE SET is_default = TRUE, updated_at = now()",
     )
     .bind(project_id)

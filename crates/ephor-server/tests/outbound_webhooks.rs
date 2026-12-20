@@ -1196,10 +1196,12 @@ async fn scan_and_triage_events_enforce_20kib_limit_zero_snippets_secrets_and_mi
         if msg.path == "/all" {
             msg.assert_valid_standard_webhook_signature(&secret_a);
             seen_a_types.push(parsed["type"].as_str().unwrap().to_string());
-            assert!(parsed["data"]["scan"]["deep_link"]
-                .as_str()
-                .unwrap()
-                .starts_with("https://ephor.example.internal/"));
+            let deep_link = url::Url::parse(parsed["data"]["scan"]["deep_link"].as_str().unwrap())
+                .expect("valid webhook deep link");
+            assert_eq!(deep_link.host_str(), Some("ephor.example.internal"));
+            assert!(deep_link
+                .query_pairs()
+                .any(|(key, value)| key == "ref" && value == "refs/heads/main"));
         } else if msg.path == "/critical-only" {
             msg.assert_valid_standard_webhook_signature(&secret_b);
             assert_eq!(parsed["type"], "alert.opened");

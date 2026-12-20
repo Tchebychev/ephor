@@ -30,6 +30,9 @@ pub struct OrgAlertsQuery {
     /// Optional `TrackedBranch` name filter (mutually exclusive with `pr_number`).
     #[serde(default)]
     pub branch: Option<String>,
+    /// Full `refs/heads/...` or `refs/tags/...` reference, mutually exclusive with `branch` and `pr_number`.
+    #[serde(default, rename = "ref")]
+    pub git_ref: Option<String>,
     /// Optional Pull Request / Merge Request number filter (isolated PR-delta alerts).
     #[serde(default)]
     pub pr_number: Option<i32>,
@@ -59,6 +62,9 @@ pub struct ProjectAlertsQuery {
     /// Optional `TrackedBranch` name filter (mutually exclusive with `pr_number`).
     #[serde(default)]
     pub branch: Option<String>,
+    /// Full `refs/heads/...` or `refs/tags/...` reference, mutually exclusive with `branch` and `pr_number`.
+    #[serde(default, rename = "ref")]
+    pub git_ref: Option<String>,
     /// Optional Pull Request / Merge Request number filter (isolated PR-delta alerts).
     #[serde(default)]
     pub pr_number: Option<i32>,
@@ -110,6 +116,7 @@ pub async fn list_org_alerts(
     let options = build_query_options(
         query.project.as_deref(),
         query.branch,
+        query.git_ref,
         query.pr_number,
         query.pillar.as_deref(),
         query.severity.as_deref(),
@@ -151,6 +158,7 @@ pub async fn list_project_alerts(
     let options = build_query_options(
         Some(&project_ref),
         query.branch,
+        query.git_ref,
         query.pr_number,
         query.pillar.as_deref(),
         query.severity.as_deref(),
@@ -332,6 +340,7 @@ pub async fn create_alert_comment(
 fn build_query_options(
     project: Option<&str>,
     branch: Option<String>,
+    git_ref: Option<String>,
     pr_number: Option<i32>,
     pillar_raw: Option<&str>,
     severity_raw: Option<&str>,
@@ -363,6 +372,7 @@ fn build_query_options(
             .filter(|s| !s.is_empty())
             .map(str::to_string),
         branch,
+        git_ref,
         pr_number,
         pillar,
         severity,

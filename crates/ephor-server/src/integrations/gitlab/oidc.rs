@@ -301,6 +301,9 @@ pub struct GitLabOidcClaims {
     /// Optional Git branch/tag ref name.
     #[serde(rename = "ref", default)]
     pub ref_name: Option<String>,
+    /// Optional full Git ref path, provided by recent GitLab versions.
+    #[serde(default)]
+    pub ref_path: Option<String>,
     /// Optional Git ref type (`branch` / `tag`).
     #[serde(default)]
     pub ref_type: Option<String>,

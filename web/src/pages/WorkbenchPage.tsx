@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { skipToken, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ChevronDown, ChevronUp, Filter, RotateCcw, X } from "lucide-react";
 
 import { api } from "../api/client";
@@ -15,6 +15,7 @@ import type {
 import { AlertInspector } from "../components/AlertInspector";
 import { AlertsTable } from "../components/AlertsTable";
 import { QualityGateBadge } from "../components/Badges";
+import { ALL_GIT_REFERENCES, GitReferenceSelector } from "../components/GitReferenceSelector";
 import { HeaderSearch } from "../components/HeaderSearch";
 import type { AppView, ProjectRiskSummary } from "../components/LeftRail";
 import { LeftRail } from "../components/LeftRail";
@@ -31,6 +32,9 @@ export interface WorkbenchPageProps {
   scopeMode: "global" | "pr";
   prNumber: number | null;
   onChangeScope: (mode: "global" | "pr", prNumber: number | null) => void;
+  gitRef: string | null;
+  onSelectGitRef: (ref: string) => void;
+  onResolveGitRef: (ref: string) => void;
   bucket: AlertBucketFilter;
   onSelectBucket: (bucket: AlertBucketFilter) => void;
   selectedAlertId: string | null;
@@ -86,6 +90,9 @@ export function WorkbenchPage({
   scopeMode,
   prNumber,
   onChangeScope,
+  gitRef,
+  onSelectGitRef,
+  onResolveGitRef,
   bucket,
   onSelectBucket,
   selectedAlertId,
@@ -106,11 +113,56 @@ export function WorkbenchPage({
   const selectedRowRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
 
+  const projectForRefs = scopeMode === "global" ? selectedProject : null;
+  const refsQuery = useInfiniteQuery({
+    queryKey: ["project-git-refs", selectedOrg.slug, projectForRefs],
+    queryFn: projectForRefs
+      ? ({ pageParam }) => api.listScannedGitRefs(selectedOrg.slug, projectForRefs, pageParam)
+      : skipToken,
+    initialPageParam: 0,
+    getNextPageParam: (last) =>
+      last.offset + last.items.length < last.total ? last.offset + last.items.length : undefined,
+  });
+  const linkedAlertQuery = useQuery({
+    queryKey: ["alert-detail", deepLinkAlertId],
+    queryFn:
+      projectForRefs && deepLinkAlertId && !gitRef
+        ? () => api.getAlert(deepLinkAlertId)
+        : skipToken,
+  });
+  const refsPage = refsQuery.data?.pages[0];
+  const refs = refsQuery.data?.pages.flatMap((page) => page.items) ?? [];
+  let effectiveGitRef = projectForRefs ? gitRef : null;
+  if (projectForRefs && !effectiveGitRef) {
+    if (deepLinkAlertId && linkedAlertQuery.data) {
+      const alert = linkedAlertQuery.data;
+      const isSameProject = alert.organization_id === selectedOrg.id &&
+        (alert.project_slug === projectForRefs || alert.project_id === projectForRefs);
+      effectiveGitRef = isSameProject
+        ? alert.git_ref ?? ALL_GIT_REFERENCES
+        : refsPage?.default_ref ?? null;
+    } else if (!deepLinkAlertId || linkedAlertQuery.isError) {
+      effectiveGitRef = refsPage?.default_ref ?? null;
+    }
+  }
+  const scopedRef = effectiveGitRef === ALL_GIT_REFERENCES ? null : effectiveGitRef;
+  const awaitingRef = Boolean(
+    projectForRefs && !effectiveGitRef &&
+      (!refsPage || (deepLinkAlertId && linkedAlertQuery.isPending)),
+  );
+  const noScannedRefs = !effectiveGitRef && refsPage?.total === 0;
+  const canLoadAlerts = !awaitingRef && !noScannedRefs;
+
+  useEffect(() => {
+    if (!gitRef && effectiveGitRef) onResolveGitRef(effectiveGitRef);
+  }, [effectiveGitRef, gitRef, onResolveGitRef]);
+
   const alertsQuery = useQuery({
     queryKey: [
       "alerts",
       selectedOrg.slug,
       selectedProject,
+      scopedRef,
       scopeMode,
       prNumber,
       pillar,
@@ -121,6 +173,7 @@ export function WorkbenchPage({
     queryFn: () =>
       api.listOrgAlerts(selectedOrg.slug, {
         project: selectedProject,
+        ref: scopedRef,
         pr_number: scopeMode === "pr" ? prNumber : null,
         pillar: pillar === "all" ? null : pillar,
         severity: severity === "all" ? null : severity,
@@ -129,11 +182,13 @@ export function WorkbenchPage({
         limit: 200,
         offset: 0,
       }),
+    enabled: canLoadAlerts,
   });
 
-  const items = alertsQuery.data?.items ?? [];
-  const bucketCounts = alertsQuery.data?.bucket_counts ?? EMPTY_COUNTS;
-  const qualityGate = alertsQuery.data?.quality_gate;
+  const alerts = canLoadAlerts ? alertsQuery.data : undefined;
+  const items = alerts?.items ?? [];
+  const bucketCounts = alerts?.bucket_counts ?? EMPTY_COUNTS;
+  const qualityGate = alerts?.quality_gate;
 
   // Preserve deep-linked `?alert=<id>` (switching to `all` bucket if it is triaged/suppressed/fixed)
   // and keep an open inspector anchored on a visible row during normal filtering.
@@ -142,11 +197,11 @@ export function WorkbenchPage({
       expandedDeepLinkRef.current = null;
       return;
     }
-    if (!alertsQuery.isSuccess || items.some((item) => item.id === selectedAlertId)) {
+    if (!alerts || items.some((item) => item.id === selectedAlertId)) {
       return;
     }
-    if (selectedAlertId === deepLinkAlertId && bucket !== "all") {
-      if (expandedDeepLinkRef.current !== selectedAlertId) {
+    if (selectedAlertId === deepLinkAlertId) {
+      if (bucket !== "all" && expandedDeepLinkRef.current !== selectedAlertId) {
         expandedDeepLinkRef.current = selectedAlertId;
         onSelectBucket("all");
       }
@@ -156,7 +211,7 @@ export function WorkbenchPage({
       onSelectAlert(items[0].id);
     }
   }, [
-    alertsQuery.isSuccess,
+    alerts,
     items,
     selectedAlertId,
     deepLinkAlertId,
@@ -199,7 +254,7 @@ export function WorkbenchPage({
     scopeMode === "pr" && prNumber
       ? `${activeProjectObj ? `${activeProjectObj.name} · ` : ""}Comparaison avec la branche cible`
       : activeProjectObj
-        ? `branche ${activeProjectObj.default_branch}${activeProjectObj.subpath ? ` · ${activeProjectObj.subpath}` : ""}`
+        ? activeProjectObj.subpath
         : `${projects.length} projet(s) · SAST, SCA & Secrets`;
 
   return (
@@ -277,7 +332,8 @@ export function WorkbenchPage({
                   {pageTitle}
                 </h1>
                 <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                  {alertsQuery.data?.total ?? items.length} alerte(s) · {scopeSubtitle}
+                  {alerts?.total ?? items.length} alerte(s)
+                  {scopeSubtitle && ` · ${scopeSubtitle}`}
                 </span>
               </div>
             </div>
@@ -325,6 +381,28 @@ export function WorkbenchPage({
             )}
           </div>
         </header>
+
+        {projectForRefs && (
+          <div className="cc-ref-bar">
+            {refsQuery.isError && (
+              <span role="alert">Impossible de charger les références Git.</span>
+            )}
+            {refsPage?.total ? (
+              <GitReferenceSelector
+                references={refs}
+                value={effectiveGitRef ?? ALL_GIT_REFERENCES}
+                onChange={onSelectGitRef}
+                hasMore={refsQuery.hasNextPage}
+                isLoadingMore={refsQuery.isFetchingNextPage}
+                onLoadMore={() => void refsQuery.fetchNextPage()}
+              />
+            ) : refsPage ? (
+              <span>Aucune référence Git scannée</span>
+            ) : refsQuery.isPending ? (
+              <span role="status">Chargement des références Git…</span>
+            ) : null}
+          </div>
+        )}
 
         {/* Dedicated Collapsible "Filtres" Section: Status + Pillar + Severity + Project */}
         <section
@@ -512,13 +590,18 @@ export function WorkbenchPage({
         </section>
 
         {/* Virtualized Dense Table */}
-        <AlertsTable
-          alerts={items}
-          selectedAlertId={selectedAlertId}
-          selectedRowRef={selectedRowRef}
-          onSelectAlert={onSelectAlert}
-          isLoading={alertsQuery.isLoading}
-        />
+        {canLoadAlerts && alertsQuery.isError ? (
+          <div className="cc-ref-bar" role="alert">Impossible de charger les alertes de ce périmètre.</div>
+        ) : !awaitingRef || !refsQuery.isError ? (
+          <AlertsTable
+            alerts={items}
+            selectedAlertId={selectedAlertId}
+            selectedRowRef={selectedRowRef}
+            onSelectAlert={onSelectAlert}
+            isLoading={alertsQuery.isLoading || awaitingRef}
+            showGitRef={scopedRef === null && scopeMode !== "pr"}
+          />
+        ) : null}
       </main>
 
       {selectedAlertId && (

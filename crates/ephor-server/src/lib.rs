@@ -11,6 +11,7 @@ pub mod config;
 pub mod crypto;
 pub mod db;
 pub mod error;
+pub mod git_refs;
 pub mod ingestion;
 pub mod integrations;
 pub mod middleware;

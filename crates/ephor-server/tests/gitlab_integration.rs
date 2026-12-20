@@ -917,6 +917,61 @@ async fn gitlab_ci_oidc_immutable_project_fork_guard_jti_replay_and_auto_provisi
     assert_eq!(stored_ci_run_id.as_deref(), Some("551122"));
     assert_eq!(stub.jwks_fetches.load(Ordering::SeqCst), 1);
 
+    // An older client may send a short ref; the verified tag claim supplies its kind.
+    let tag_claims = |jti: &str| {
+        sign_rs256_jwt(
+            rsa_key,
+            "kid-oidc-1",
+            &json!({
+                "iss": gitlab_url,
+                "sub": "project_path:finance/payments-core:ref_type:tag:ref:develop",
+                "aud": dedicated_aud,
+                "exp": now + 300,
+                "nbf": now - 5,
+                "iat": now,
+                "jti": jti,
+                "project_id": "5001",
+                "namespace_id": "700",
+                "project_path": "finance/payments-core",
+                "source_project_id": "5001",
+                "ref_protected": "true",
+                "ref": "develop",
+                "ref_type": "tag",
+                "ref_path": "refs/tags/develop",
+                "sha": "111122223333",
+                "pipeline_id": "551122"
+            }),
+        )
+    };
+    let upload_tag = |jti: &str, reference: &str| {
+        http.post(format!(
+            "{}/api/v1/projects/default/payments-core/scans",
+            server.base_url()
+        ))
+        .bearer_auth(tag_claims(jti))
+        .header("X-Ephor-Ref", reference)
+        .json(&report)
+        .send()
+    };
+    let tag = upload_tag("jti-tag-develop", "develop").await.unwrap();
+    assert_eq!(tag.status(), StatusCode::ACCEPTED);
+    let tag: Value = tag.json().await.unwrap();
+    assert_ne!(tag["scan_run_id"], scan_run_id);
+    let stored_ref: String = sqlx::query_scalar(
+        "SELECT tb.ref_kind FROM scan_runs sr JOIN tracked_branches tb ON tb.id = sr.tracked_branch_id
+         WHERE sr.id = $1",
+    )
+    .bind(Uuid::parse_str(tag["scan_run_id"].as_str().unwrap()).unwrap())
+    .fetch_one(server.pool()).await.unwrap();
+    assert_eq!(stored_ref, "tag");
+    assert_eq!(
+        upload_tag("jti-tag-ref-mismatch", "refs/heads/develop")
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
     // 2. Replaying the exact same JWT (`jti` replay) MUST return 401 Unauthorized!
     let replay = http
         .post(format!(

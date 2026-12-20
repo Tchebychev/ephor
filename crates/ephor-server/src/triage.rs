@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::audit::{self, AuditEvent};
 use crate::db::Organization;
 use crate::error::{ApiError, ApiResult, ServerResult};
+use crate::git_refs::{GitRefKind, GitReference};
 use crate::ingestion::correlator::count_blocking_alerts_in_scope;
 use crate::ingestion::{
     effective_bucket, EffectiveAlertBucket, PresenceState, QualityGateStatus, TriageDecisionKind,
@@ -285,6 +286,8 @@ pub struct AlertSummary {
     pub tracked_branch_id: Option<Uuid>,
     /// Associated `TrackedBranch` name (`null` for PR-delta alerts).
     pub tracked_branch_name: Option<String>,
+    /// Full Git reference for a branch or tag alert; absent on PR/MR deltas.
+    pub git_ref: Option<String>,
     /// Pull Request / Merge Request number (`null` for `TrackedBranch` alerts).
     pub pr_number: Option<i32>,
     /// Deterministic SHA-256 `Fingerprint`.
@@ -365,6 +368,8 @@ pub struct AlertDetailResponse {
     pub tracked_branch_id: Option<Uuid>,
     /// Associated `TrackedBranch` name (`null` for PR-delta alerts).
     pub tracked_branch_name: Option<String>,
+    /// Full Git reference for a branch or tag alert; absent on PR/MR deltas.
+    pub git_ref: Option<String>,
     /// Pull Request / Merge Request number (`null` for `TrackedBranch` alerts).
     pub pr_number: Option<i32>,
     /// Deterministic SHA-256 `Fingerprint`.
@@ -442,6 +447,8 @@ pub struct AlertQueryOptions {
     pub project: Option<String>,
     /// Optional `TrackedBranch` name filter (mutually exclusive with `pr_number`).
     pub branch: Option<String>,
+    /// Optional full branch or tag reference (mutually exclusive with `branch` and `pr_number`).
+    pub git_ref: Option<String>,
     /// Optional Pull Request / Merge Request number filter (isolated PR-delta view).
     pub pr_number: Option<i32>,
     /// Optional security pillar filter (`sast`, `sca`, `secrets`).
@@ -459,13 +466,13 @@ pub struct AlertQueryOptions {
 }
 
 #[derive(Debug)]
-struct ResolvedAlertScope {
+struct ResolvedAlertScope<'a> {
     organization: Organization,
     has_org_role: bool,
     user_id: Uuid,
     project_id: Option<Uuid>,
     project_qg_override: Option<String>,
-    branch_name: Option<String>,
+    git_ref: Option<GitReference<'a>>,
     pr_number: Option<i32>,
     pillar: Option<AlertPillar>,
     severity: Option<QualityGateSeverity>,
@@ -482,6 +489,7 @@ struct AlertJoinedRow {
     project_name: String,
     tracked_branch_id: Option<Uuid>,
     tracked_branch_name: Option<String>,
+    ref_kind: Option<GitRefKind>,
     pr_number: Option<i32>,
     fingerprint: String,
     pillar: String,
@@ -566,9 +574,11 @@ pub async fn query_alerts(
     user_id: Uuid,
     options: AlertQueryOptions,
 ) -> ApiResult<AlertListResponse> {
-    if options.branch.is_some() && options.pr_number.is_some() {
+    if (options.branch.is_some() && options.pr_number.is_some())
+        || (options.git_ref.is_some() && (options.branch.is_some() || options.pr_number.is_some()))
+    {
         return Err(ApiError::bad_request(
-            "cannot combine 'branch' and 'pr_number' filters; choose either a TrackedBranch or a PR delta",
+            "choose at most one of 'ref', 'branch' and 'pr_number'",
         ));
     }
     if let Some(pr) = options.pr_number {
@@ -602,12 +612,17 @@ pub async fn query_alerts(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(escape_ilike_pattern);
-    let branch_name = options
-        .branch
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let git_ref = if let Some(raw) = options.git_ref.as_deref() {
+        Some(GitReference::parse_qualified(raw)?)
+    } else {
+        options
+            .branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|name| GitReference::new(GitRefKind::Branch, name))
+            .transpose()?
+    };
 
     let scope = ResolvedAlertScope {
         organization,
@@ -615,7 +630,7 @@ pub async fn query_alerts(
         user_id,
         project_id,
         project_qg_override,
-        branch_name,
+        git_ref,
         pr_number: options.pr_number,
         pillar: options.pillar,
         severity: options.severity,
@@ -892,6 +907,7 @@ async fn fetch_alert_joined_by_id(
                 p.name AS project_name,
                 a.tracked_branch_id,
                 tb.name AS tracked_branch_name,
+                tb.ref_kind,
                 a.pr_number,
                 a.fingerprint,
                 a.pillar,
@@ -969,7 +985,7 @@ async fn fetch_alert_events(pool: &PgPool, alert_id: Uuid) -> ApiResult<Vec<Aler
 
 async fn compute_bucket_counts(
     pool: &PgPool,
-    scope: &ResolvedAlertScope,
+    scope: &ResolvedAlertScope<'_>,
 ) -> ApiResult<AlertBucketCounts> {
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
         "SELECT
@@ -1012,7 +1028,7 @@ async fn compute_bucket_counts(
 
 async fn fetch_alert_page(
     pool: &PgPool,
-    scope: &ResolvedAlertScope,
+    scope: &ResolvedAlertScope<'_>,
     bucket: AlertBucketFilter,
     limit: i64,
     offset: i64,
@@ -1026,6 +1042,7 @@ async fn fetch_alert_page(
                 p.name AS project_name,
                 a.tracked_branch_id,
                 tb.name AS tracked_branch_name,
+                tb.ref_kind,
                 a.pr_number,
                 a.fingerprint,
                 a.pillar,
@@ -1114,39 +1131,8 @@ async fn fetch_alert_page(
     Ok(rows)
 }
 
-fn push_scope_where(qb: &mut QueryBuilder<Postgres>, scope: &ResolvedAlertScope) {
-    if let Some(project_id) = scope.project_id {
-        qb.push(" AND a.project_id = ");
-        qb.push_bind(project_id);
-    } else if !scope.has_org_role {
-        qb.push(
-            " AND (
-                EXISTS (
-                    SELECT 1 FROM project_members pm
-                    WHERE pm.project_id = p.id AND pm.user_id = ",
-        );
-        qb.push_bind(scope.user_id);
-        qb.push(
-            "   )
-                OR EXISTS (
-                    SELECT 1 FROM team_project_roles tpr
-                    JOIN team_members tm ON tm.team_id = tpr.team_id
-                    WHERE tpr.project_id = p.id AND tm.user_id = ",
-        );
-        qb.push_bind(scope.user_id);
-        qb.push("   ))");
-    }
-
-    if let Some(pr_number) = scope.pr_number {
-        qb.push(" AND a.tracked_branch_id IS NULL AND a.pr_number = ");
-        qb.push_bind(pr_number);
-    } else {
-        qb.push(" AND a.tracked_branch_id IS NOT NULL AND a.pr_number IS NULL");
-        if let Some(ref branch_name) = scope.branch_name {
-            qb.push(" AND tb.name = ");
-            qb.push_bind(branch_name.clone());
-        }
-    }
+fn push_scope_where(qb: &mut QueryBuilder<Postgres>, scope: &ResolvedAlertScope<'_>) {
+    push_project_and_reference_scope(qb, scope);
 
     if let Some(pillar) = scope.pillar {
         qb.push(" AND a.pillar = ");
@@ -1175,7 +1161,7 @@ fn push_scope_where(qb: &mut QueryBuilder<Postgres>, scope: &ResolvedAlertScope)
 
 async fn compute_quality_gate_overview(
     pool: &PgPool,
-    scope: &ResolvedAlertScope,
+    scope: &ResolvedAlertScope<'_>,
 ) -> ApiResult<Option<QualityGateOverview>> {
     let min_sev_str = scope
         .project_qg_override
@@ -1201,7 +1187,7 @@ async fn compute_quality_gate_overview(
          WHERE p.organization_id = ",
     );
     blocking_qb.push_bind(scope.organization.id);
-    push_project_and_branch_scope(&mut blocking_qb, scope);
+    push_project_and_reference_scope(&mut blocking_qb, scope);
     blocking_qb.push(
         " AND a.presence = 'open'
           AND td.id IS NULL
@@ -1251,7 +1237,7 @@ async fn compute_quality_gate_overview(
 
 async fn fetch_latest_scan_in_scope(
     pool: &PgPool,
-    scope: &ResolvedAlertScope,
+    scope: &ResolvedAlertScope<'_>,
 ) -> ApiResult<Option<LatestScanRow>> {
     let mut scan_qb: QueryBuilder<Postgres> = QueryBuilder::new(
         "SELECT sr.id, sr.commit_sha, sr.status
@@ -1287,10 +1273,7 @@ async fn fetch_latest_scan_in_scope(
         scan_qb.push_bind(pr_number);
     } else {
         scan_qb.push(" AND sr.pr_number IS NULL");
-        if let Some(ref branch_name) = scope.branch_name {
-            scan_qb.push(" AND tb.name = ");
-            scan_qb.push_bind(branch_name.clone());
-        }
+        push_git_ref_filter(&mut scan_qb, scope.git_ref.as_ref());
     }
     scan_qb.push(" ORDER BY sr.created_at DESC, sr.id DESC LIMIT 1");
 
@@ -1298,7 +1281,10 @@ async fn fetch_latest_scan_in_scope(
     Ok(row)
 }
 
-fn push_project_and_branch_scope(qb: &mut QueryBuilder<Postgres>, scope: &ResolvedAlertScope) {
+fn push_project_and_reference_scope(
+    qb: &mut QueryBuilder<Postgres>,
+    scope: &ResolvedAlertScope<'_>,
+) {
     if let Some(project_id) = scope.project_id {
         qb.push(" AND a.project_id = ");
         qb.push_bind(project_id);
@@ -1326,10 +1312,16 @@ fn push_project_and_branch_scope(qb: &mut QueryBuilder<Postgres>, scope: &Resolv
         qb.push_bind(pr_number);
     } else {
         qb.push(" AND a.tracked_branch_id IS NOT NULL AND a.pr_number IS NULL");
-        if let Some(ref branch_name) = scope.branch_name {
-            qb.push(" AND tb.name = ");
-            qb.push_bind(branch_name.clone());
-        }
+        push_git_ref_filter(qb, scope.git_ref.as_ref());
+    }
+}
+
+fn push_git_ref_filter(qb: &mut QueryBuilder<Postgres>, git_ref: Option<&GitReference<'_>>) {
+    if let Some(reference) = git_ref {
+        qb.push(" AND tb.ref_kind = ")
+            .push_bind(reference.kind.as_str());
+        qb.push(" AND tb.name = ")
+            .push_bind(reference.name.to_owned());
     }
 }
 
@@ -1413,6 +1405,11 @@ impl AlertJoinedRow {
 
     fn into_summary(self) -> ApiResult<AlertSummary> {
         let meta = self.parse_shared()?;
+        let git_ref = self
+            .ref_kind
+            .zip(self.tracked_branch_name.as_deref())
+            .map(|(kind, name)| kind.qualify(name));
+        let is_tag = self.ref_kind == Some(GitRefKind::Tag);
 
         Ok(AlertSummary {
             id: self.id,
@@ -1420,8 +1417,13 @@ impl AlertJoinedRow {
             project_id: self.project_id,
             project_slug: self.project_slug,
             project_name: self.project_name,
-            tracked_branch_id: self.tracked_branch_id,
-            tracked_branch_name: self.tracked_branch_name,
+            tracked_branch_id: if is_tag { None } else { self.tracked_branch_id },
+            tracked_branch_name: if is_tag {
+                None
+            } else {
+                self.tracked_branch_name
+            },
+            git_ref,
             pr_number: self.pr_number,
             fingerprint: self.fingerprint,
             pillar: meta.pillar,
@@ -1452,6 +1454,11 @@ impl AlertJoinedRow {
         scm_link: Option<&ProjectScmLinkRow>,
     ) -> ApiResult<AlertDetailResponse> {
         let meta = self.parse_shared()?;
+        let git_ref = self
+            .ref_kind
+            .zip(self.tracked_branch_name.as_deref())
+            .map(|(kind, name)| kind.qualify(name));
+        let is_tag = self.ref_kind == Some(GitRefKind::Tag);
         let (scm_provider, scm_file_url) = scm_link.map_or((None, None), |link| {
             resolve_scm_file_link(
                 link,
@@ -1459,7 +1466,11 @@ impl AlertJoinedRow {
                 self.start_line,
                 self.end_line,
                 &self.last_seen_commit,
-                self.tracked_branch_name.as_deref(),
+                if is_tag {
+                    git_ref.as_deref()
+                } else {
+                    self.tracked_branch_name.as_deref()
+                },
             )
         });
 
@@ -1470,8 +1481,13 @@ impl AlertJoinedRow {
             project_id: self.project_id,
             project_slug: self.project_slug,
             project_name: self.project_name,
-            tracked_branch_id: self.tracked_branch_id,
-            tracked_branch_name: self.tracked_branch_name,
+            tracked_branch_id: if is_tag { None } else { self.tracked_branch_id },
+            tracked_branch_name: if is_tag {
+                None
+            } else {
+                self.tracked_branch_name
+            },
+            git_ref,
             pr_number: self.pr_number,
             fingerprint: self.fingerprint,
             pillar: meta.pillar,

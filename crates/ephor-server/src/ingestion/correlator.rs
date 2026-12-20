@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+use crate::git_refs::{ensure_tracked_reference, find_tracked_branch_or_default, GitRefKind};
 use crate::ingestion::redaction::{
     sanitize_finding_for_persistence, sanitize_suppressed_for_persistence,
 };
@@ -451,22 +452,13 @@ async fn resolve_tracked_branch_id(
     if let Some(id) = scan_run.tracked_branch_id {
         return Ok(id);
     }
-    sqlx::query(
-        "INSERT INTO tracked_branches (project_id, name, is_default)
-         VALUES ($1, $2, FALSE)
-         ON CONFLICT (project_id, name) DO NOTHING",
+    let id = ensure_tracked_reference(
+        tx,
+        scan_run.project_id,
+        GitRefKind::Branch,
+        &scan_run.ref_name,
     )
-    .bind(scan_run.project_id)
-    .bind(&scan_run.ref_name)
-    .execute(&mut **tx)
     .await?;
-
-    let id: Uuid =
-        sqlx::query_scalar("SELECT id FROM tracked_branches WHERE project_id = $1 AND name = $2")
-            .bind(scan_run.project_id)
-            .bind(&scan_run.ref_name)
-            .fetch_one(&mut **tx)
-            .await?;
 
     sqlx::query("UPDATE scan_runs SET tracked_branch_id = $2 WHERE id = $1")
         .bind(scan_run.id)
@@ -488,21 +480,7 @@ async fn resolve_pr_target_branch_id(
         .pr_base_branch
         .as_deref()
         .unwrap_or(&scan_run.project_default_branch);
-    let exact: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM tracked_branches WHERE project_id = $1 AND name = $2")
-            .bind(scan_run.project_id)
-            .bind(base_name)
-            .fetch_optional(&mut **tx)
-            .await?;
-    if exact.is_some() {
-        return Ok(exact);
-    }
-    sqlx::query_scalar(
-        "SELECT id FROM tracked_branches WHERE project_id = $1 AND is_default = TRUE",
-    )
-    .bind(scan_run.project_id)
-    .fetch_optional(&mut **tx)
-    .await
+    find_tracked_branch_or_default(tx, scan_run.project_id, base_name).await
 }
 
 #[allow(clippy::too_many_arguments)]

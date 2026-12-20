@@ -712,6 +712,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{org}/projects/{project}/refs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists only branches and tags with a successful non-PR scan, requiring project Viewer access. */
+        get: operations["list_scanned_references"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{org}/retention": {
         parameters: {
             query?: never;
@@ -1177,6 +1194,8 @@ export interface components {
             fixed_at?: string | null;
             /** @description Optional SCA fixed dependency version. */
             fixed_version?: string | null;
+            /** @description Full Git reference for a branch or tag alert; absent on PR/MR deltas. */
+            git_ref?: string | null;
             /**
              * Format: uuid
              * @description Unique persistent alert identifier.
@@ -1358,6 +1377,8 @@ export interface components {
             fixed_at?: string | null;
             /** @description Optional SCA fixed dependency version. */
             fixed_version?: string | null;
+            /** @description Full Git reference for a branch or tag alert; absent on PR/MR deltas. */
+            git_ref?: string | null;
             /**
              * Format: uuid
              * @description Unique persistent alert identifier.
@@ -2108,6 +2129,11 @@ export interface components {
             verification_mode: string;
         };
         /**
+         * @description Kind of a tracked Git reference. Pull requests have a separate scope.
+         * @enum {string}
+         */
+        GitRefKind: "branch" | "tag";
+        /**
          * @description Declarative mapping rule translating an `IdP` group claim entry into an `ephor` `Team`
          *     membership and/or `Organization`-level RBAC role on every SSO login.
          */
@@ -2242,7 +2268,7 @@ export interface components {
              * @description Pull Request / Merge Request number for isolated PR-delta evaluation.
              */
             pr_number?: number | null;
-            /** @description Git branch or ref name (normalized from `refs/heads/...`; defaults to project default branch). */
+            /** @description Branch name or full `refs/heads/...` / `refs/tags/...` reference. */
             ref_name?: string | null;
         };
         /** @description Mapping rule translating an LDAP group (DN or CN) to an `ephor` `Team` and/or `Organization` role. */
@@ -2711,6 +2737,8 @@ export interface components {
             error_message?: string | null;
             /** @description Ingested report format (`ephor_json`, `sarif`). */
             format: components["schemas"]["ScanFormat"];
+            /** @description Full Git reference for a branch or tag scan; absent on PR/MR scans. */
+            git_ref?: string | null;
             /**
              * Format: uuid
              * @description Unique `ScanRun` identifier.
@@ -2759,6 +2787,44 @@ export interface components {
          * @enum {string}
          */
         ScanRunStatus: "queued" | "processing" | "completed" | "failed";
+        /** @description Last successful non-PR scan for a branch or tag available in a project's inventory. */
+        ScannedGitReference: {
+            /** @description Full reference (`refs/heads/...` or `refs/tags/...`). */
+            git_ref: string;
+            /** @description Branch or tag. */
+            kind: components["schemas"]["GitRefKind"];
+            /** @description Most recent successfully processed scan's commit SHA. */
+            last_commit_sha: string;
+            /**
+             * Format: date-time
+             * @description Completion time, or creation time for legacy scans without a completion timestamp.
+             */
+            last_scanned_at: string;
+            /** @description The short reference name. */
+            name: string;
+        };
+        /** @description A page of scanned Git references. */
+        ScannedGitReferencesPage: {
+            /** @description Canonical default reference regardless of page; absent on a project without scans. */
+            default_ref?: string | null;
+            /** @description Scanned branches and tags in default-selection order. */
+            items: components["schemas"]["ScannedGitReference"][];
+            /**
+             * Format: int64
+             * @description Applied page size.
+             */
+            limit: number;
+            /**
+             * Format: int64
+             * @description Applied page offset.
+             */
+            offset: number;
+            /**
+             * Format: int64
+             * @description Number of scanned references across all pages.
+             */
+            total: number;
+        };
         /** @description Persistent `Team` entity within an `Organization`. */
         Team: {
             /**
@@ -4026,6 +4092,8 @@ export interface operations {
                 project?: string | null;
                 /** @description Optional `TrackedBranch` name filter (mutually exclusive with `pr_number`). */
                 branch?: string | null;
+                /** @description Full `refs/heads/...` or `refs/tags/...` reference, mutually exclusive with `branch` and `pr_number`. */
+                ref?: string | null;
                 /** @description Optional Pull Request / Merge Request number filter (isolated PR-delta alerts). */
                 pr_number?: number | null;
                 /** @description Optional pillar filter (`sast`, `sca`, or `secrets`). */
@@ -5912,6 +5980,63 @@ export interface operations {
             };
         };
     };
+    list_scanned_references: {
+        parameters: {
+            query?: {
+                /** @description Page size (`1..=200`, default `50`). */
+                limit?: number;
+                /** @description Page offset (`>= 0`). */
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Project slug or UUID */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Page of scanned Git references */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScannedGitReferencesPage"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
     get_retention_policy: {
         parameters: {
             query?: never;
@@ -7108,6 +7233,8 @@ export interface operations {
             query?: {
                 /** @description Optional `TrackedBranch` name filter (mutually exclusive with `pr_number`). */
                 branch?: string | null;
+                /** @description Full `refs/heads/...` or `refs/tags/...` reference, mutually exclusive with `branch` and `pr_number`. */
+                ref?: string | null;
                 /** @description Optional Pull Request / Merge Request number filter (isolated PR-delta alerts). */
                 pr_number?: number | null;
                 /** @description Optional pillar filter (`sast`, `sca`, or `secrets`). */
@@ -7236,6 +7363,15 @@ export interface operations {
             };
             /** @description Organization or project not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Idempotency key already used for a different scan scope */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

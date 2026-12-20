@@ -56,7 +56,7 @@ pub struct ServerUploadArgs {
     #[arg(long, value_name = "SHA")]
     pub commit: Option<String>,
 
-    /// Git branch or ref override (auto-detected from Git or CI environment if omitted).
+    /// Git ref override (use `refs/tags/...` for a tag; otherwise detected from Git or CI).
     #[arg(long = "ref", value_name = "REF")]
     pub git_ref: Option<String>,
 

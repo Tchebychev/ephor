@@ -1692,7 +1692,7 @@ async fn list_projects_returns_exact_sql_aggregated_open_and_critical_counts() {
     // Triaging the critical alert decrements BOTH open_alerts_count and critical_alerts_count!
     let alerts: Value = client
         .get(format!(
-            "{base}/api/v1/projects/default/proj-risk/alerts?severity=critical"
+            "{base}/api/v1/projects/default/proj-risk/alerts?severity=critical&bucket=open"
         ))
         .header(COOKIE, &admin.cookie)
         .send()

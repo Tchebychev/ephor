@@ -20,6 +20,22 @@ Select an alert to open its detail panel. Close it with **×** or press **Escape
 
 In the alert inspector, `~ À modifier` marks an excerpt that needs a change when no replacement is shown. Proposed changes keep the `-` / `+` diff, and secret values remain masked.
 
+### Alerts by Git reference
+
+Open a project and choose a branch or tag in **Référence Git**. The project opens on the default branch if scanned, otherwise on the most recently scanned reference. A successful scan with no findings still appears in the selector; a project with no scanned references shows **Aucune référence Git scannée**. Use **Toutes les références** to see the combined list.
+
+The alert list, counts, and Quality Gate follow the selected reference. A scan that fixes an alert on a branch does not fix it on a tag, even if they share a name. Manual triage still applies to the same fingerprint across the project, and PR/MR deltas stay separate.
+
+To upload a report for a tag from a local checkout, pass the full reference; GitHub Actions and GitLab CI provide this context automatically:
+
+```bash
+ephor push report.json --project acme/payments-api --ref refs/tags/1.0.0
+```
+
+For API clients, list scanned references with `GET /api/v1/organizations/{org}/projects/{project}/refs` (`limit`, `offset`). Filter alerts with `ref=refs/tags/1.0.0` or `ref=refs/heads/main`; the legacy `branch=main` filter still matches branches only. Do not combine `ref`, `branch`, and `pr_number`.
+
+When upgrading an existing deployment, back up PostgreSQL before migration 0013. Stop the old API and workers before migrating, then start the matching new API and workers: the old binaries still use the previous uniqueness constraint. Existing scans and alerts keep their IDs and remain branches. To recover to the old release after accepting tag scans, restore the pre-upgrade backup rather than collapsing tags into branches.
+
 ### Kubernetes HA Production (Default Helm Chart Mode)
 
 The official Helm chart (`oci://ghcr.io/tchebychev/charts/ephor-server`) deploys **`mode: ha`** by default:

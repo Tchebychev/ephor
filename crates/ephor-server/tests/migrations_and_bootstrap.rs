@@ -1,5 +1,9 @@
-use ephor_server::db::{bootstrap_default_organization, run_migrations};
+use std::borrow::Cow;
+
+use ephor_server::db::{bootstrap_default_organization, run_migrations, MIGRATOR};
 use ephor_server::test_harness::TestDb;
+use sqlx::{migrate::Migrator, PgPool};
+use uuid::Uuid;
 
 #[tokio::test]
 async fn concurrent_migrations_succeed_idempotently_via_advisory_lock() {
@@ -112,4 +116,137 @@ async fn bootstrap_default_organization_is_idempotent_under_concurrency() {
     assert_eq!(count, 1, "default organization must not be duplicated");
 
     db.cleanup().await;
+}
+
+#[tokio::test]
+async fn git_reference_upgrade_preserves_branch_history_and_accepts_a_homonymous_tag() {
+    let Some(db) = TestDb::connect_or_skip().await else {
+        return;
+    };
+    let pool = db.pool();
+    Migrator {
+        migrations: Cow::Owned(
+            MIGRATOR
+                .iter()
+                .filter(|m| m.version <= 12)
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    }
+    .run(pool)
+    .await
+    .expect("install historical schema");
+
+    let (project, branch, scan, alert) = seed_legacy_branch_history(pool).await;
+    run_migrations(pool).await.expect("upgrade typed Git refs");
+
+    let migrated: (String, Uuid, String, String) = sqlx::query_as(
+        "SELECT tb.ref_kind, a.tracked_branch_id, sr.ref_name, td.reason
+         FROM alert_events ev
+         JOIN alerts a ON a.id = ev.alert_id
+         JOIN tracked_branches tb ON tb.id = a.tracked_branch_id
+         JOIN scan_runs sr ON sr.id = ev.scan_run_id AND sr.tracked_branch_id = tb.id
+         JOIN triage_decisions td
+           ON td.project_id = a.project_id AND td.fingerprint = a.fingerprint AND td.is_active
+         WHERE ev.alert_id = $1 AND ev.scan_run_id = $2",
+    )
+    .bind(alert)
+    .bind(scan)
+    .fetch_one(pool)
+    .await
+    .expect("read migrated alert history");
+    assert_eq!(
+        migrated,
+        (
+            "branch".into(),
+            branch,
+            "release".into(),
+            "legacy rationale".into()
+        )
+    );
+    let tag: Uuid = sqlx::query_scalar(
+        "INSERT INTO tracked_branches (project_id, name, ref_kind)
+         VALUES ($1, 'release', 'tag') RETURNING id",
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await
+    .expect("add tag with same short name");
+    assert_ne!(branch, tag);
+    assert!(
+        sqlx::query("UPDATE tracked_branches SET is_default = TRUE WHERE id = $1")
+            .bind(tag)
+            .execute(pool)
+            .await
+            .is_err()
+    );
+
+    db.cleanup().await;
+}
+
+async fn seed_legacy_branch_history(pool: &PgPool) -> (Uuid, Uuid, Uuid, Uuid) {
+    let org = bootstrap_default_organization(pool, "default", "Default Organization")
+        .await
+        .expect("create organization");
+    let project: Uuid = sqlx::query_scalar(
+        "INSERT INTO projects (organization_id, slug, name, default_branch)
+         VALUES ($1, 'scope-test', 'Scope test', 'release') RETURNING id",
+    )
+    .bind(org.id)
+    .fetch_one(pool)
+    .await
+    .expect("create project");
+    let branch: Uuid = sqlx::query_scalar(
+        "INSERT INTO tracked_branches (project_id, name, is_default)
+         VALUES ($1, 'release', TRUE) RETURNING id",
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await
+    .expect("create legacy branch");
+    let scan: Uuid = sqlx::query_scalar(
+        "INSERT INTO scan_runs
+            (project_id, tracked_branch_id, ref_name, commit_sha, mode, format, idempotency_key, status)
+         VALUES ($1, $2, 'release', 'abcdef1', 'full', 'ephor_json', 'legacy', 'completed')
+         RETURNING id",
+    )
+    .bind(project)
+    .bind(branch)
+    .fetch_one(pool)
+    .await
+    .expect("create legacy scan");
+    let alert: Uuid = sqlx::query_scalar(
+        "INSERT INTO alerts (
+            project_id, tracked_branch_id, fingerprint, pillar, rule_id, title, message,
+            severity, file_path, start_line, engine, first_seen_commit, last_seen_commit
+         )
+         VALUES ($1, $2, 'fingerprint', 'sast', 'test', 'Demo', 'Demo', 'high',
+                 'test.rs', 1, 'test', 'abcdef1', 'abcdef1')
+         RETURNING id",
+    )
+    .bind(project)
+    .bind(branch)
+    .fetch_one(pool)
+    .await
+    .expect("create legacy alert");
+    sqlx::query(
+        "INSERT INTO alert_events (alert_id, scan_run_id, actor_label, event_type)
+         VALUES ($1, $2, 'system:test', 'opened')",
+    )
+    .bind(alert)
+    .bind(scan)
+    .execute(pool)
+    .await
+    .expect("create legacy alert event");
+    sqlx::query(
+        "INSERT INTO triage_decisions (project_id, fingerprint, decision, reason, actor_label)
+         VALUES ($1, 'fingerprint', 'accepted_risk', 'legacy rationale', 'test:admin')",
+    )
+    .bind(project)
+    .execute(pool)
+    .await
+    .expect("create legacy triage decision");
+
+    (project, branch, scan, alert)
 }

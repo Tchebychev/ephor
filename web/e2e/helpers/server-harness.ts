@@ -39,14 +39,17 @@ function replaceDatabaseInUrl(adminUrl: string, dbName: string): string {
 
 function findServerBinary(): string {
   const exe = process.platform === "win32" ? "ephor-server.exe" : "ephor-server";
+  const targetDir = process.env.CARGO_TARGET_DIR
+    ? path.resolve(repoRoot, process.env.CARGO_TARGET_DIR)
+    : path.join(repoRoot, "target");
   const candidates = [
-    path.join(repoRoot, "target", "debug", exe),
-    path.join(repoRoot, "target", "release", exe),
+    path.join(targetDir, "debug", exe),
+    path.join(targetDir, "release", exe),
   ];
   const found = candidates.find((p) => fs.existsSync(p));
   if (!found) {
     throw new Error(
-      `Compiled ephor-server binary not found in target/debug or target/release. Run 'cargo build -p ephor-server --bin ephor-server' first.`,
+      `Compiled ephor-server binary not found under ${targetDir}. Run 'cargo build -p ephor-server --bin ephor-server' first.`,
     );
   }
   return found;
@@ -358,6 +361,42 @@ async function seedProjectAndScan(
   // 4. Poll ScanRun until worker completes correlation
   await waitForScanCompleted(baseUrl, accepted.scan_run_id, auth);
 
+  const tagIngest = await fetch(`${baseUrl}/api/v1/projects/${orgSlug}/${projectSlug}/scans`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Cookie: auth.cookie,
+      Origin: baseUrl,
+      "X-CSRF-Token": auth.csrf,
+    },
+    body: JSON.stringify({
+      context: {
+        commit_sha: "9f3c2a1b0d4e5f6a7b8c9d0e1f2a3b4c5d6e7f80",
+        ref_name: "refs/tags/main",
+        mode: "full",
+        format: "ephor_json",
+      },
+      report: {
+        ...scanReport,
+        findings: [],
+        suppressed: [],
+        outcomes: scanReport.outcomes.map((outcome) => ({ ...outcome, findings_count: 0 })),
+        summary: {
+          ...scanReport.summary,
+          total_active: 0,
+          total_suppressed: 0,
+          by_severity: {},
+          by_pillar: {},
+        },
+      },
+    }),
+  });
+  if (tagIngest.status !== 202) {
+    throw new Error(`Seed tag scan ingest failed: HTTP ${tagIngest.status} ${await tagIngest.text()}`);
+  }
+  const tagAccepted = (await tagIngest.json()) as { scan_run_id: string };
+  await waitForScanCompleted(baseUrl, tagAccepted.scan_run_id, auth);
+
   // 5. Also ingest an isolated PR/MR delta scan (pr_number = 184) to verify PR scope toggle
   const prScanReport = {
     schema_version: 1,
@@ -469,7 +508,7 @@ export async function startE2eServer(): Promise<E2eServerContext> {
   const dbUrl = replaceDatabaseInUrl(adminUrl, dbName);
   const port = await allocateFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
-  const distDir = path.join(webDir, "dist");
+  const distDir = path.resolve(webDir, process.env.EPHOR_TEST_WEB_DIR || "dist");
   if (!fs.existsSync(path.join(distDir, "index.html"))) {
     throw new Error(`Built SPA not found at ${distDir}. Run 'npm run build' in web/ first.`);
   }

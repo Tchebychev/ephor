@@ -41,6 +41,7 @@ import type {
   PublicLdapProvider,
   QualityGateSeverity,
   RbacRole,
+  ScannedGitReferencesPage,
   Team,
   TeamDetailResponse,
   TriageAlertRequest,
@@ -152,6 +153,7 @@ function buildQuery(params: Record<string, string | number | undefined | null>):
 export interface AlertQueryParams {
   project?: string | null;
   branch?: string | null;
+  ref?: string | null;
   pr_number?: number | null;
   pillar?: AlertPillar | null;
   severity?: QualityGateSeverity | null;
@@ -375,6 +377,13 @@ export const api = {
     );
   },
 
+  listScannedGitRefs(org: string, project: string, offset: number): Promise<ScannedGitReferencesPage> {
+    const query = buildQuery({ offset });
+    return apiRequest<ScannedGitReferencesPage>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/refs${query}`,
+    );
+  },
+
   createProject(org: string, payload: CreateProjectRequest): Promise<ProjectResponse> {
     return apiRequest<ProjectResponse>(
       `/api/v1/organizations/${encodeURIComponent(org)}/projects`,
@@ -405,6 +414,7 @@ export const api = {
     const query = buildQuery({
       project: params.project ?? undefined,
       branch: params.branch ?? undefined,
+      ref: params.ref ?? undefined,
       pr_number: params.pr_number ?? undefined,
       pillar: params.pillar ?? undefined,
       severity: params.severity ?? undefined,

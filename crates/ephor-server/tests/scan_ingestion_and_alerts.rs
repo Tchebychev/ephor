@@ -493,6 +493,272 @@ async fn wait_for_scan_terminal(
     }
 }
 
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn homonymous_branch_and_tag_scans_are_idempotent_and_have_independent_lifecycles() {
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.into()),
+        bootstrap_admin_password: Some(ADMIN_PASS.into()),
+        run_worker: true,
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        return;
+    };
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login_as(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+    let project = create_project(&client, base, &admin, "references", "References").await;
+    let project_id = Uuid::parse_str(project["id"].as_str().unwrap()).unwrap();
+    let token = create_token(
+        &client,
+        base,
+        &admin,
+        "reference-uploader",
+        Some("references"),
+    )
+    .await;
+    let refs_url = format!("{base}/api/v1/organizations/default/projects/references/refs");
+    let refs = |params: &str| {
+        client
+            .get(format!("{refs_url}{params}"))
+            .header(COOKIE, &admin.cookie)
+    };
+    let empty: Value = refs("")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(empty["total"], 0);
+    assert_eq!(empty["default_ref"], Value::Null);
+    assert_eq!(
+        client.get(&refs_url).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let report = sample_sast_report("test.reference", "src/demo.py", Severity::High, "reference");
+    let submit = |git_ref: &str, sha: &str, report: &ScanReport| {
+        client
+            .post(format!("{base}/api/v1/projects/default/references/scans"))
+            .bearer_auth(&token)
+            .header("X-Ephor-Commit-Sha", sha)
+            .header("X-Ephor-Ref", git_ref)
+            .json(report)
+            .send()
+    };
+
+    let mut clean = report.clone();
+    clean.findings.clear();
+    clean.outcomes[0].findings_count = 0;
+    clean.summary.total_active = 0;
+    clean.summary.by_pillar.clear();
+    clean.summary.by_severity.clear();
+    let clean_tag = submit("refs/tags/clean", "abcdef3", &clean).await.unwrap();
+    assert_eq!(clean_tag.status(), StatusCode::ACCEPTED);
+    let clean_tag: Value = clean_tag.json().await.unwrap();
+    wait_for_scan_terminal(
+        &client,
+        base,
+        &token,
+        clean_tag["scan_run_id"].as_str().unwrap(),
+    )
+    .await;
+    let tag_only: Value = refs("")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(tag_only["total"], 1);
+    assert_eq!(tag_only["default_ref"], "refs/tags/clean");
+    assert_eq!(tag_only["items"][0]["git_ref"], "refs/tags/clean");
+
+    let branch = submit("refs/heads/release", "abcdef1", &report)
+        .await
+        .unwrap();
+    assert_eq!(branch.status(), StatusCode::ACCEPTED);
+    let branch: Value = branch.json().await.unwrap();
+    let tag = submit("refs/tags/release", "abcdef1", &report)
+        .await
+        .unwrap();
+    assert_eq!(tag.status(), StatusCode::ACCEPTED);
+    let tag: Value = tag.json().await.unwrap();
+    assert_ne!(branch["scan_run_id"], tag["scan_run_id"]);
+    for (git_ref, accepted) in [("release", &branch), ("refs/tags/release", &tag)] {
+        let replay = submit(git_ref, "abcdef1", &report).await.unwrap();
+        assert_eq!(replay.status(), StatusCode::ACCEPTED);
+        let replay: Value = replay.json().await.unwrap();
+        assert_eq!(replay["idempotent_replay"], true);
+        assert_eq!(replay["scan_run_id"], accepted["scan_run_id"]);
+        let completed = wait_for_scan_terminal(
+            &client,
+            base,
+            &token,
+            accepted["scan_run_id"].as_str().unwrap(),
+        )
+        .await;
+        assert_eq!(completed["quality_gate_status"], "fail");
+        assert_eq!(
+            completed["git_ref"],
+            if git_ref == "release" {
+                "refs/heads/release"
+            } else {
+                git_ref
+            }
+        );
+    }
+
+    let branch_alert: Uuid = sqlx::query_scalar(
+        "SELECT a.id FROM alerts a JOIN tracked_branches tb ON tb.id = a.tracked_branch_id
+         WHERE a.project_id = $1 AND tb.ref_kind = 'branch' AND tb.name = 'release'",
+    )
+    .bind(project_id)
+    .fetch_one(server.pool())
+    .await
+    .unwrap();
+    let triage = client
+        .post(format!("{base}/api/v1/alerts/{branch_alert}/triage"))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "decision": "false_positive", "reason": "shared fingerprint" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(triage.status(), StatusCode::OK);
+    let tag_alert: Value = client
+        .get(format!(
+            "{base}/api/v1/projects/default/references/alerts?ref=refs/tags/release&bucket=triaged"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        tag_alert["items"][0]["active_triage"]["decision"],
+        "false_positive"
+    );
+    assert_eq!(tag_alert["quality_gate"]["status"], "pass");
+    let reopen = client
+        .post(format!("{base}/api/v1/alerts/{branch_alert}/reopen"))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reopen.status(), StatusCode::OK);
+
+    let fixed = submit("release", "abcdef2", &clean).await.unwrap();
+    assert_eq!(fixed.status(), StatusCode::ACCEPTED);
+    let fixed: Value = fixed.json().await.unwrap();
+    let completed = wait_for_scan_terminal(
+        &client,
+        base,
+        &token,
+        fixed["scan_run_id"].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(completed["quality_gate_status"], "pass");
+
+    let scopes: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT tb.ref_kind, tb.name, a.presence FROM alerts a
+         JOIN tracked_branches tb ON tb.id = a.tracked_branch_id
+         WHERE a.project_id = $1 ORDER BY tb.ref_kind",
+    )
+    .bind(project_id)
+    .fetch_all(server.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        scopes,
+        [
+            ("branch".into(), "release".into(), "fixed".into()),
+            ("tag".into(), "release".into(), "open".into()),
+        ]
+    );
+
+    let alerts_url = format!("{base}/api/v1/projects/default/references/alerts");
+    let alerts = |params: &str| {
+        client
+            .get(format!("{alerts_url}?{params}"))
+            .header(COOKIE, &admin.cookie)
+    };
+    for (param, reference, expected_open, expected_gate) in [
+        ("ref", "refs/heads/release", 0, "pass"),
+        ("ref", "refs/tags/release", 1, "fail"),
+        ("branch", "release", 0, "pass"),
+    ] {
+        let result: Value = alerts(&format!("{param}={reference}&bucket=open"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(result["total"], expected_open);
+        assert_eq!(result["bucket_counts"]["open"], expected_open);
+        assert_eq!(result["quality_gate"]["status"], expected_gate);
+        if expected_open == 1 {
+            assert_eq!(result["items"][0]["git_ref"], reference);
+            assert_eq!(result["items"][0]["tracked_branch_name"], Value::Null);
+        }
+    }
+    assert_eq!(
+        alerts("bucket=all")
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["total"],
+        2
+    );
+    for invalid in [
+        "ref=refs/tags/release&pr_number=2",
+        "ref=refs/tags/release&branch=release",
+        "ref=release",
+        "ref=refs/tags/",
+    ] {
+        assert_eq!(
+            alerts(invalid).send().await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let inventory: Value = refs("?limit=1&offset=1")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        inventory["total"], 3,
+        "unscanned main is not in the inventory"
+    );
+    assert_eq!(inventory["items"][0]["git_ref"], "refs/tags/release");
+    assert_eq!(inventory["default_ref"], "refs/heads/release");
+
+    server.shutdown().await;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn upload_json_scan(
     client: &Client,

@@ -74,6 +74,31 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await expect(page.getByTestId("quality-gate-badge")).toContainText("FAIL");
   await expect(page.getByTestId("quality-gate-badge")).toContainText("3");
 
+  const gitRefPicker = page.getByRole("combobox", { name: "Référence Git" });
+  await page.goto(`${server.baseUrl}/?org=${server.orgSlug}&project=${server.projectSlug}`);
+  await expect(gitRefPicker).toHaveValue("refs/heads/main");
+  await expect(gitRefPicker.locator('optgroup[label="Branches"] option')).toHaveText("Branche : main");
+  await expect(gitRefPicker.locator('optgroup[label="Tags"] option')).toHaveText("Tag : main");
+  await gitRefPicker.selectOption("refs/tags/main");
+  await expect(page.getByTestId("alerts-empty-state")).toBeVisible();
+  await expect(page.getByTestId("bucket-count-suppressed")).toHaveText("0");
+  await expect(page.getByTestId("quality-gate-badge")).toHaveText("PASS");
+  await page.getByTestId("bucket-nav-all").click();
+  await page.getByTestId("filter-pillar-sast").click();
+  await page.getByTestId("filter-severity-high").click();
+  await expect(page.getByTestId("bucket-count-all")).toHaveText("0");
+  await expect(page.getByTestId("alerts-empty-state")).toBeVisible();
+  await page.reload();
+  await expect(gitRefPicker).toHaveValue("refs/tags/main");
+  await page.goBack();
+  await expect(gitRefPicker).toHaveValue("refs/heads/main");
+  await expect(page.getByTestId("bucket-count-open")).toHaveText("3");
+  await gitRefPicker.selectOption("all");
+  await expect(page).toHaveURL(/&ref=all$/);
+  await expect(page.getByTestId("alerts-table-body").getByText("Branche : main")).toHaveCount(3);
+  await page.getByTestId("scope-global-btn").click();
+  await expect(gitRefPicker).toHaveCount(0);
+
   const inspector = page.getByTestId("alert-inspector");
   const closeInspector = inspector.getByRole("button", { name: "Fermer le détail de l'alerte" });
   const tableWidth = () =>
@@ -270,6 +295,7 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await page.getByTestId("project-overview-row-checkout-web").click();
   await expect(page.getByTestId("command-center-workbench")).toBeVisible();
   await expect(page.getByTestId("back-to-projects-btn")).toBeVisible();
+  await expect(page.getByText("Aucune référence Git scannée")).toBeVisible();
 
   // Header search quick-jump switches directly to another project
   await page.getByTestId("workbench-search-input").fill(server.projectSlug);
@@ -341,11 +367,12 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   const alertUrl = `${projectUrl}&alert=${scaAlert!.id}`;
   await page.goto(alertUrl, { waitUntil: "networkidle" });
   await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await expect(gitRefPicker).toHaveValue("refs/heads/main");
   await expect(page.getByTestId("inspector-fixed-version")).toContainText("2.3.1");
   expect(new URL(page.url()).searchParams.get("alert")).toBe(scaAlert!.id);
   await closeInspector.press("Escape");
   await expect(inspector).toHaveCount(0);
-  await expect(page).toHaveURL(projectUrl);
+  await expect(page).toHaveURL(`${projectUrl}&ref=refs%2Fheads%2Fmain`);
 
   await test.step("the detail panel can also be closed in a narrow window", async () => {
     await page.setViewportSize({ width: 320, height: 640 });

@@ -385,17 +385,30 @@ fn resolve_git_ci_context(
 
     let ref_name = non_empty_str(cli.git_ref.as_deref())
         .or_else(|| non_empty_owned(env_fn("GITHUB_HEAD_REF")))
+        .or_else(|| {
+            non_empty_owned(env_fn("GITHUB_REF"))
+                .filter(|name| name.starts_with("refs/tags/") || name.starts_with("refs/heads/"))
+        })
+        .or_else(|| {
+            (env_fn("GITHUB_REF_TYPE").as_deref() == Some("tag"))
+                .then(|| non_empty_owned(env_fn("GITHUB_REF_NAME")))
+                .flatten()
+                .map(|name| format!("refs/tags/{name}"))
+        })
         .or_else(|| non_empty_owned(env_fn("GITHUB_REF_NAME")))
         .or_else(|| non_empty_owned(env_fn("GITHUB_REF")))
         .or_else(|| non_empty_owned(env_fn("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME")))
+        .or_else(|| {
+            non_empty_owned(env_fn("CI_COMMIT_TAG")).map(|name| format!("refs/tags/{name}"))
+        })
         .or_else(|| non_empty_owned(env_fn("CI_COMMIT_REF_NAME")))
         .or_else(|| non_empty_owned(env_fn("CI_COMMIT_BRANCH")))
-        .or_else(|| git_first_output(git_dirs, &["symbolic-ref", "--short", "HEAD"]))
+        .or_else(|| git_first_output(git_dirs, &["symbolic-ref", "HEAD"]))
         .or_else(|| {
             git_first_output(git_dirs, &["rev-parse", "--abbrev-ref", "HEAD"])
                 .filter(|branch| branch != "HEAD")
         })
-        .map(|s| normalize_branch_ref(&s))
+        .map(|s| normalize_upload_ref(&s))
         .filter(|s| !s.is_empty());
 
     let ci_run_id = non_empty_owned(env_fn("GITHUB_RUN_ID"))
@@ -473,6 +486,15 @@ fn normalize_branch_ref(raw: &str) -> String {
         .strip_prefix("refs/heads/")
         .unwrap_or(trimmed)
         .to_string()
+}
+
+fn normalize_upload_ref(raw: &str) -> String {
+    let normalized = normalize_branch_ref(raw);
+    if raw.trim().starts_with("refs/heads/") && normalized.starts_with("refs/") {
+        raw.trim().to_owned()
+    } else {
+        normalized
+    }
 }
 
 fn git_first_output(dirs: &[&Path], args: &[&str]) -> Option<String> {
@@ -926,6 +948,80 @@ mod tests {
             &json!({ "version": "2.1.0", "runs": [{ "tool": { "driver": { "name": "ephor" } } }] }),
         );
         assert_ne!(k1, k_sarif);
+    }
+
+    #[test]
+    fn ci_reference_keeps_tags_distinct_from_homonymous_branches() {
+        let settings = ResolvedServerSettings {
+            server_url: Url::parse("https://ephor.example.com").unwrap(),
+            org: "acme".into(),
+            project: "web".into(),
+            ca_cert: None,
+        };
+        let report = json!({ "schema_version": 1, "outcomes": [] });
+        let resolve = |git_ref: Option<&str>, vars: &[(&str, &str)]| {
+            resolve_git_ci_context(
+                &ServerUploadArgs {
+                    commit: Some("deadbeef".into()),
+                    git_ref: git_ref.map(str::to_owned),
+                    ..ServerUploadArgs::default()
+                },
+                &settings,
+                UploadMode::Full,
+                UploadFormat::EphorJson,
+                None,
+                &report,
+                &[],
+                &|key| {
+                    vars.iter()
+                        .find(|(k, _)| *k == key)
+                        .map(|(_, v)| (*v).to_owned())
+                },
+            )
+            .unwrap()
+        };
+        let branch = resolve(
+            None,
+            &[
+                ("GITHUB_REF", "refs/heads/release"),
+                ("GITHUB_REF_NAME", "release"),
+            ],
+        );
+        assert_eq!(branch.ref_name.as_deref(), Some("release"));
+        let nested = "refs/heads/refs/tags/release";
+        let nested_branch = resolve(
+            None,
+            &[
+                ("GITHUB_REF", nested),
+                ("GITHUB_REF_NAME", "refs/tags/release"),
+            ],
+        );
+        assert_eq!(nested_branch.ref_name.as_deref(), Some(nested));
+        for tag in [
+            resolve(
+                None,
+                &[
+                    ("GITHUB_REF", "refs/tags/release"),
+                    ("GITHUB_REF_NAME", "release"),
+                ],
+            ),
+            resolve(
+                None,
+                &[("GITHUB_REF_TYPE", "tag"), ("GITHUB_REF_NAME", "release")],
+            ),
+            resolve(
+                None,
+                &[
+                    ("CI_COMMIT_TAG", "release"),
+                    ("CI_COMMIT_REF_NAME", "release"),
+                ],
+            ),
+            resolve(Some("refs/tags/release"), &[]),
+        ] {
+            assert_eq!(tag.ref_name.as_deref(), Some("refs/tags/release"));
+            assert_ne!(tag.idempotency_key, branch.idempotency_key);
+            assert_ne!(tag.idempotency_key, nested_branch.idempotency_key);
+        }
     }
 
     #[test]

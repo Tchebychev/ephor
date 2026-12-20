@@ -152,6 +152,7 @@ struct ScanContextRow {
     project_name: String,
     tracked_branch_id: Option<Uuid>,
     ref_name: String,
+    git_ref: Option<String>,
     commit_sha: String,
     pr_number: Option<i32>,
     mode: String,
@@ -261,6 +262,9 @@ pub async fn enqueue_scan_webhooks(
                 p.name AS project_name,
                 sr.tracked_branch_id,
                 sr.ref_name,
+                CASE WHEN sr.pr_number IS NULL THEN
+                    (CASE tb.ref_kind WHEN 'branch' THEN 'refs/heads/' WHEN 'tag' THEN 'refs/tags/' END)
+                    || tb.name END AS git_ref,
                 sr.commit_sha,
                 sr.pr_number,
                 sr.mode,
@@ -268,6 +272,7 @@ pub async fn enqueue_scan_webhooks(
          FROM scan_runs sr
          JOIN projects p ON p.id = sr.project_id
          JOIN organizations o ON o.id = p.organization_id
+         LEFT JOIN tracked_branches tb ON tb.id = sr.tracked_branch_id
          WHERE sr.id = $1",
     )
     .bind(event.scan_run_id)
@@ -308,6 +313,7 @@ pub async fn enqueue_scan_webhooks(
         &scan_ctx.org_slug,
         &scan_ctx.project_slug,
         scan_ctx.pr_number,
+        scan_ctx.git_ref.as_deref(),
     );
     let scan_ref = WebhookScanRef {
         scan_run_id: event.scan_run_id,
@@ -1288,11 +1294,18 @@ fn build_scan_deep_link(
     org_slug: &str,
     project_slug: &str,
     pr_number: Option<i32>,
+    git_ref: Option<&str>,
 ) -> String {
-    let path = match pr_number {
-        Some(pr) => format!("/?org={org_slug}&project={project_slug}&pr={pr}"),
-        None => format!("/?org={org_slug}&project={project_slug}"),
-    };
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query
+        .append_pair("org", org_slug)
+        .append_pair("project", project_slug);
+    if let Some(pr) = pr_number {
+        query.append_pair("pr", &pr.to_string());
+    } else if let Some(git_ref) = git_ref {
+        query.append_pair("ref", git_ref);
+    }
+    let path = format!("/?{}", query.finish());
     build_deep_link(public_base_url, &path)
 }
 

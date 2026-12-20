@@ -154,6 +154,10 @@ fn api_v1_router() -> Router<AppState> {
                 .delete(routes::projects::delete_project),
         )
         .route(
+            "/api/v1/organizations/{org}/projects/{project}/refs",
+            get(routes::projects::list_scanned_references),
+        )
+        .route(
             "/api/v1/organizations/{org}/projects/{project}/members/{user_id}",
             put(routes::projects::upsert_project_member)
                 .delete(routes::projects::remove_project_member),
