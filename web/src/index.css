@@ -383,9 +383,9 @@ button:disabled {
   font-size: 10.5px;
   font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-weight: 600;
-  color: #fcd34d;
-  background: rgba(245, 158, 11, 0.16);
-  border: 1px solid rgba(245, 158, 11, 0.38);
+  color: var(--sev-medium-fg);
+  background: var(--sev-medium-bg);
+  border: 1px solid var(--sev-medium-bd);
   white-space: nowrap;
 }
 

@@ -3,6 +3,7 @@ import { ExternalLink, GitCompareArrows, Wrench } from "lucide-react";
 
 import type { AlertDetailResponse } from "../types/domain";
 import { buildSastInlineDiff, buildScaInlineDiff } from "../utils/remediationDiff";
+import { InlineDiffSnippet, ModifySnippetBadge } from "./InlineDiffSnippet";
 
 export interface CodeRemediationDiffCardProps {
   alert: AlertDetailResponse;
@@ -55,15 +56,6 @@ export function ScmFileLink({
   );
 }
 
-function formatFallbackSnippet(snippet: string, startLine: number): string {
-  const baseLine = startLine > 0 ? startLine : 1;
-  return snippet
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .map((line, idx) => `${String(baseLine + idx).padStart(4, " ")} | ${line}`)
-    .join("\n");
-}
-
 export function CodeRemediationDiffCard({
   alert,
   safeRefUrl,
@@ -92,10 +84,6 @@ export function CodeRemediationDiffCard({
     alert.remediation_summary,
     alert.metadata,
   ]);
-
-  const hasLineNumbers = Boolean(
-    diff?.lines.some((line) => line.oldLineNumber !== null || line.newLineNumber !== null),
-  );
 
   const guidanceText =
     alert.pillar === "sast"
@@ -159,8 +147,7 @@ export function CodeRemediationDiffCard({
         </div>
       </div>
 
-      {/* Unified Git-style Inline Diff (removed in red, added in green) */}
-      {diff ? (
+      {diff && (
         <div
           className="cc-diff"
           data-testid={alert.pillar === "sca" ? "sca-inline-diff" : "sast-inline-diff"}
@@ -196,83 +183,15 @@ export function CodeRemediationDiffCard({
                   )}
                 </span>
               ) : (
-                <span className="cc-diff-badge-modify" data-testid="sast-modify-badge">
-                  ~ À modifier
-                </span>
+                <ModifySnippetBadge />
               )}
               <ScmFileLink provider={alert.scm_provider} url={safeScmUrl} compact />
             </span>
           </div>
 
-          <div
-            className="cc-diff-body font-mono"
-            data-testid="inspector-snippet"
-            role="region"
-            aria-label={`Diff de remédiation ${alert.pillar.toUpperCase()}`}
-          >
-            {diff.lines.map((line, index) => {
-              const sign =
-                line.kind === "removed"
-                  ? "-"
-                  : line.kind === "added"
-                    ? "+"
-                    : line.kind === "modify"
-                      ? "~"
-                      : " ";
-              const rowColsClass = !hasLineNumbers
-                ? "cc-diff-row-unnumbered"
-                : diff.hasProposedPatch
-                  ? "cc-diff-row-numbered"
-                  : "cc-diff-row-single-numbered";
-              return (
-                <div
-                  key={`${line.kind}-${index}`}
-                  data-diff-kind={line.kind}
-                  className={`cc-diff-row cc-diff-row-${line.kind} ${rowColsClass}`}
-                >
-                  {hasLineNumbers && (
-                    <>
-                      <span className="cc-diff-ln" aria-hidden="true">
-                        {line.oldLineNumber ?? ""}
-                      </span>
-                      {diff.hasProposedPatch && (
-                        <span className="cc-diff-ln" aria-hidden="true">
-                          {line.newLineNumber ?? ""}
-                        </span>
-                      )}
-                    </>
-                  )}
-                  <span className="cc-diff-sign" aria-hidden="true">
-                    {sign}
-                  </span>
-                  <span className="cc-diff-code">
-                    {line.segments.map((seg, segIdx) =>
-                      seg.emphasized ? (
-                        <mark
-                          key={segIdx}
-                          className={
-                            line.kind === "removed"
-                              ? "cc-diff-mark-removed"
-                              : "cc-diff-mark-added"
-                          }
-                        >
-                          {seg.text}
-                        </mark>
-                      ) : (
-                        <span key={segIdx}>{seg.text}</span>
-                      ),
-                    )}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
+          <InlineDiffSnippet diff={diff} pillar={alert.pillar} />
         </div>
-      ) : alert.snippet ? (
-        <pre className="cc-code-block font-mono" data-testid="inspector-snippet">
-          {formatFallbackSnippet(alert.snippet, alert.start_line)}
-        </pre>
-      ) : null}
+      )}
 
       {guidanceText && (
         <div

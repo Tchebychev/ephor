@@ -87,14 +87,33 @@ test.describe("buildScaInlineDiff", () => {
     }
   });
 
-  test("returns null when no fixed_version is available", () => {
-    const diff = buildScaInlineDiff({
-      snippet: "Pillow==10.2.0",
-      startLine: 10,
-      fixedVersion: null,
-      metadata: {},
-    });
-    expect(diff).toBeNull();
+  test("marks the original excerpt for modification when no version change can be shown", () => {
+    const cases = [
+      { snippet: "Pillow==10.2.0", fixedVersion: null },
+      { snippet: 'name = "Pillow"', fixedVersion: "10.3.0" },
+      { snippet: "Pillow==10.3.0", fixedVersion: "10.3.0" },
+    ];
+    for (const { snippet, fixedVersion } of cases) {
+      expect(
+        buildScaInlineDiff({ snippet, startLine: 10, fixedVersion, metadata: {} }),
+      ).toMatchObject({
+        hasProposedPatch: false,
+        removedCount: 0,
+        addedCount: 0,
+        lines: [{ kind: "modify", oldLineNumber: 10, segments: [{ text: snippet }] }],
+      });
+    }
+  });
+
+  test("does not fabricate a patch when neither a snippet nor the current version is known", () => {
+    expect(
+      buildScaInlineDiff({
+        snippet: null,
+        startLine: 0,
+        fixedVersion: "10.3.0",
+        metadata: { package: "Pillow" },
+      }),
+    ).toBeNull();
   });
 });
 

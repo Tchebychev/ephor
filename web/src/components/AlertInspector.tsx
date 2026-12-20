@@ -26,8 +26,10 @@ import {
   formatTimestamp,
   roleSatisfies,
 } from "../types/domain";
+import { buildModificationPreview } from "../utils/remediationDiff";
 import { AlertStatusBadge, PillarBadge, SeverityBadge, triageLabel } from "./Badges";
 import { CodeRemediationDiffCard, ScmFileLink } from "./CodeRemediationDiffCard";
+import { InlineDiffSnippet, ModifySnippetBadge } from "./InlineDiffSnippet";
 
 export interface AlertInspectorProps {
   me: AuthMeResponse;
@@ -39,15 +41,6 @@ function defaultExpirationDate(): string {
   const dt = new Date();
   dt.setDate(dt.getDate() + 90);
   return dt.toISOString().slice(0, 10);
-}
-
-function formatSnippetLines(snippet: string, startLine: number): string {
-  const baseLine = startLine > 0 ? startLine : 1;
-  return snippet
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .map((line, idx) => `${String(baseLine + idx).padStart(4, " ")} | ${line}`)
-    .join("\n");
 }
 
 function describeEvent(ev: AlertEventResponse): string {
@@ -254,6 +247,9 @@ export function AlertInspector({ me, organization, alertId }: AlertInspectorProp
       ? alert.scm_file_url
       : null;
 
+  const secretPreview =
+    alert.pillar === "secrets" ? buildModificationPreview(alert.snippet, alert.start_line) : null;
+
   return (
     <aside
       data-testid="alert-inspector"
@@ -348,6 +344,7 @@ export function AlertInspector({ me, organization, alertId }: AlertInspectorProp
                     Secret masqué
                   </span>
                 )}
+                {secretPreview && <ModifySnippetBadge />}
                 <ScmFileLink provider={alert.scm_provider} url={safeScmUrl} />
               </div>
             </div>
@@ -364,10 +361,10 @@ export function AlertInspector({ me, organization, alertId }: AlertInspectorProp
                 stockage et affichage.
               </div>
             )}
-            {alert.snippet ? (
-              <pre className="cc-code-block font-mono" data-testid="inspector-snippet">
-                {formatSnippetLines(alert.snippet, alert.start_line)}
-              </pre>
+            {secretPreview ? (
+              <div className="cc-diff">
+                <InlineDiffSnippet diff={secretPreview} pillar={alert.pillar} />
+              </div>
             ) : (
               <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
                 Aucun extrait de code disponible pour cette détection.

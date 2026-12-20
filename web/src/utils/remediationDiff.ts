@@ -21,6 +21,32 @@ export interface InlineDiffModel {
   lines: InlineDiffLine[];
 }
 
+export function buildModificationPreview(
+  snippet: string | null | undefined,
+  startLine: number,
+  explanation: string | null = null,
+): InlineDiffModel | null {
+  const code = snippet?.replace(/\r\n/g, "\n").replace(/\n$/, "");
+  if (!code?.trim()) return null;
+
+  const lines = code.split("\n");
+  return {
+    oldVersion: null,
+    newVersion: null,
+    removedCount: 0,
+    addedCount: 0,
+    modifiedCount: lines.length,
+    hasProposedPatch: false,
+    explanation,
+    lines: lines.map((line, idx) => ({
+      kind: "modify",
+      oldLineNumber: startLine > 0 ? startLine + idx : null,
+      newLineNumber: null,
+      segments: [{ text: line }],
+    })),
+  };
+}
+
 interface VersionMatch {
   start: number;
   end: number;
@@ -160,8 +186,8 @@ function computeInlinePairSegments(
 
 /**
  * Builds a Git-style inline diff for an SCA alert by replacing the vulnerable
- * dependency version inside the snippet with `fixedVersion` and preserving
- * surrounding context lines.
+ * dependency version with `fixedVersion`, or marks the excerpt for modification
+ * if no version change can be shown.
  */
 export function buildScaInlineDiff(params: {
   snippet: string | null | undefined;
@@ -170,15 +196,14 @@ export function buildScaInlineDiff(params: {
   metadata: unknown;
 }): InlineDiffModel | null {
   const fixedVersion = params.fixedVersion?.trim() ?? "";
-  if (!fixedVersion) return null;
+  if (!fixedVersion) return buildModificationPreview(params.snippet, params.startLine);
 
   const metadataVersion = readMetadataString(params.metadata, "version");
   const metadataPackage = readMetadataString(params.metadata, "package");
   const rawSnippet = params.snippet?.replace(/\r\n/g, "\n").trimEnd() ?? "";
 
   if (!rawSnippet) {
-    if (!metadataPackage) return null;
-    const oldVer = metadataVersion ?? "vulnerable";
+    if (!metadataPackage || !metadataVersion || metadataVersion === fixedVersion) return null;
     const oldPrefix = `${metadataPackage}@`;
     return {
       oldVersion: metadataVersion,
@@ -193,7 +218,7 @@ export function buildScaInlineDiff(params: {
           kind: "removed",
           oldLineNumber: params.startLine > 0 ? params.startLine : null,
           newLineNumber: null,
-          segments: [{ text: oldPrefix }, { text: oldVer, emphasized: true }],
+          segments: [{ text: oldPrefix }, { text: metadataVersion, emphasized: true }],
         },
         {
           kind: "added",
@@ -261,31 +286,7 @@ export function buildScaInlineDiff(params: {
   }
 
   if (removedCount === 0) {
-    const fallbackOld = rawLines.map((line, idx): InlineDiffLine => ({
-      kind: "removed",
-      oldLineNumber: hasLineNumbers ? params.startLine + idx : null,
-      newLineNumber: null,
-      segments: [{ text: line }],
-    }));
-    const targetPrefix = metadataPackage ? `${metadataPackage}@` : `${rawLines[0]} → `;
-    return {
-      oldVersion: metadataVersion,
-      newVersion: fixedVersion,
-      removedCount: fallbackOld.length,
-      addedCount: 1,
-      modifiedCount: 0,
-      hasProposedPatch: true,
-      explanation: null,
-      lines: [
-        ...fallbackOld,
-        {
-          kind: "added",
-          oldLineNumber: null,
-          newLineNumber: hasLineNumbers ? params.startLine : null,
-          segments: [{ text: targetPrefix }, { text: fixedVersion, emphasized: true }],
-        },
-      ],
-    };
+    return buildModificationPreview(params.snippet, params.startLine);
   }
 
   return {
@@ -469,8 +470,7 @@ function extractSastReplacement(
  * When a concrete replacement snippet is available (OpenGrep `extra.fix`, `metadata.fix`,
  * fenced/backtick/colon-introduced code, or safe drop-in call replacement), emits both
  * red (`-`) and green (`+`) lines with intra-line character highlighting.
- * Otherwise emits the vulnerable lines flagged in red (`-`) alongside the textual guidance
- * so Snippet and Remediation still live in a single unified view without fabricating code.
+ * Otherwise marks the excerpt for modification (`~`) alongside the textual guidance.
  */
 export function buildSastInlineDiff(params: {
   snippet: string | null | undefined;
@@ -490,21 +490,7 @@ export function buildSastInlineDiff(params: {
   );
 
   if (!replacementLines || replacementLines.join("\n") === oldLines.join("\n")) {
-    return {
-      oldVersion: null,
-      newVersion: null,
-      removedCount: 0,
-      addedCount: 0,
-      modifiedCount: oldLines.length,
-      hasProposedPatch: false,
-      explanation,
-      lines: oldLines.map((line, idx) => ({
-        kind: "modify",
-        oldLineNumber: hasLineNumbers ? params.startLine + idx : null,
-        newLineNumber: null,
-        segments: [{ text: line }],
-      })),
-    };
+    return buildModificationPreview(rawSnippet, params.startLine, explanation);
   }
 
   // Keep shared leading & trailing context lines unchanged when multi-line snippets match

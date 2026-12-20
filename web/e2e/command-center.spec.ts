@@ -107,13 +107,20 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await page.getByTestId("filter-pillar-secrets").click();
   await expect(page.locator('[data-pillar="secrets"]')).toHaveCount(1);
 
-  // 5. Right-hand inspector: Secrets redaction guarantee, SCM link & ZERO raw secret anywhere in DOM!
+  // 5. Secrets are marked for modification without exposing the raw value.
   await expect(page.getByTestId("secrets-redaction-notice")).toBeVisible();
   await expect(page.getByTestId("inspector-scm-link")).toHaveAttribute(
     "href",
     "https://github.com/acme/payments-api/blob/9f3c2a1b0d4e5f6a7b8c9d0e1f2a3b4c5d6e7f80/deploy/prod.env#L14",
   );
-  await expect(page.getByTestId("inspector-snippet")).toContainText("REDACTED");
+  await expect(page.getByText("~ À modifier", { exact: true })).toBeVisible();
+  const secretSnippet = page.getByRole("region", { name: "Extrait à modifier (SECRETS)" });
+  const secretLine = secretSnippet.locator('[data-diff-kind="modify"]');
+  await expect(secretLine.getByText("~", { exact: true })).toBeVisible();
+  await expect(secretLine).toContainText("REDACTED");
+  await expect(
+    secretSnippet.locator('[data-diff-kind="removed"], [data-diff-kind="added"]'),
+  ).toHaveCount(0);
   await expect(page.getByTestId("alert-event-timeline")).toBeVisible();
 
   const domSnapshot = await page.evaluate(() => ({
@@ -262,7 +269,7 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
     "FAIL",
   );
   await expect(page.getByTestId("inspector-title")).toContainText("PR #184");
-  await expect(page.getByTestId("sast-modify-badge")).toContainText("~ À modifier");
+  await expect(page.getByText("~ À modifier", { exact: true })).toBeVisible();
   await expect(page.locator('[data-diff-kind="modify"]')).toHaveCount(1);
   await expect(page.locator('[data-diff-kind="removed"]')).toHaveCount(0);
 

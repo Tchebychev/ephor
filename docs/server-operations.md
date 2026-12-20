@@ -16,6 +16,8 @@ docker compose up --build
 
 Open `http://localhost:8080` and inspect internal Prometheus metrics at `http://127.0.0.1:9090/metrics`.
 
+In the alert inspector, `~ À modifier` marks an excerpt that needs a change when no replacement is shown. Proposed changes keep the `-` / `+` diff, and secret values remain masked.
+
 ### Kubernetes HA Production (Default Helm Chart Mode)
 
 The official Helm chart (`oci://ghcr.io/tchebychev/charts/ephor-server`) deploys **`mode: ha`** by default:
