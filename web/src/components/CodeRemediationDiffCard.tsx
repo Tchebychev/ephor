@@ -186,14 +186,20 @@ export function CodeRemediationDiffCard({
             </span>
 
             <span style={{ display: "inline-flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
-              <span className="cc-diff-stats">
-                {diff.removedCount > 0 && (
-                  <span className="cc-diff-stat-del">−{diff.removedCount}</span>
-                )}
-                {diff.addedCount > 0 && (
-                  <span className="cc-diff-stat-add">+{diff.addedCount}</span>
-                )}
-              </span>
+              {diff.hasProposedPatch ? (
+                <span className="cc-diff-stats">
+                  {diff.removedCount > 0 && (
+                    <span className="cc-diff-stat-del">−{diff.removedCount}</span>
+                  )}
+                  {diff.addedCount > 0 && (
+                    <span className="cc-diff-stat-add">+{diff.addedCount}</span>
+                  )}
+                </span>
+              ) : (
+                <span className="cc-diff-badge-modify" data-testid="sast-modify-badge">
+                  ~ À modifier
+                </span>
+              )}
               <ScmFileLink provider={alert.scm_provider} url={safeScmUrl} compact />
             </span>
           </div>
@@ -205,23 +211,35 @@ export function CodeRemediationDiffCard({
             aria-label={`Diff de remédiation ${alert.pillar.toUpperCase()}`}
           >
             {diff.lines.map((line, index) => {
-              const sign = line.kind === "removed" ? "-" : line.kind === "added" ? "+" : " ";
+              const sign =
+                line.kind === "removed"
+                  ? "-"
+                  : line.kind === "added"
+                    ? "+"
+                    : line.kind === "modify"
+                      ? "~"
+                      : " ";
+              const rowColsClass = !hasLineNumbers
+                ? "cc-diff-row-unnumbered"
+                : diff.hasProposedPatch
+                  ? "cc-diff-row-numbered"
+                  : "cc-diff-row-single-numbered";
               return (
                 <div
                   key={`${line.kind}-${index}`}
                   data-diff-kind={line.kind}
-                  className={`cc-diff-row cc-diff-row-${line.kind} ${
-                    hasLineNumbers ? "cc-diff-row-numbered" : "cc-diff-row-unnumbered"
-                  }`}
+                  className={`cc-diff-row cc-diff-row-${line.kind} ${rowColsClass}`}
                 >
                   {hasLineNumbers && (
                     <>
                       <span className="cc-diff-ln" aria-hidden="true">
                         {line.oldLineNumber ?? ""}
                       </span>
-                      <span className="cc-diff-ln" aria-hidden="true">
-                        {line.newLineNumber ?? ""}
-                      </span>
+                      {diff.hasProposedPatch && (
+                        <span className="cc-diff-ln" aria-hidden="true">
+                          {line.newLineNumber ?? ""}
+                        </span>
+                      )}
                     </>
                   )}
                   <span className="cc-diff-sign" aria-hidden="true">

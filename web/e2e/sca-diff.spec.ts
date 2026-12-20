@@ -158,7 +158,7 @@ test.describe("buildSastInlineDiff", () => {
     expect(diff!.lines[2].segments.find((s) => s.emphasized)?.text).toBe("json");
   });
 
-  test("flags vulnerable snippet in red without fabricating broken code for prose-only guidance", () => {
+  test("marks vulnerable snippet as modify (~) without fabricating broken code for prose-only guidance", () => {
     const diff = buildSastInlineDiff({
       snippet: "return eval(`(${expression})`);",
       startLine: 44,
@@ -166,9 +166,10 @@ test.describe("buildSastInlineDiff", () => {
       metadata: { cwe: "CWE-95" },
     });
     expect(diff!.hasProposedPatch).toBe(false);
-    expect(diff!.removedCount).toBe(1);
+    expect(diff!.removedCount).toBe(0);
     expect(diff!.addedCount).toBe(0);
+    expect(diff!.modifiedCount).toBe(1);
     expect(diff!.lines).toHaveLength(1);
-    expect(diff!.lines[0].kind).toBe("removed");
+    expect(diff!.lines[0].kind).toBe("modify");
   });
 });

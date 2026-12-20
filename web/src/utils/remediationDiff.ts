@@ -4,7 +4,7 @@ export interface DiffSegment {
 }
 
 export interface InlineDiffLine {
-  kind: "context" | "removed" | "added";
+  kind: "context" | "removed" | "added" | "modify";
   oldLineNumber: number | null;
   newLineNumber: number | null;
   segments: DiffSegment[];
@@ -15,6 +15,7 @@ export interface InlineDiffModel {
   newVersion: string | null;
   removedCount: number;
   addedCount: number;
+  modifiedCount: number;
   hasProposedPatch: boolean;
   explanation: string | null;
   lines: InlineDiffLine[];
@@ -184,6 +185,7 @@ export function buildScaInlineDiff(params: {
       newVersion: fixedVersion,
       removedCount: 1,
       addedCount: 1,
+      modifiedCount: 0,
       hasProposedPatch: true,
       explanation: null,
       lines: [
@@ -271,6 +273,7 @@ export function buildScaInlineDiff(params: {
       newVersion: fixedVersion,
       removedCount: fallbackOld.length,
       addedCount: 1,
+      modifiedCount: 0,
       hasProposedPatch: true,
       explanation: null,
       lines: [
@@ -290,6 +293,7 @@ export function buildScaInlineDiff(params: {
     newVersion: fixedVersion,
     removedCount,
     addedCount,
+    modifiedCount: 0,
     hasProposedPatch: true,
     explanation: null,
     lines: diffLines,
@@ -489,12 +493,13 @@ export function buildSastInlineDiff(params: {
     return {
       oldVersion: null,
       newVersion: null,
-      removedCount: oldLines.length,
+      removedCount: 0,
       addedCount: 0,
+      modifiedCount: oldLines.length,
       hasProposedPatch: false,
       explanation,
       lines: oldLines.map((line, idx) => ({
-        kind: "removed",
+        kind: "modify",
         oldLineNumber: hasLineNumbers ? params.startLine + idx : null,
         newLineNumber: null,
         segments: [{ text: line }],
@@ -593,6 +598,7 @@ export function buildSastInlineDiff(params: {
     newVersion: null,
     removedCount: removedSlice.length,
     addedCount: addedSlice.length,
+    modifiedCount: 0,
     hasProposedPatch: true,
     explanation,
     lines: diffLines,

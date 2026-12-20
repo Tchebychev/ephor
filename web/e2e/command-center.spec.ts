@@ -262,6 +262,9 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
     "FAIL",
   );
   await expect(page.getByTestId("inspector-title")).toContainText("PR #184");
+  await expect(page.getByTestId("sast-modify-badge")).toContainText("~ À modifier");
+  await expect(page.locator('[data-diff-kind="modify"]')).toHaveCount(1);
+  await expect(page.locator('[data-diff-kind="removed"]')).toHaveCount(0);
 
   // Logout clears HttpOnly session cleanly
   await page.getByTestId("logout-button").click();
