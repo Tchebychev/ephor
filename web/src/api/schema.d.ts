@@ -1229,6 +1229,10 @@ export interface components {
             reopened_count: number;
             /** @description Engine rule identifier. */
             rule_id: string;
+            /** @description Optional direct permalink to the finding's file and line range in the linked SCM repository. */
+            scm_file_url?: string | null;
+            /** @description Optional SCM provider associated with the owning project (`github` or `gitlab`). */
+            scm_provider?: string | null;
             /** @description Current finding severity. */
             severity: components["schemas"]["QualityGateSeverity"];
             /** @description Short code or manifest snippet (guaranteed server-redacted on `Secrets` findings). */

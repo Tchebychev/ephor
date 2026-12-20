@@ -27,7 +27,7 @@ import {
   roleSatisfies,
 } from "../types/domain";
 import { AlertStatusBadge, PillarBadge, SeverityBadge, triageLabel } from "./Badges";
-import { ScaRemediationDiffCard } from "./ScaRemediationDiffCard";
+import { CodeRemediationDiffCard, ScmFileLink } from "./CodeRemediationDiffCard";
 
 export interface AlertInspectorProps {
   me: AuthMeResponse;
@@ -248,6 +248,12 @@ export function AlertInspector({ me, organization, alertId }: AlertInspectorProp
       ? alert.reference_url
       : null;
 
+  const safeScmUrl =
+    alert.scm_file_url &&
+    (alert.scm_file_url.startsWith("https://") || alert.scm_file_url.startsWith("http://"))
+      ? alert.scm_file_url
+      : null;
+
   return (
     <aside
       data-testid="alert-inspector"
@@ -305,12 +311,16 @@ export function AlertInspector({ me, organization, alertId }: AlertInspectorProp
         </div>
       </div>
 
-      {/* SCA: unified inline git-diff combining Snippet + Remediation in one view */}
-      {alert.pillar === "sca" ? (
-        <ScaRemediationDiffCard alert={alert} safeRefUrl={safeRefUrl} />
+      {/* SCA & SAST: unified inline git-diff combining Snippet + Remediation in one view */}
+      {alert.pillar === "sca" || alert.pillar === "sast" ? (
+        <CodeRemediationDiffCard
+          alert={alert}
+          safeRefUrl={safeRefUrl}
+          safeScmUrl={safeScmUrl}
+        />
       ) : (
         <>
-          {/* Redacted Code / Manifest Snippet */}
+          {/* Redacted Secrets Snippet */}
           <section className="cc-card" data-testid="inspector-snippet-card">
             <div
               style={{
@@ -319,23 +329,27 @@ export function AlertInspector({ me, organization, alertId }: AlertInspectorProp
                 justifyContent: "space-between",
                 marginBottom: 8,
                 gap: 8,
+                flexWrap: "wrap",
               }}
             >
               <CardHeading>Extrait ({alert.engine})</CardHeading>
-              {alert.pillar === "secrets" && (
-                <span
-                  data-testid="secrets-redaction-notice"
-                  className="cc-badge"
-                  style={{
-                    background: "var(--pil-secrets-bg)",
-                    color: "var(--pil-secrets-fg)",
-                    borderColor: "var(--pil-secrets-bd)",
-                  }}
-                >
-                  <Lock size={11} />
-                  Secret masqué
-                </span>
-              )}
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                {alert.pillar === "secrets" && (
+                  <span
+                    data-testid="secrets-redaction-notice"
+                    className="cc-badge"
+                    style={{
+                      background: "var(--pil-secrets-bg)",
+                      color: "var(--pil-secrets-fg)",
+                      borderColor: "var(--pil-secrets-bd)",
+                    }}
+                  >
+                    <Lock size={11} />
+                    Secret masqué
+                  </span>
+                )}
+                <ScmFileLink provider={alert.scm_provider} url={safeScmUrl} />
+              </div>
             </div>
             {alert.pillar === "secrets" && (
               <div

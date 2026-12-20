@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { buildScaInlineDiff } from "../src/utils/scaDiff";
+import { buildSastInlineDiff, buildScaInlineDiff } from "../src/utils/remediationDiff";
 
 test.describe("buildScaInlineDiff", () => {
   test("preserves context lines and highlights exact version in poetry.lock snippet", () => {
@@ -95,5 +95,80 @@ test.describe("buildScaInlineDiff", () => {
       metadata: {},
     });
     expect(diff).toBeNull();
+  });
+});
+
+test.describe("buildSastInlineDiff", () => {
+  test("extracts colon-introduced parameterized query fix and highlights only changed inner args", () => {
+    const diff = buildSastInlineDiff({
+      snippet: `cursor.execute(f"SELECT id, total FROM invoices WHERE ref = '{customer_ref}'")`,
+      startLine: 47,
+      remediationSummary:
+        'Use parameterized queries: cursor.execute("SELECT id, total FROM invoices WHERE ref = %s", (customer_ref,))',
+      metadata: { cwe: "CWE-89" },
+    });
+
+    expect(diff).not.toBeNull();
+    expect(diff!.hasProposedPatch).toBe(true);
+    expect(diff!.removedCount).toBe(1);
+    expect(diff!.addedCount).toBe(1);
+    expect(diff!.explanation).toBe("Use parameterized queries");
+    expect(diff!.lines[0].kind).toBe("removed");
+    expect(diff!.lines[0].segments[0]).toEqual({ text: "cursor.execute(" });
+    expect(diff!.lines[1].kind).toBe("added");
+    expect(diff!.lines[1].segments[0]).toEqual({ text: "cursor.execute(" });
+  });
+
+  test("preserves assignment prefix for single-call replacement and swaps drop-in hashlib method", () => {
+    const yamlDiff = buildSastInlineDiff({
+      snippet: "cfg = yaml.load(stream, Loader=yaml.Loader)",
+      startLine: 95,
+      remediationSummary: "Utiliser yaml.safe_load(stream).",
+      metadata: {},
+    });
+    expect(yamlDiff!.hasProposedPatch).toBe(true);
+    const yamlAdded = yamlDiff!.lines.find((l) => l.kind === "added")!;
+    expect(yamlAdded.segments.map((s) => s.text).join("")).toBe("cfg = yaml.safe_load(stream)");
+
+    const hashDiff = buildSastInlineDiff({
+      snippet: "return hashlib.md5(payload).hexdigest()",
+      startLine: 18,
+      remediationSummary: "Migrer vers hashlib.sha256 ou blake2b.",
+      metadata: {},
+    });
+    expect(hashDiff!.hasProposedPatch).toBe(true);
+    const hashRemoved = hashDiff!.lines.find((l) => l.kind === "removed")!;
+    const hashAdded = hashDiff!.lines.find((l) => l.kind === "added")!;
+    expect(hashRemoved.segments.find((s) => s.emphasized)?.text).toBe("md5");
+    expect(hashAdded.segments.find((s) => s.emphasized)?.text).toBe("sha256");
+  });
+
+  test("handles multi-line OpenGrep autofix keeping shared context lines", () => {
+    const diff = buildSastInlineDiff({
+      snippet: "def load(raw):\n    return pickle.loads(raw)\n",
+      startLine: 10,
+      remediationSummary: "def load(raw):\n    return json.loads(raw)",
+      metadata: {},
+    });
+    expect(diff!.hasProposedPatch).toBe(true);
+    expect(diff!.lines[0]).toMatchObject({ kind: "context", oldLineNumber: 10, newLineNumber: 10 });
+    expect(diff!.lines[1].kind).toBe("removed");
+    expect(diff!.lines[2].kind).toBe("added");
+    expect(diff!.lines[1].segments.find((s) => s.emphasized)?.text).toBe("pickle");
+    expect(diff!.lines[2].segments.find((s) => s.emphasized)?.text).toBe("json");
+  });
+
+  test("flags vulnerable snippet in red without fabricating broken code for prose-only guidance", () => {
+    const diff = buildSastInlineDiff({
+      snippet: "return eval(`(${expression})`);",
+      startLine: 44,
+      remediationSummary: "Remplacer par un parseur d'expressions deterministe (AST).",
+      metadata: { cwe: "CWE-95" },
+    });
+    expect(diff!.hasProposedPatch).toBe(false);
+    expect(diff!.removedCount).toBe(1);
+    expect(diff!.addedCount).toBe(0);
+    expect(diff!.lines).toHaveLength(1);
+    expect(diff!.lines[0].kind).toBe("removed");
   });
 });

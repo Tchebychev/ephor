@@ -399,6 +399,12 @@ pub struct AlertDetailResponse {
     pub fixed_version: Option<String>,
     /// Optional external advisory or rule reference URL.
     pub reference_url: Option<String>,
+    /// Optional SCM provider associated with the owning project (`github` or `gitlab`).
+    #[serde(default)]
+    pub scm_provider: Option<String>,
+    /// Optional direct permalink to the finding's file and line range in the linked SCM repository.
+    #[serde(default)]
+    pub scm_file_url: Option<String>,
     /// Structured finding metadata (CVE, CWE, package, etc.).
     pub metadata: Value,
     /// Persistent presence state (`open`, `suppressed_in_code`, `fixed`).
@@ -664,7 +670,213 @@ pub async fn get_alert_detail(
     .await?;
 
     let events = fetch_alert_events(pool, alert_id).await?;
-    row.into_detail(events)
+    let scm_link = fetch_project_scm_link(pool, row.project_id).await?;
+    row.into_detail(events, scm_link.as_ref())
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct ProjectScmLinkRow {
+    subpath: Option<String>,
+    default_branch: String,
+    scm_provider: Option<String>,
+    scm_repo_full_name: Option<String>,
+    gh_repo_full_name: Option<String>,
+    gh_api_base_url: Option<String>,
+    gl_path_with_namespace: Option<String>,
+    gl_base_url: Option<String>,
+}
+
+async fn fetch_project_scm_link(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> ApiResult<Option<ProjectScmLinkRow>> {
+    let row: Option<ProjectScmLinkRow> = sqlx::query_as(
+        "SELECT p.subpath,
+                p.default_branch,
+                p.scm_provider,
+                p.scm_repo_full_name,
+                ghl.repo_full_name AS gh_repo_full_name,
+                ghi.api_base_url AS gh_api_base_url,
+                gll.path_with_namespace AS gl_path_with_namespace,
+                glc.base_url AS gl_base_url
+         FROM projects p
+         LEFT JOIN github_project_links ghl ON ghl.project_id = p.id
+         LEFT JOIN github_installations ghi ON ghi.id = ghl.installation_id
+         LEFT JOIN gitlab_project_links gll ON gll.project_id = p.id
+         LEFT JOIN gitlab_connections glc ON glc.id = gll.connection_id
+         WHERE p.id = $1",
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(row)
+}
+
+fn is_valid_http_base(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+fn github_api_to_web_base(api_base_url: &str) -> Option<String> {
+    let trimmed = api_base_url.trim().trim_end_matches('/');
+    if !is_valid_http_base(trimmed) {
+        return None;
+    }
+    if trimmed.eq_ignore_ascii_case("https://api.github.com") {
+        return Some("https://github.com".to_string());
+    }
+    if let Some(prefix) = trimmed.strip_suffix("/api/v3") {
+        if is_valid_http_base(prefix) {
+            return Some(prefix.trim_end_matches('/').to_string());
+        }
+    }
+    Some(trimmed.to_string())
+}
+
+fn gitlab_web_base(base_url: &str) -> Option<String> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if !is_valid_http_base(trimmed) {
+        return None;
+    }
+    if let Some(prefix) = trimmed.strip_suffix("/api/v4") {
+        if is_valid_http_base(prefix) {
+            return Some(prefix.trim_end_matches('/').to_string());
+        }
+    }
+    Some(trimmed.to_string())
+}
+
+fn is_git_commit_sha(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    (7..=40).contains(&trimmed.len()) && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn encode_url_path_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.as_bytes() {
+        let is_unreserved =
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
+        if is_unreserved {
+            out.push(char::from(*byte));
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+fn encode_slash_delimited(path: &str) -> Option<String> {
+    let mut encoded = Vec::new();
+    for raw_seg in path.replace('\\', "/").split('/') {
+        let seg = raw_seg.trim();
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return None;
+        }
+        encoded.push(encode_url_path_segment(seg));
+    }
+    (!encoded.is_empty()).then(|| encoded.join("/"))
+}
+
+fn join_repo_file_path(subpath: Option<&str>, file_path: &str) -> Option<String> {
+    let normalized_file = file_path
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_string();
+    let combined = match subpath
+        .map(|s| s.replace('\\', "/"))
+        .map(|s| s.trim_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+    {
+        Some(sub) => {
+            if normalized_file == sub || normalized_file.starts_with(&format!("{sub}/")) {
+                normalized_file
+            } else if normalized_file.is_empty() {
+                sub
+            } else {
+                format!("{sub}/{normalized_file}")
+            }
+        }
+        None => normalized_file,
+    };
+    encode_slash_delimited(&combined)
+}
+
+fn resolve_scm_file_link(
+    link: &ProjectScmLinkRow,
+    file_path: &str,
+    start_line: i32,
+    end_line: Option<i32>,
+    last_seen_commit: &str,
+    tracked_branch_name: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let target: Option<(&'static str, String, &str)> =
+        if let (Some(repo), Some(api_base)) = (&link.gh_repo_full_name, &link.gh_api_base_url) {
+            github_api_to_web_base(api_base).map(|base| ("github", base, repo.as_str()))
+        } else if let (Some(path_ns), Some(base_url)) =
+            (&link.gl_path_with_namespace, &link.gl_base_url)
+        {
+            gitlab_web_base(base_url).map(|base| ("gitlab", base, path_ns.as_str()))
+        } else if let (Some(provider), Some(repo)) = (
+            link.scm_provider.as_deref(),
+            link.scm_repo_full_name.as_deref(),
+        ) {
+            match provider.trim().to_ascii_lowercase().as_str() {
+                "github" => Some(("github", "https://github.com".to_string(), repo)),
+                "gitlab" => Some(("gitlab", "https://gitlab.com".to_string(), repo)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+    let Some((provider, web_base, repo_path)) = target else {
+        return (None, None);
+    };
+
+    let Some(encoded_repo) = encode_slash_delimited(repo_path) else {
+        return (Some(provider.to_string()), None);
+    };
+
+    let raw_ref = if is_git_commit_sha(last_seen_commit) {
+        last_seen_commit.trim()
+    } else if let Some(branch) = tracked_branch_name.map(str::trim).filter(|b| !b.is_empty()) {
+        branch
+    } else {
+        link.default_branch.trim()
+    };
+    let Some(encoded_ref) = encode_slash_delimited(raw_ref) else {
+        return (Some(provider.to_string()), None);
+    };
+
+    let Some(encoded_file) = join_repo_file_path(link.subpath.as_deref(), file_path) else {
+        return (Some(provider.to_string()), None);
+    };
+
+    let line_anchor = if start_line > 0 {
+        let valid_end = end_line.filter(|&e| e > start_line);
+        match (provider, valid_end) {
+            ("github", Some(end)) => format!("#L{start_line}-L{end}"),
+            ("gitlab", Some(end)) => format!("#L{start_line}-{end}"),
+            (_, _) => format!("#L{start_line}"),
+        }
+    } else {
+        String::new()
+    };
+
+    let blob_prefix = if provider == "gitlab" {
+        "/-/blob"
+    } else {
+        "/blob"
+    };
+
+    let url =
+        format!("{web_base}/{encoded_repo}{blob_prefix}/{encoded_ref}/{encoded_file}{line_anchor}");
+    (Some(provider.to_string()), Some(url))
 }
 
 async fn fetch_alert_joined_by_id(
@@ -1234,8 +1446,22 @@ impl AlertJoinedRow {
         })
     }
 
-    fn into_detail(self, events: Vec<AlertEventResponse>) -> ApiResult<AlertDetailResponse> {
+    fn into_detail(
+        self,
+        events: Vec<AlertEventResponse>,
+        scm_link: Option<&ProjectScmLinkRow>,
+    ) -> ApiResult<AlertDetailResponse> {
         let meta = self.parse_shared()?;
+        let (scm_provider, scm_file_url) = scm_link.map_or((None, None), |link| {
+            resolve_scm_file_link(
+                link,
+                &self.file_path,
+                self.start_line,
+                self.end_line,
+                &self.last_seen_commit,
+                self.tracked_branch_name.as_deref(),
+            )
+        });
 
         Ok(AlertDetailResponse {
             id: self.id,
@@ -1263,6 +1489,8 @@ impl AlertJoinedRow {
             remediation_summary: self.remediation_summary,
             fixed_version: self.fixed_version,
             reference_url: self.reference_url,
+            scm_provider,
+            scm_file_url,
             metadata: self.metadata_json,
             presence: meta.presence,
             bucket: meta.bucket,
@@ -2127,4 +2355,111 @@ pub async fn expire_accepted_risk_decisions(pool: &PgPool) -> ServerResult<Expir
 
     tx.commit().await?;
     Ok(summary)
+}
+
+#[cfg(test)]
+mod scm_link_tests {
+    use super::*;
+
+    fn base_link() -> ProjectScmLinkRow {
+        ProjectScmLinkRow {
+            subpath: None,
+            default_branch: "main".to_string(),
+            scm_provider: None,
+            scm_repo_full_name: None,
+            gh_repo_full_name: None,
+            gh_api_base_url: None,
+            gl_path_with_namespace: None,
+            gl_base_url: None,
+        }
+    }
+
+    #[test]
+    fn builds_github_and_ghes_blob_permalinks_with_line_range_and_subpath() {
+        let mut gh = base_link();
+        gh.gh_repo_full_name = Some("acme/payments-api".to_string());
+        gh.gh_api_base_url = Some("https://api.github.com".to_string());
+        gh.subpath = Some("services/billing".to_string());
+
+        let (provider, url) = resolve_scm_file_link(
+            &gh,
+            "src/invoices.py",
+            47,
+            Some(52),
+            "abcdef1234567890",
+            Some("main"),
+        );
+        assert_eq!(provider.as_deref(), Some("github"));
+        assert_eq!(
+            url.as_deref(),
+            Some("https://github.com/acme/payments-api/blob/abcdef1234567890/services/billing/src/invoices.py#L47-L52")
+        );
+
+        let mut ghes = base_link();
+        ghes.gh_repo_full_name = Some("corp/core".to_string());
+        ghes.gh_api_base_url = Some("https://ghe.corp.internal/api/v3/".to_string());
+        let (provider, url) = resolve_scm_file_link(
+            &ghes,
+            "cmd/server.go",
+            12,
+            Some(12),
+            "unknown",
+            Some("release/1.0"),
+        );
+        assert_eq!(provider.as_deref(), Some("github"));
+        assert_eq!(
+            url.as_deref(),
+            Some("https://ghe.corp.internal/corp/core/blob/release/1.0/cmd/server.go#L12")
+        );
+    }
+
+    #[test]
+    fn builds_gitlab_self_managed_and_project_fallback_permalinks() {
+        let mut gl = base_link();
+        gl.gl_path_with_namespace = Some("acme/platform/ledger".to_string());
+        gl.gl_base_url = Some("https://gitlab.corp.local/".to_string());
+
+        let (provider, url) = resolve_scm_file_link(
+            &gl,
+            "src/handler file.rs",
+            20,
+            Some(25),
+            "1234567",
+            Some("main"),
+        );
+        assert_eq!(provider.as_deref(), Some("gitlab"));
+        assert_eq!(
+            url.as_deref(),
+            Some("https://gitlab.corp.local/acme/platform/ledger/-/blob/1234567/src/handler%20file.rs#L20-25")
+        );
+
+        // Fallback via projects.scm_provider + projects.scm_repo_full_name without an app link
+        let mut fallback = base_link();
+        fallback.scm_provider = Some("github".to_string());
+        fallback.scm_repo_full_name = Some("acme/web".to_string());
+        let (provider, url) =
+            resolve_scm_file_link(&fallback, "package-lock.json", 1482, None, "main", None);
+        assert_eq!(provider.as_deref(), Some("github"));
+        assert_eq!(
+            url.as_deref(),
+            Some("https://github.com/acme/web/blob/main/package-lock.json#L1482")
+        );
+    }
+
+    #[test]
+    fn rejects_path_traversal_and_unlinked_projects() {
+        let unlinked = base_link();
+        assert_eq!(
+            resolve_scm_file_link(&unlinked, "src/a.py", 1, None, "abcdef1", Some("main")),
+            (None, None)
+        );
+
+        let mut gh = base_link();
+        gh.scm_provider = Some("github".to_string());
+        gh.scm_repo_full_name = Some("acme/web".to_string());
+        assert_eq!(
+            resolve_scm_file_link(&gh, "../etc/passwd", 1, None, "abcdef1", Some("main")),
+            (Some("github".to_string()), None)
+        );
+    }
 }

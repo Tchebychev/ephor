@@ -547,6 +547,18 @@ export async function startE2eServer(): Promise<E2eServerContext> {
       auth,
       rawSecretValue,
     );
+
+    // Bind project to a GitHub repository so AlertDetailResponse exposes direct SCM file permalinks
+    const seedDb = new PgClient({ connectionString: dbUrl });
+    await seedDb.connect();
+    try {
+      await seedDb.query(
+        "UPDATE projects SET scm_provider = 'github', scm_repo_full_name = 'acme/payments-api' WHERE slug = $1",
+        [projectSlug],
+      );
+    } finally {
+      await seedDb.end();
+    }
   } catch (err) {
     if (child && !child.killed) {
       child.kill();

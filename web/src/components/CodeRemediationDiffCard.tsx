@@ -2,11 +2,57 @@ import { useMemo } from "react";
 import { ExternalLink, GitCompareArrows, Wrench } from "lucide-react";
 
 import type { AlertDetailResponse } from "../types/domain";
-import { buildScaInlineDiff } from "../utils/scaDiff";
+import { buildSastInlineDiff, buildScaInlineDiff } from "../utils/remediationDiff";
 
-export interface ScaRemediationDiffCardProps {
+export interface CodeRemediationDiffCardProps {
   alert: AlertDetailResponse;
   safeRefUrl: string | null;
+  safeScmUrl: string | null;
+}
+
+export function scmProviderLabel(provider: string | null | undefined): string {
+  switch (provider?.toLowerCase()) {
+    case "github":
+      return "GitHub";
+    case "gitlab":
+      return "GitLab";
+    default:
+      return "SCM";
+  }
+}
+
+export function ScmFileLink({
+  provider,
+  url,
+  compact = false,
+}: {
+  provider: string | null | undefined;
+  url: string | null;
+  compact?: boolean;
+}) {
+  if (!url) return null;
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      data-testid="inspector-scm-link"
+      className={compact ? "cc-diff-scm-link" : "cc-btn"}
+      style={
+        compact
+          ? undefined
+          : {
+              padding: "3px 8px",
+              fontSize: 11,
+              textDecoration: "none",
+            }
+      }
+      title={`Ouvrir le fichier dans ${scmProviderLabel(provider)}`}
+    >
+      <span>Voir sur {scmProviderLabel(provider)}</span>
+      <ExternalLink size={11} />
+    </a>
+  );
 }
 
 function formatFallbackSnippet(snippet: string, startLine: number): string {
@@ -18,21 +64,50 @@ function formatFallbackSnippet(snippet: string, startLine: number): string {
     .join("\n");
 }
 
-export function ScaRemediationDiffCard({ alert, safeRefUrl }: ScaRemediationDiffCardProps) {
-  const diff = useMemo(
-    () =>
-      buildScaInlineDiff({
+export function CodeRemediationDiffCard({
+  alert,
+  safeRefUrl,
+  safeScmUrl,
+}: CodeRemediationDiffCardProps) {
+  const diff = useMemo(() => {
+    if (alert.pillar === "sca") {
+      return buildScaInlineDiff({
         snippet: alert.snippet,
         startLine: alert.start_line,
         fixedVersion: alert.fixed_version,
         metadata: alert.metadata,
-      }),
-    [alert.snippet, alert.start_line, alert.fixed_version, alert.metadata],
-  );
+      });
+    }
+    return buildSastInlineDiff({
+      snippet: alert.snippet,
+      startLine: alert.start_line,
+      remediationSummary: alert.remediation_summary,
+      metadata: alert.metadata,
+    });
+  }, [
+    alert.pillar,
+    alert.snippet,
+    alert.start_line,
+    alert.fixed_version,
+    alert.remediation_summary,
+    alert.metadata,
+  ]);
 
   const hasLineNumbers = Boolean(
     diff?.lines.some((line) => line.oldLineNumber !== null || line.newLineNumber !== null),
   );
+
+  const guidanceText =
+    alert.pillar === "sast"
+      ? (diff?.explanation ?? alert.remediation_summary ?? alert.message)
+      : (alert.remediation_summary || alert.message);
+
+  const lineRangeSuffix =
+    alert.start_line > 0
+      ? alert.end_line && alert.end_line > alert.start_line
+        ? `:${alert.start_line}-${alert.end_line}`
+        : `:${alert.start_line}`
+      : "";
 
   return (
     <section className="cc-card" data-testid="inspector-remediation-card">
@@ -63,25 +138,33 @@ export function ScaRemediationDiffCard({ alert, safeRefUrl }: ScaRemediationDiff
           Extrait &amp; Remédiation ({alert.engine})
         </h3>
 
-        {alert.fixed_version && (
-          <span
-            data-testid="inspector-fixed-version"
-            className="cc-badge font-mono"
-            style={{
-              background: "var(--st-fixed-bg)",
-              color: "var(--st-fixed-fg)",
-            }}
-          >
-            {diff?.oldVersion
-              ? `${diff.oldVersion} → ${alert.fixed_version}`
-              : `Fix : ${alert.fixed_version}`}
-          </span>
-        )}
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          {alert.fixed_version && (
+            <span
+              data-testid="inspector-fixed-version"
+              className="cc-badge font-mono"
+              style={{
+                background: "var(--st-fixed-bg)",
+                color: "var(--st-fixed-fg)",
+              }}
+            >
+              {diff?.oldVersion
+                ? `${diff.oldVersion} → ${alert.fixed_version}`
+                : `Fix : ${alert.fixed_version}`}
+            </span>
+          )}
+          {!diff && safeScmUrl && (
+            <ScmFileLink provider={alert.scm_provider} url={safeScmUrl} />
+          )}
+        </div>
       </div>
 
       {/* Unified Git-style Inline Diff (removed in red, added in green) */}
       {diff ? (
-        <div className="cc-diff" data-testid="sca-inline-diff">
+        <div
+          className="cc-diff"
+          data-testid={alert.pillar === "sca" ? "sca-inline-diff" : "sast-inline-diff"}
+        >
           <div className="cc-diff-header font-mono">
             <span
               style={{
@@ -93,17 +176,25 @@ export function ScaRemediationDiffCard({ alert, safeRefUrl }: ScaRemediationDiff
                 textOverflow: "ellipsis",
                 whiteSpace: "nowrap",
               }}
-              title={alert.file_path}
+              title={`${alert.file_path}${lineRangeSuffix}`}
             >
               <GitCompareArrows size={12} style={{ flexShrink: 0, color: "#94a3b8" }} />
-              <span>
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
                 {alert.file_path}
-                {alert.start_line > 0 ? `:${alert.start_line}` : ""}
+                {lineRangeSuffix}
               </span>
             </span>
-            <span className="cc-diff-stats">
-              <span className="cc-diff-stat-del">−{diff.removedCount}</span>
-              <span className="cc-diff-stat-add">+{diff.addedCount}</span>
+
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
+              <span className="cc-diff-stats">
+                {diff.removedCount > 0 && (
+                  <span className="cc-diff-stat-del">−{diff.removedCount}</span>
+                )}
+                {diff.addedCount > 0 && (
+                  <span className="cc-diff-stat-add">+{diff.addedCount}</span>
+                )}
+              </span>
+              <ScmFileLink provider={alert.scm_provider} url={safeScmUrl} compact />
             </span>
           </div>
 
@@ -111,7 +202,7 @@ export function ScaRemediationDiffCard({ alert, safeRefUrl }: ScaRemediationDiff
             className="cc-diff-body font-mono"
             data-testid="inspector-snippet"
             role="region"
-            aria-label="Diff de remédiation SCA"
+            aria-label={`Diff de remédiation ${alert.pillar.toUpperCase()}`}
           >
             {diff.lines.map((line, index) => {
               const sign = line.kind === "removed" ? "-" : line.kind === "added" ? "+" : " ";
@@ -165,18 +256,20 @@ export function ScaRemediationDiffCard({ alert, safeRefUrl }: ScaRemediationDiff
         </pre>
       ) : null}
 
-      <div
-        style={{
-          marginTop: 10,
-          fontSize: 12.5,
-          lineHeight: 1.5,
-          color: "var(--text-secondary)",
-        }}
-      >
-        {alert.remediation_summary || alert.message}
-      </div>
+      {guidanceText && (
+        <div
+          style={{
+            marginTop: 10,
+            fontSize: 12.5,
+            lineHeight: 1.5,
+            color: "var(--text-secondary)",
+          }}
+        >
+          {guidanceText}
+        </div>
+      )}
 
-      {!alert.fixed_version && (
+      {alert.pillar === "sca" && !alert.fixed_version && (
         <div style={{ marginTop: 6, fontSize: 11.5, color: "var(--text-dim)" }}>
           Aucune version corrigée n&apos;est encore publiée pour générer un diff automatique.
         </div>
