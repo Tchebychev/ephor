@@ -2508,6 +2508,11 @@ export interface components {
              * @description Creation timestamp (UTC).
              */
             created_at: string;
+            /**
+             * Format: int64
+             * @description Exact count of active `critical` tracked-branch alerts on this project.
+             */
+            critical_alerts_count?: number;
             /** @description Default tracked Git branch name. */
             default_branch: string;
             /** @description Effective Quality Gate minimum severity resolved from project override or organization default. */
@@ -2519,6 +2524,11 @@ export interface components {
             id: string;
             /** @description Human-readable display name. */
             name: string;
+            /**
+             * Format: int64
+             * @description Exact count of active (`open`, untriaged, non-suppressed) tracked-branch alerts on this project.
+             */
+            open_alerts_count?: number;
             /**
              * Format: uuid
              * @description Owning organization identifier.

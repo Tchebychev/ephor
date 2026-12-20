@@ -1,5 +1,7 @@
 //! `Project` CRUD, default `TrackedBranch`, Quality Gate override, and direct project membership routes.
 
+use std::collections::HashMap;
+
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -93,6 +95,12 @@ pub struct ProjectResponse {
     pub scm_repo_full_name: Option<String>,
     /// Configured `TrackedBranch` entries for this project.
     pub tracked_branches: Vec<TrackedBranch>,
+    /// Exact count of active (`open`, untriaged, non-suppressed) tracked-branch alerts on this project.
+    #[serde(default)]
+    pub open_alerts_count: i64,
+    /// Exact count of active `critical` tracked-branch alerts on this project.
+    #[serde(default)]
+    pub critical_alerts_count: i64,
     /// Creation timestamp (UTC).
     pub created_at: DateTime<Utc>,
     /// Last modification timestamp (UTC).
@@ -169,42 +177,117 @@ pub async fn find_project(
     row.ok_or_else(|| ApiError::not_found(format!("project '{project_ref}' not found")))
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct ProjectAlertCountsRow {
+    project_id: Uuid,
+    open_alerts_count: i64,
+    critical_alerts_count: i64,
+}
+
+pub(crate) async fn hydrate_projects(
+    pool: &PgPool,
+    org: &Organization,
+    rows: Vec<ProjectRow>,
+) -> ApiResult<Vec<ProjectResponse>> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let project_ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+
+    let all_branches: Vec<TrackedBranch> = sqlx::query_as(
+        "SELECT id, project_id, name, is_default, created_at, updated_at
+         FROM tracked_branches
+         WHERE project_id = ANY($1)
+         ORDER BY project_id, is_default DESC, name ASC",
+    )
+    .bind(&project_ids)
+    .fetch_all(pool)
+    .await?;
+
+    let mut branches_by_project: HashMap<Uuid, Vec<TrackedBranch>> =
+        HashMap::with_capacity(rows.len());
+    for branch in all_branches {
+        branches_by_project
+            .entry(branch.project_id)
+            .or_default()
+            .push(branch);
+    }
+
+    let count_rows: Vec<ProjectAlertCountsRow> = sqlx::query_as(
+        "SELECT
+            a.project_id,
+            COUNT(*) AS open_alerts_count,
+            COUNT(*) FILTER (WHERE a.severity = 'critical') AS critical_alerts_count
+         FROM alerts a
+         LEFT JOIN triage_decisions td
+             ON td.project_id = a.project_id
+            AND td.fingerprint = a.fingerprint
+            AND td.is_active = TRUE
+            AND (td.expires_at IS NULL OR td.expires_at > now())
+         WHERE a.project_id = ANY($1)
+           AND a.tracked_branch_id IS NOT NULL
+           AND a.pr_number IS NULL
+           AND a.presence = 'open'
+           AND td.id IS NULL
+         GROUP BY a.project_id",
+    )
+    .bind(&project_ids)
+    .fetch_all(pool)
+    .await?;
+
+    let counts_by_project: HashMap<Uuid, (i64, i64)> = count_rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.project_id,
+                (row.open_alerts_count, row.critical_alerts_count),
+            )
+        })
+        .collect();
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let effective_qg = row
+            .quality_gate_min_severity
+            .clone()
+            .unwrap_or_else(|| org.quality_gate_min_severity.clone());
+        let branches = branches_by_project.remove(&row.id).unwrap_or_default();
+        let (open_alerts_count, critical_alerts_count) =
+            counts_by_project.get(&row.id).copied().unwrap_or((0, 0));
+
+        out.push(ProjectResponse {
+            id: row.id,
+            organization_id: row.organization_id,
+            slug: row.slug,
+            name: row.name,
+            subpath: row.subpath,
+            default_branch: row.default_branch,
+            quality_gate_min_severity: row.quality_gate_min_severity,
+            effective_quality_gate_min_severity: effective_qg,
+            scm_provider: row.scm_provider,
+            scm_external_repo_id: row.scm_external_repo_id,
+            scm_repo_full_name: row.scm_repo_full_name,
+            tracked_branches: branches,
+            open_alerts_count,
+            critical_alerts_count,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        });
+    }
+
+    Ok(out)
+}
+
 pub(crate) async fn hydrate_project(
     pool: &PgPool,
     org: &Organization,
     row: ProjectRow,
 ) -> ApiResult<ProjectResponse> {
-    let branches: Vec<TrackedBranch> = sqlx::query_as(
-        "SELECT id, project_id, name, is_default, created_at, updated_at
-         FROM tracked_branches
-         WHERE project_id = $1
-         ORDER BY is_default DESC, name ASC",
-    )
-    .bind(row.id)
-    .fetch_all(pool)
-    .await?;
-
-    let effective_qg = row
-        .quality_gate_min_severity
-        .clone()
-        .unwrap_or_else(|| org.quality_gate_min_severity.clone());
-
-    Ok(ProjectResponse {
-        id: row.id,
-        organization_id: row.organization_id,
-        slug: row.slug,
-        name: row.name,
-        subpath: row.subpath,
-        default_branch: row.default_branch,
-        quality_gate_min_severity: row.quality_gate_min_severity,
-        effective_quality_gate_min_severity: effective_qg,
-        scm_provider: row.scm_provider,
-        scm_external_repo_id: row.scm_external_repo_id,
-        scm_repo_full_name: row.scm_repo_full_name,
-        tracked_branches: branches,
-        created_at: row.created_at,
-        updated_at: row.updated_at,
-    })
+    let mut hydrated = hydrate_projects(pool, org, vec![row]).await?;
+    hydrated
+        .pop()
+        .ok_or_else(|| ApiError::internal("failed to hydrate project"))
 }
 
 /// Lists all `Project`s inside `org` where the caller holds an effective role (`>= Viewer`).
@@ -264,10 +347,7 @@ pub async fn list_projects(
         .await?
     };
 
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        out.push(hydrate_project(&state.pool, &org, row).await?);
-    }
+    let out = hydrate_projects(&state.pool, &org, rows).await?;
     Ok(Json(out))
 }
 

@@ -146,31 +146,29 @@ export function App() {
 
   const projects = projectsQuery.data ?? [];
 
-  // Org-wide open alerts summary powers left-rail risk dots & open counts across projects.
-  const projectRisksQuery = useQuery({
-    queryKey: ["project-risks", selectedOrg?.slug],
+  // Lightweight count-only query (limit=1) so LeftRail bucket counts remain accurate on AdminPage.
+  const adminBucketCountsQuery = useQuery({
+    queryKey: ["admin-bucket-counts", selectedOrg?.slug],
     queryFn: () =>
       api.listOrgAlerts(selectedOrg!.slug, {
         bucket: "open",
-        limit: 200,
+        limit: 1,
         offset: 0,
       }),
-    enabled: Boolean(me && selectedOrg),
+    enabled: Boolean(me && selectedOrg && activeView.kind === "admin"),
   });
 
+  // Exact PostgreSQL-aggregated open & critical counts returned directly by GET /projects.
   const projectRisks = useMemo<Record<string, ProjectRiskSummary>>(() => {
     const map: Record<string, ProjectRiskSummary> = {};
     for (const proj of projects) {
-      map[proj.slug] = { openCount: 0, hasCritical: false };
-    }
-    for (const alert of projectRisksQuery.data?.items ?? []) {
-      const prev = map[alert.project_slug] ?? { openCount: 0, hasCritical: false };
-      prev.openCount += 1;
-      if (alert.severity === "critical") prev.hasCritical = true;
-      map[alert.project_slug] = prev;
+      map[proj.slug] = {
+        openCount: proj.open_alerts_count ?? 0,
+        hasCritical: (proj.critical_alerts_count ?? 0) > 0,
+      };
     }
     return map;
-  }, [projects, projectRisksQuery.data]);
+  }, [projects]);
 
   function handleNavigate(view: AppView) {
     setActiveView(view);
@@ -308,7 +306,7 @@ export function App() {
         onChangeScope={handleChangeScope}
         bucket={bucket}
         onSelectBucket={setBucket}
-        bucketCounts={projectRisksQuery.data?.bucket_counts ?? EMPTY_COUNTS}
+        bucketCounts={adminBucketCountsQuery.data?.bucket_counts ?? EMPTY_COUNTS}
         tabId={activeView.tabId}
         onNavigate={handleNavigate}
         theme={theme}

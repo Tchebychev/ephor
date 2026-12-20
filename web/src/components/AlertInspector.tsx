@@ -126,7 +126,7 @@ export function AlertInspector({ me, organization, alertId }: AlertInspectorProp
     onSuccess: (updated) => {
       queryClient.setQueryData(["alert-detail", updated.id], updated);
       void queryClient.invalidateQueries({ queryKey: ["alerts"] });
-      void queryClient.invalidateQueries({ queryKey: ["project-risks"] });
+      void queryClient.invalidateQueries({ queryKey: ["projects"] });
       setValidationError(null);
     },
     onError: (err) => {
@@ -140,7 +140,7 @@ export function AlertInspector({ me, organization, alertId }: AlertInspectorProp
     onSuccess: (updated) => {
       queryClient.setQueryData(["alert-detail", updated.id], updated);
       void queryClient.invalidateQueries({ queryKey: ["alerts"] });
-      void queryClient.invalidateQueries({ queryKey: ["project-risks"] });
+      void queryClient.invalidateQueries({ queryKey: ["projects"] });
       setReason("");
       setValidationError(null);
     },

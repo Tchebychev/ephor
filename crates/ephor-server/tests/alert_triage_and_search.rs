@@ -1567,6 +1567,181 @@ async fn suppressed_in_code_and_ui_triage_coexist_nondestructively() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
+async fn list_projects_returns_exact_sql_aggregated_open_and_critical_counts() {
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        run_worker: true,
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login_as(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+    create_project(&client, base, &admin, "proj-risk", "Risk Project").await;
+    create_project(&client, base, &admin, "proj-clean", "Clean Project").await;
+    let token = create_org_token(&client, base, &admin, "proj-counts-token").await;
+
+    let crit = make_finding(
+        Pillar::Sast,
+        "sast.py.sqli",
+        "SQL injection",
+        "src/db.py",
+        Severity::Critical,
+        "fp-proj-count-crit-01",
+        Some("cursor.execute(f\"{u}\")"),
+        None,
+        vec![],
+    );
+    let high = make_finding(
+        Pillar::Sca,
+        "GHSA-test-1",
+        "Vulnerable urllib3",
+        "poetry.lock",
+        Severity::High,
+        "fp-proj-count-high-02",
+        Some("urllib3==2.2.3"),
+        Some("2.3.1"),
+        vec![],
+    );
+    let supp = make_finding(
+        Pillar::Sast,
+        "sast.py.exec",
+        "Dynamic exec",
+        "src/run.py",
+        Severity::Critical,
+        "fp-proj-count-supp-03",
+        Some("exec(cmd)"),
+        None,
+        vec![],
+    );
+    let report = build_report(
+        vec![crit, high],
+        vec![SuppressedFinding {
+            finding: supp,
+            source: SuppressionSource::Inline,
+            reason: "verified safe".to_string(),
+        }],
+        &[Pillar::Sast, Pillar::Sca],
+    );
+    ingest_and_wait(
+        &client,
+        base,
+        &token,
+        "proj-risk",
+        "commit-risk-1",
+        "main",
+        None,
+        &report,
+    )
+    .await;
+
+    // PR-delta finding must NOT inflate TrackedBranch project counts
+    let pr_only = make_finding(
+        Pillar::Sast,
+        "sast.py.pr-only",
+        "PR eval",
+        "src/pr.py",
+        Severity::Critical,
+        "fp-proj-count-pr-04",
+        Some("eval(x)"),
+        None,
+        vec![],
+    );
+    let pr_report = build_report(vec![pr_only], vec![], &[Pillar::Sast]);
+    ingest_and_wait(
+        &client,
+        base,
+        &token,
+        "proj-clean",
+        "commit-pr-1",
+        "refs/pull/9/merge",
+        Some(9),
+        &pr_report,
+    )
+    .await;
+
+    let projects: Vec<Value> = client
+        .get(format!("{base}/api/v1/organizations/default/projects"))
+        .header(COOKIE, &admin.cookie)
+        .send()
+        .await
+        .expect("list projects")
+        .error_for_status()
+        .expect("200")
+        .json()
+        .await
+        .expect("json");
+    let risk = projects
+        .iter()
+        .find(|p| p["slug"] == "proj-risk")
+        .expect("proj-risk");
+    let clean = projects
+        .iter()
+        .find(|p| p["slug"] == "proj-clean")
+        .expect("proj-clean");
+    assert_eq!(risk["open_alerts_count"], 2);
+    assert_eq!(risk["critical_alerts_count"], 1);
+    assert_eq!(clean["open_alerts_count"], 0);
+    assert_eq!(clean["critical_alerts_count"], 0);
+
+    // Triaging the critical alert decrements BOTH open_alerts_count and critical_alerts_count!
+    let alerts: Value = client
+        .get(format!(
+            "{base}/api/v1/projects/default/proj-risk/alerts?severity=critical"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .send()
+        .await
+        .expect("crit alert")
+        .error_for_status()
+        .expect("200")
+        .json()
+        .await
+        .expect("json");
+    let crit_id = alerts["items"][0]["id"].as_str().expect("crit id");
+    client
+        .post(format!("{base}/api/v1/alerts/{crit_id}/triage"))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "decision": "false_positive",
+            "reason": "static query",
+        }))
+        .send()
+        .await
+        .expect("triage crit")
+        .error_for_status()
+        .expect("200");
+
+    let projects_after: Vec<Value> = client
+        .get(format!("{base}/api/v1/organizations/default/projects"))
+        .header(COOKIE, &admin.cookie)
+        .send()
+        .await
+        .expect("list projects after")
+        .error_for_status()
+        .expect("200")
+        .json()
+        .await
+        .expect("json");
+    let risk_after = projects_after
+        .iter()
+        .find(|p| p["slug"] == "proj-risk")
+        .expect("proj-risk after");
+    assert_eq!(risk_after["open_alerts_count"], 1);
+    assert_eq!(risk_after["critical_alerts_count"], 0);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn accepted_risk_expiration_returns_alert_to_open_flips_pr_quality_gate_and_is_concurrency_safe(
 ) {
     use ephor_server::ingestion::register_ingestion_handlers;
