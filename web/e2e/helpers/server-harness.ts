@@ -563,6 +563,11 @@ export async function startE2eServer(): Promise<E2eServerContext> {
       ],
       {
         cwd: repoRoot,
+        env: {
+          ...process.env,
+          EPHOR_ENCRYPTION_KEY: crypto.randomBytes(32).toString("base64"),
+          EPHOR_ENCRYPTION_KEYS: "",
+        },
         stdio: ["ignore", "pipe", "pipe"],
       },
     );

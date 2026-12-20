@@ -138,7 +138,7 @@ export const ADMIN_TABS: AdminTabDefinition[] = [
     label: "API Tokens",
     shortLabel: "API Tokens",
     icon: KeyRound,
-    minRole: "security_lead",
+    minRole: "viewer",
     component: ApiTokensTab,
   },
   // 4. Automatisations & Audit

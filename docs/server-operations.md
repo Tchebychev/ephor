@@ -20,6 +20,20 @@ Select an alert to open its detail panel. Close it with **×** or press **Escape
 
 In the alert inspector, `~ À modifier` marks an excerpt that needs a change when no replacement is shown. Proposed changes keep the `-` / `+` diff, and secret values remain masked.
 
+### Guided administration setup
+
+Use the three-step assistant to create or edit a GitHub App, a GitLab connection, an OIDC provider, or an LDAP/AD directory. Outbound webhooks (destination, then events) and API tokens (scope, then permissions and expiration) use the same two-step layout. Steps and contextual help appear to the left of the fields on wide screens and above them on narrow screens. Use **Retour** to change earlier values without losing your draft; nothing is saved until you submit the final step (**Enregistrer** for LDAP and OIDC).
+
+On the SSO, LDAP, and API Tokens pages, the assistant appears above the list of configured entries.
+
+When editing, leave a credential blank to keep the stored value. For OIDC, use the explicit removal checkbox to delete the client secret. Save an LDAP configuration before testing its connection. A new webhook's signing secret and a new API token's raw value are shown only once after creation.
+
+### Scoped and personal API tokens
+
+API tokens support three scopes in the current organization: **Organisation** (`ephor_org_`, Admin only), **Projet** (`ephor_proj_`, single project selected through a searchable virtualized list), and **Personnel** (`ephor_user_`, created for oneself by any organization member). Each token carries an explicit non-empty subset of `scans:write`, `scans:read`, and `alerts:read`.
+
+Personal tokens evaluate the owner's live RBAC roles and account status on every request: role downgrades, membership removals, or account deactivation take effect immediately. API tokens never grant alert write actions (triage, reopen, comments) or access to other endpoints. Migration `0014_api_token_scopes_and_personal_tokens.sql` preserves existing tokens with `["scans:write", "scans:read"]` and does not grant `alerts:read` retroactively.
+
 ### Alerts by Git reference
 
 Open a project and choose a branch or tag in **Référence Git**. The project opens on the default branch if scanned, otherwise on the most recently scanned reference. A successful scan with no findings still appears in the selector; a project with no scanned references shows **Aucune référence Git scannée**. Use **Toutes les références** to see the combined list.

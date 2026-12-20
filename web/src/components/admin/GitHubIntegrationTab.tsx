@@ -6,7 +6,6 @@ import {
   Download,
   GitBranch,
   Lock,
-  Plus,
   RefreshCw,
   ShieldCheck,
   Trash2,
@@ -20,6 +19,17 @@ import type {
   GitHubProjectLinkResponse,
 } from "../../types/domain";
 import { effectiveOrgRole, roleSatisfies } from "../../types/domain";
+import { ConfirmDialog } from "../ConfirmDialog";
+import { AdminWizard } from "./AdminWizard";
+
+const POSITIVE_ID_PATTERN = "[0-9]*[1-9][0-9]*";
+const positiveId = new RegExp(`^${POSITIVE_ID_PATTERN}$`);
+
+function parsePositiveId(value: string): number | null {
+  const raw = value.trim();
+  const parsed = Number(raw);
+  return positiveId.test(raw) && Number.isSafeInteger(parsed) ? parsed : null;
+}
 
 export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
   const queryClient = useQueryClient();
@@ -27,6 +37,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
 
   const [selectedInstallationId, setSelectedInstallationId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [formVersion, setFormVersion] = useState(0);
 
   // GitHub App configuration form state
   const [name, setName] = useState("GitHub App");
@@ -43,8 +54,9 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
   const [pinnedJwksText, setPinnedJwksText] = useState("");
   const [autoProvision, setAutoProvision] = useState(false);
   const [prCommentDefault, setPrCommentDefault] = useState(true);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [formSuccess, setFormSuccess] = useState<string | null>(null);
+  const [formFeedback, setFormFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [installationToDelete, setInstallationToDelete] =
+    useState<GitHubInstallationResponse | null>(null);
 
   // Guided repository import state
   const [repoFilter, setRepoFilter] = useState("");
@@ -89,6 +101,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
   }, [reposQuery.data, repoFilter]);
 
   function resetForm() {
+    setFormVersion((version) => version + 1);
     setEditingId(null);
     setName("GitHub App");
     setAppId("");
@@ -104,10 +117,11 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
     setPinnedJwksText("");
     setAutoProvision(false);
     setPrCommentDefault(true);
-    setFormError(null);
+    setFormFeedback(null);
   }
 
   function startEdit(inst: GitHubInstallationResponse) {
+    setFormVersion((version) => version + 1);
     setEditingId(inst.id);
     setName(inst.name);
     setAppId(String(inst.app_id));
@@ -123,28 +137,23 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
     setPinnedJwksText("");
     setAutoProvision(inst.auto_provision_enabled);
     setPrCommentDefault(inst.pr_comment_enabled_default);
-    setFormError(null);
-    setFormSuccess(null);
+    setFormFeedback(null);
   }
 
   const saveMutation = useMutation({
     mutationFn: async () => {
-      const parsedAppId = Number.parseInt(appId.trim(), 10);
-      const parsedInstId = Number.parseInt(installationId.trim(), 10);
-      if (!Number.isFinite(parsedAppId) || parsedAppId <= 0) {
+      const parsedAppId = parsePositiveId(appId);
+      const parsedInstId = parsePositiveId(installationId);
+      if (parsedAppId === null) {
         throw new Error("App ID doit être un entier positif.");
       }
-      if (!Number.isFinite(parsedInstId) || parsedInstId <= 0) {
+      if (parsedInstId === null) {
         throw new Error("Installation ID doit être un entier positif.");
       }
 
-      let parsedOwnerId: number | null = null;
-      if (oidcAllowedOwnerId.trim()) {
-        const val = Number.parseInt(oidcAllowedOwnerId.trim(), 10);
-        if (!Number.isFinite(val) || val <= 0) {
-          throw new Error("OIDC Owner ID doit être un entier positif.");
-        }
-        parsedOwnerId = val;
+      const parsedOwnerId = parsePositiveId(oidcAllowedOwnerId);
+      if (oidcAllowedOwnerId.trim() && parsedOwnerId === null) {
+        throw new Error("OIDC Owner ID doit être un entier positif.");
       }
 
       let pinnedJwks: unknown = undefined;
@@ -199,29 +208,29 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
     },
     onSuccess: (saved) => {
       setSelectedInstallationId(saved.id);
-      setFormSuccess(
-        editingId
+      resetForm();
+      setFormFeedback({
+        kind: "ok",
+        text: editingId
           ? `Installation « ${saved.name} » mise à jour.`
           : `Installation « ${saved.name} » enregistrée (clé privée chiffrée AEAD).`,
-      );
-      resetForm();
+      });
       void queryClient.invalidateQueries({ queryKey: ["github-installations", organization.slug] });
     },
     onError: (err) => {
-      setFormSuccess(null);
-      setFormError(
-        err instanceof ApiClientError
+      setFormFeedback({
+        kind: "err",
+        text: err instanceof Error
           ? err.message
-          : err instanceof Error
-            ? err.message
-            : "Erreur lors de l'enregistrement de la GitHub App.",
-      );
+          : "Erreur lors de l'enregistrement de la GitHub App.",
+      });
     },
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.deleteGitHubInstallation(organization.slug, id),
     onSuccess: (_, deletedId) => {
+      setInstallationToDelete(null);
       if (selectedInstallationId === deletedId) {
         setSelectedInstallationId(null);
       }
@@ -229,6 +238,16 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
         resetForm();
       }
       void queryClient.invalidateQueries({ queryKey: ["github-installations", organization.slug] });
+    },
+    onError: (err) => {
+      setInstallationToDelete(null);
+      setFormFeedback({
+        kind: "err",
+        text:
+          err instanceof ApiClientError
+            ? err.message
+            : "Erreur lors de la suppression de l'installation GitHub.",
+      });
     },
   });
 
@@ -308,198 +327,208 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }} data-testid="github-tab">
       {isAdmin && (
-        <section className="cc-card">
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              marginBottom: 12,
-            }}
-          >
-            <div>
-              <h3 style={{ margin: 0, fontSize: 14, color: "var(--text-strong)" }}>
-                {editingId
-                  ? "Modifier la GitHub App / GHES"
-                  : "Configurer une GitHub App (github.com & GHES)"}
-              </h3>
-              <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
-                Permissions minimales : checks:write, pull_requests:write, metadata:read — zéro
-                dépendance GHAS.
-              </div>
-            </div>
-            {editingId && (
-              <button type="button" className="cc-btn" onClick={resetForm}>
-                Annuler l&apos;édition
-              </button>
-            )}
-          </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              saveMutation.mutate();
-            }}
-            style={{ display: "flex", flexDirection: "column", gap: 10 }}
-          >
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "1fr 130px 150px 160px",
-                gap: 8,
-              }}
-            >
-              <input
-                className="cc-input"
-                data-testid="gh-name-input"
-                placeholder="Nom (ex. GitHub Corp)"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-              />
-              <input
-                className="cc-input font-mono"
-                data-testid="gh-app-id-input"
-                placeholder="App ID"
-                value={appId}
-                onChange={(e) => setAppId(e.target.value)}
-                required
-              />
-              <input
-                className="cc-input font-mono"
-                data-testid="gh-installation-id-input"
-                placeholder="Installation ID"
-                value={installationId}
-                onChange={(e) => setInstallationId(e.target.value)}
-                required
-              />
-              <input
-                className="cc-input font-mono"
-                placeholder="Client ID (optionnel)"
-                value={clientId}
-                onChange={(e) => setClientId(e.target.value)}
-              />
-            </div>
-
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 180px", gap: 8 }}>
-              <input
-                className="cc-input font-mono"
-                data-testid="gh-api-base-url-input"
-                placeholder="API Base URL (https://api.github.com ou GHES /api/v3)"
-                value={apiBaseUrl}
-                onChange={(e) => setApiBaseUrl(e.target.value)}
-                required
-              />
-              <input
-                className="cc-input font-mono"
-                placeholder="OIDC Issuer URL"
-                value={oidcIssuerUrl}
-                onChange={(e) => setOidcIssuerUrl(e.target.value)}
-                required
-              />
-              <input
-                className="cc-input font-mono"
-                data-testid="gh-oidc-audience-input"
-                placeholder="OIDC Audience dédiée (aud)"
-                value={oidcAudience}
-                onChange={(e) => setOidcAudience(e.target.value)}
-                required
-              />
-              <input
-                className="cc-input font-mono"
-                placeholder="Owner ID OIDC (optionnel)"
-                value={oidcAllowedOwnerId}
-                onChange={(e) => setOidcAllowedOwnerId(e.target.value)}
-              />
-            </div>
-
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <textarea
-                className="cc-input font-mono"
-                data-testid="gh-private-key-input"
-                rows={4}
-                placeholder={
-                  editingId
-                    ? "Clé privée RSA PEM (laisser vide pour conserver la clé chiffrée actuelle)"
-                    : "Clé privée RSA PEM de la GitHub App (chiffrée AES-256-GCM)"
-                }
-                value={privateKeyPem}
-                onChange={(e) => setPrivateKeyPem(e.target.value)}
-                required={!editingId}
-              />
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                <input
-                  type="password"
-                  className="cc-input font-mono"
-                  data-testid="gh-webhook-secret-input"
-                  placeholder={
-                    editingId
-                      ? "Secret webhook HMAC-SHA256 (laisser vide pour conserver)"
-                      : "Secret webhook X-Hub-Signature-256 (optionnel)"
-                  }
-                  value={webhookSecret}
-                  onChange={(e) => setWebhookSecret(e.target.value)}
-                />
-                <textarea
-                  className="cc-input font-mono"
-                  rows={2}
-                  placeholder="CA TLS PEM privée pour GHES (optionnel)"
-                  value={customCaPem}
-                  onChange={(e) => setCustomCaPem(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <textarea
-              className="cc-input font-mono"
-              rows={2}
-              placeholder='JWKS JSON épinglé hors-ligne pour mode air-gapped (optionnel, ex. {"keys":[...]})'
-              value={pinnedJwksText}
-              onChange={(e) => setPinnedJwksText(e.target.value)}
-            />
-
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                flexWrap: "wrap",
-                gap: 12,
-              }}
-            >
-              <div style={{ display: "flex", gap: 18, fontSize: 12.5, color: "var(--text-main)" }}>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  <input
-                    type="checkbox"
-                    checked={prCommentDefault}
-                    onChange={(e) => setPrCommentDefault(e.target.checked)}
-                  />
-                  Commentaire PR idempotent activé par défaut
-                </label>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  <input
-                    type="checkbox"
-                    checked={autoProvision}
-                    onChange={(e) => setAutoProvision(e.target.checked)}
-                  />
-                  Auto-provisioning CI OIDC (opt-in)
-                </label>
-              </div>
-
-              <button
-                type="submit"
-                className="cc-btn cc-btn-primary"
-                data-testid="gh-save-installation-btn"
-                disabled={saveMutation.isPending}
-              >
-                <Plus size={13} /> {editingId ? "Enregistrer les modifications" : "Ajouter la GitHub App"}
-              </button>
-            </div>
-
-            {formError && <div style={{ fontSize: 12, color: "#f87171" }}>{formError}</div>}
-            {formSuccess && <div style={{ fontSize: 12, color: "#34d399" }}>{formSuccess}</div>}
-          </form>
-        </section>
+        <AdminWizard
+          key={formVersion}
+          focusOnMount={formVersion > 0}
+          submitTestId="gh-save-installation-btn"
+          title={editingId ? "Modifier la GitHub App" : "Configurer une GitHub App"}
+          saveLabel={editingId ? "Enregistrer les modifications" : "Ajouter la GitHub App"}
+          saving={saveMutation.isPending}
+          onSave={() => {
+            setFormFeedback(null);
+            saveMutation.mutate();
+          }}
+          onCancel={editingId ? resetForm : undefined}
+          feedback={formFeedback}
+          steps={[
+            {
+              label: "Instance",
+              heading: "Identifier l’instance",
+              help: "Choisissez un nom qui distingue cette installation dans la liste, sur GitHub.com ou GitHub Enterprise Server.",
+              fields: (
+                <>
+                  <label className="cc-wizard-field">
+                    <span>Nom d’affichage</span>
+                    <input
+                      className="cc-input"
+                      data-testid="gh-name-input"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      required
+                    />
+                  </label>
+                  <div className="cc-wizard-field">
+                    <label htmlFor="gh-api-base-url">URL de l’API GitHub</label>
+                    <input
+                      id="gh-api-base-url"
+                      type="url"
+                      className="cc-input font-mono"
+                      data-testid="gh-api-base-url-input"
+                      aria-describedby="gh-api-base-url-hint"
+                      value={apiBaseUrl}
+                      onChange={(e) => setApiBaseUrl(e.target.value)}
+                      required
+                    />
+                    <small id="gh-api-base-url-hint" className="cc-wizard-hint">
+                      Sur GitHub.com, utilisez https://api.github.com. Sur GHES, ajoutez /api/v3 à l’adresse de l’instance.
+                    </small>
+                  </div>
+                </>
+              ),
+            },
+            {
+              label: "Accès",
+              heading: "Configurer l’accès",
+              help: "Permissions minimales de la GitHub App : checks:write, pull_requests:write, metadata:read. GitHub Advanced Security n’est pas requis.",
+              fields: (
+                <>
+                  <label className="cc-wizard-field">
+                    <span>App ID</span>
+                    <input
+                      className="cc-input font-mono"
+                      data-testid="gh-app-id-input"
+                      inputMode="numeric"
+                      pattern={POSITIVE_ID_PATTERN}
+                      title="Entier positif"
+                      value={appId}
+                      onChange={(e) => setAppId(e.target.value)}
+                      required
+                    />
+                  </label>
+                  <label className="cc-wizard-field">
+                    <span>Installation ID</span>
+                    <input
+                      className="cc-input font-mono"
+                      data-testid="gh-installation-id-input"
+                      inputMode="numeric"
+                      pattern={POSITIVE_ID_PATTERN}
+                      title="Entier positif"
+                      value={installationId}
+                      onChange={(e) => setInstallationId(e.target.value)}
+                      required
+                    />
+                  </label>
+                  <label className="cc-wizard-field">
+                    <span>Client ID (facultatif)</span>
+                    <input
+                      className="cc-input font-mono"
+                      value={clientId}
+                      onChange={(e) => setClientId(e.target.value)}
+                    />
+                  </label>
+                  <div className="cc-wizard-field">
+                    <label htmlFor="gh-private-key">Clé privée RSA (PEM)</label>
+                    <textarea
+                      id="gh-private-key"
+                      className="cc-input font-mono"
+                      data-testid="gh-private-key-input"
+                      aria-describedby="gh-private-key-hint"
+                      rows={4}
+                      value={privateKeyPem}
+                      onChange={(e) => setPrivateKeyPem(e.target.value)}
+                      required={!editingId}
+                      spellCheck={false}
+                    />
+                    <small id="gh-private-key-hint" className="cc-wizard-hint">
+                      {editingId ? "Laissez vide pour conserver la clé actuelle." : "Collez la clé de la GitHub App. Elle est chiffrée à l’enregistrement."}
+                    </small>
+                  </div>
+                </>
+              ),
+            },
+            {
+              label: "CI et options",
+              heading: "Configurer la CI",
+              help: "Renseignez l’émetteur OIDC de GitHub Actions. L’audience doit correspondre à celle demandée dans le workflow.",
+              fields: (
+                <>
+                  <label className="cc-wizard-field">
+                    <span>URL de l’émetteur OIDC</span>
+                    <input
+                      type="url"
+                      className="cc-input font-mono"
+                      value={oidcIssuerUrl}
+                      onChange={(e) => setOidcIssuerUrl(e.target.value)}
+                      required
+                    />
+                  </label>
+                  <label className="cc-wizard-field">
+                    <span>Audience OIDC (aud)</span>
+                    <input
+                      className="cc-input font-mono"
+                      data-testid="gh-oidc-audience-input"
+                      value={oidcAudience}
+                      onChange={(e) => setOidcAudience(e.target.value)}
+                      required
+                    />
+                  </label>
+                  <details className="cc-wizard-advanced">
+                    <summary>Options avancées : OIDC, TLS et webhooks</summary>
+                    <div>
+                      <label className="cc-wizard-field">
+                        <span>Identifiant du propriétaire OIDC</span>
+                        <input
+                          className="cc-input font-mono"
+                          inputMode="numeric"
+                          value={oidcAllowedOwnerId}
+                          onChange={(e) => setOidcAllowedOwnerId(e.target.value)}
+                        />
+                      </label>
+                      <label className="cc-wizard-field">
+                        <span>Secret du webhook</span>
+                        <input
+                          type="password"
+                          className="cc-input font-mono"
+                          data-testid="gh-webhook-secret-input"
+                          placeholder={editingId ? "Laisser vide pour conserver" : "X-Hub-Signature-256"}
+                          value={webhookSecret}
+                          onChange={(e) => setWebhookSecret(e.target.value)}
+                          autoComplete="off"
+                        />
+                      </label>
+                      <label className="cc-wizard-field">
+                        <span>CA TLS privée (PEM)</span>
+                        <textarea
+                          className="cc-input font-mono"
+                          rows={3}
+                          placeholder="-----BEGIN CERTIFICATE-----"
+                          value={customCaPem}
+                          onChange={(e) => setCustomCaPem(e.target.value)}
+                        />
+                      </label>
+                      <label className="cc-wizard-field">
+                        <span>JWKS public épinglé (JSON)</span>
+                        <textarea
+                          className="cc-input font-mono"
+                          rows={3}
+                          placeholder='{"keys":[...]}'
+                          value={pinnedJwksText}
+                          onChange={(e) => setPinnedJwksText(e.target.value)}
+                        />
+                      </label>
+                      <label className="cc-wizard-check">
+                        <input
+                          type="checkbox"
+                          checked={prCommentDefault}
+                          onChange={(e) => setPrCommentDefault(e.target.checked)}
+                        />
+                        Publier un commentaire de synthèse par défaut sur les pull requests
+                      </label>
+                      <label className="cc-wizard-check">
+                        <input
+                          type="checkbox"
+                          checked={autoProvision}
+                          onChange={(e) => setAutoProvision(e.target.checked)}
+                        />
+                        Créer automatiquement les projets au premier envoi depuis la CI
+                      </label>
+                    </div>
+                  </details>
+                </>
+              ),
+            },
+          ]}
+        />
       )}
 
       <section className="cc-card" data-testid="gh-installations-list">
@@ -584,15 +613,21 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
                     </button>
                     {isAdmin && (
                       <>
-                        <button type="button" className="cc-btn" onClick={() => startEdit(inst)}>
+                        <button
+                          type="button"
+                          className="cc-btn"
+                          onClick={() => startEdit(inst)}
+                          disabled={saveMutation.isPending}
+                        >
                           Modifier
                         </button>
                         <button
                           type="button"
                           className="cc-btn"
-                          onClick={() => deleteMutation.mutate(inst.id)}
-                          disabled={deleteMutation.isPending}
+                          onClick={() => setInstallationToDelete(inst)}
+                          disabled={deleteMutation.isPending || saveMutation.isPending}
                           title="Supprimer cette installation GitHub"
+                          aria-label={`Supprimer ${inst.name}`}
                         >
                           <Trash2 size={12} />
                         </button>
@@ -823,6 +858,28 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
           </table>
         </section>
       )}
+
+      <ConfirmDialog
+        open={Boolean(installationToDelete)}
+        title="Supprimer l’installation GitHub ?"
+        description={
+          installationToDelete ? (
+            <>
+              L’installation <strong>{installationToDelete.name}</strong> (App #
+              <code className="font-mono">{installationToDelete.app_id}</code>) ainsi que sa clé
+              privée RSA et son secret webhook chiffrés seront supprimés. Les retours Check Runs et
+              PR associés s’arrêteront.
+            </>
+          ) : null
+        }
+        confirmLabel="Supprimer"
+        pendingLabel="Suppression…"
+        pending={deleteMutation.isPending}
+        onCancel={() => setInstallationToDelete(null)}
+        onConfirm={() => {
+          if (installationToDelete) deleteMutation.mutate(installationToDelete.id);
+        }}
+      />
     </div>
   );
 }

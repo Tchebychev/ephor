@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
@@ -11,7 +11,6 @@ import {
   RotateCcw,
   Send,
   Trash2,
-  Webhook,
   X,
 } from "lucide-react";
 
@@ -25,6 +24,7 @@ import type {
   WebhookEventType,
 } from "../../types/domain";
 import { formatTimestamp } from "../../types/domain";
+import { AdminWizard } from "./AdminWizard";
 
 const ALL_WEBHOOK_EVENTS: { id: WebhookEventType; label: string }[] = [
   { id: "scan.completed", label: "scan.completed" },
@@ -47,6 +47,7 @@ export function WebhooksTab({ organization }: AdminTabProps) {
   const queryClient = useQueryClient();
 
   const [name, setName] = useState("");
+  const [formVersion, setFormVersion] = useState(0);
   const [targetUrl, setTargetUrl] = useState("");
   const [projectSlug, setProjectSlug] = useState("");
   const [selectedEvents, setSelectedEvents] = useState<WebhookEventType[]>([
@@ -63,6 +64,12 @@ export function WebhooksTab({ organization }: AdminTabProps) {
     rotated: boolean;
   } | null>(null);
   const [copiedSecret, setCopiedSecret] = useState(false);
+  const secretHeadingRef = useRef<HTMLHeadingElement>(null);
+  const firstEventRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (secretBanner) secretHeadingRef.current?.focus();
+  }, [secretBanner]);
 
   const [selectedWebhookId, setSelectedWebhookId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<WebhookDeliveryStatus | "all">("all");
@@ -114,6 +121,7 @@ export function WebhooksTab({ organization }: AdminTabProps) {
       });
       setCopiedSecret(false);
       setSelectedWebhookId(created.webhook.id);
+      setFormVersion((version) => version + 1);
       setName("");
       setTargetUrl("");
       setFormError(null);
@@ -270,6 +278,7 @@ export function WebhooksTab({ organization }: AdminTabProps) {
       {secretBanner && (
         <section
           data-testid="one-time-webhook-secret-banner"
+          aria-labelledby="webhook-secret-heading"
           style={{
             background: "rgba(37, 99, 235, 0.14)",
             border: "1px solid var(--accent-border)",
@@ -280,11 +289,16 @@ export function WebhooksTab({ organization }: AdminTabProps) {
             gap: 8,
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <strong style={{ fontSize: 13.5, color: "var(--text-strong)" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <h2
+              id="webhook-secret-heading"
+              ref={secretHeadingRef}
+              tabIndex={-1}
+              style={{ fontWeight: 600, fontSize: 13.5, color: "var(--text-strong)" }}
+            >
               {secretBanner.rotated ? "Secret renouvelé" : "Secret Standard Webhooks v1.0.0 généré"}{" "}
               : {secretBanner.webhookName} — affiché 1 seule fois
-            </strong>
+            </h2>
             <button
               type="button"
               className="cc-btn"
@@ -349,121 +363,112 @@ export function WebhooksTab({ organization }: AdminTabProps) {
         </div>
       )}
 
-      {/* Create Webhook Form */}
-      <section className="cc-card">
-        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
-          <Webhook size={15} />
-          <h3 style={{ margin: 0, fontSize: 14, color: "var(--text-strong)" }}>
-            Nouveau Webhook sortant (Standard Webhooks v1.0.0)
-          </h3>
-        </div>
-        <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 12 }}>
-          Payloads de synthèse sécurisés (&lt; 20 Ko, zéro snippet brut ni secret), protection SSRF
-          stricte sans suivi de redirections 3xx, retries exponentiels PostgreSQL &amp; dead-letter
-          queue.
-        </div>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (selectedEvents.length === 0) {
-              setFormError("Sélectionne au moins un événement à abonner.");
-              return;
-            }
-            createMutation.mutate();
-          }}
-          style={{ display: "flex", flexDirection: "column", gap: 10 }}
-        >
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "1fr 1.6fr 170px 160px auto",
-              gap: 8,
-              alignItems: "center",
-            }}
-          >
-            <input
-              className="cc-input"
-              data-testid="webhook-name-input"
-              placeholder="Nom (ex. SIEM Production)"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              required
-            />
-            <input
-              className="cc-input"
-              data-testid="webhook-url-input"
-              placeholder="https://hooks.example.internal/ephor"
-              value={targetUrl}
-              onChange={(e) => setTargetUrl(e.target.value)}
-              required
-            />
-            <select
-              className="cc-input"
-              data-testid="webhook-project-select"
-              value={projectSlug}
-              onChange={(e) => setProjectSlug(e.target.value)}
-            >
-              <option value="">Toute l&apos;Organization</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.slug}>
-                  Projet : {p.slug}
-                </option>
-              ))}
-            </select>
-            <select
-              className="cc-input"
-              data-testid="webhook-min-severity-select"
-              title="Sévérité minimale pour alert.opened"
-              value={minSeverity}
-              onChange={(e) => setMinSeverity(e.target.value as "" | QualityGateSeverity)}
-            >
-              {SEVERITY_OPTIONS.map((opt) => (
-                <option key={opt.value || "all"} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-            <button
-              type="submit"
-              className="cc-btn cc-btn-primary"
-              data-testid="create-webhook-btn"
-              disabled={createMutation.isPending}
-            >
-              <Webhook size={13} /> Créer
-            </button>
-          </div>
-
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-            <span style={{ fontSize: 12, color: "var(--text-dim)" }}>Événements :</span>
-            {ALL_WEBHOOK_EVENTS.map((ev) => {
-              const checked = selectedEvents.includes(ev.id);
-              return (
-                <label
-                  key={ev.id}
-                  data-testid={`webhook-event-${ev.id}`}
-                  className={`cc-chip ${checked ? "cc-chip-active" : ""}`}
-                  style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 5 }}
-                >
+      <AdminWizard
+        key={formVersion}
+        submitTestId="create-webhook-btn"
+        title="Nouveau webhook sortant"
+        saveLabel="Créer le webhook"
+        saving={createMutation.isPending}
+        onSave={() => {
+          if (selectedEvents.length === 0) {
+            setFormError("Sélectionnez au moins un événement.");
+            firstEventRef.current?.focus();
+            return;
+          }
+          setFormError(null);
+          createMutation.mutate();
+        }}
+        feedback={formError ? { kind: "err", text: formError } : null}
+        steps={[
+          {
+            label: "Destination",
+            heading: "Définir la destination",
+            help: "Indiquez l’URL du service qui recevra les notifications. Les messages de synthèse ne contiennent ni extraits de code bruts ni secrets.",
+            fields: (
+              <>
+                <label className="cc-wizard-field">
+                  <span>Nom du webhook</span>
                   <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => toggleEvent(ev.id)}
-                    style={{ margin: 0 }}
+                    className="cc-input"
+                    data-testid="webhook-name-input"
+                    placeholder="SIEM Production"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    required
                   />
-                  <span className="font-mono" style={{ fontSize: 11.5 }}>
-                    {ev.label}
-                  </span>
                 </label>
-              );
-            })}
-          </div>
-        </form>
-
-        {formError && (
-          <div style={{ fontSize: 12, color: "#f87171", marginTop: 8 }}>{formError}</div>
-        )}
-      </section>
+                <label className="cc-wizard-field">
+                  <span>URL de destination</span>
+                  <input
+                    type="url"
+                    className="cc-input font-mono"
+                    data-testid="webhook-url-input"
+                    placeholder="https://hooks.example.com/ephor"
+                    value={targetUrl}
+                    onChange={(e) => setTargetUrl(e.target.value)}
+                    required
+                  />
+                </label>
+                <label className="cc-wizard-field">
+                  <span>Périmètre</span>
+                  <select
+                    className="cc-input"
+                    data-testid="webhook-project-select"
+                    value={projectSlug}
+                    onChange={(e) => setProjectSlug(e.target.value)}
+                  >
+                    <option value="">Toute l’organisation</option>
+                    {projects.map((project) => (
+                      <option key={project.id} value={project.slug}>Projet : {project.slug}</option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            ),
+          },
+          {
+            label: "Événements",
+            heading: "Choisir les événements",
+            help: "Après la création, le secret de signature Standard Webhooks s’affiche une seule fois. Conservez-le pour vérifier les notifications.",
+            fields: (
+              <>
+                <fieldset className="cc-wizard-events" aria-describedby="webhook-events-hint">
+                  <legend>Événements à recevoir</legend>
+                  <p id="webhook-events-hint" className="cc-wizard-hint">Sélectionnez au moins un événement.</p>
+                  {ALL_WEBHOOK_EVENTS.map((event, index) => (
+                    <label
+                      key={event.id}
+                      data-testid={`webhook-event-${event.id}`}
+                      className="cc-wizard-check"
+                    >
+                      <input
+                        ref={index === 0 ? firstEventRef : undefined}
+                        type="checkbox"
+                        checked={selectedEvents.includes(event.id)}
+                        onChange={() => toggleEvent(event.id)}
+                      />
+                      <span className="font-mono">{event.label}</span>
+                    </label>
+                  ))}
+                </fieldset>
+                <label className="cc-wizard-field">
+                  <span>Sévérité minimale pour alert.opened</span>
+                  <select
+                    className="cc-input"
+                    data-testid="webhook-min-severity-select"
+                    value={minSeverity}
+                    onChange={(e) => setMinSeverity(e.target.value as "" | QualityGateSeverity)}
+                  >
+                    {SEVERITY_OPTIONS.map((option) => (
+                      <option key={option.value || "all"} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            ),
+          },
+        ]}
+      />
 
       {/* Configured Webhooks Table */}
       <section className="cc-card" data-testid="webhooks-table-card">

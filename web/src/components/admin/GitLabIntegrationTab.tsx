@@ -5,7 +5,6 @@ import {
   Download,
   GitBranch,
   Pencil,
-  Plus,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -22,6 +21,8 @@ import type {
   UpdateGitLabConnectionRequest,
 } from "../../types/domain";
 import { effectiveOrgRole, roleSatisfies } from "../../types/domain";
+import { ConfirmDialog } from "../ConfirmDialog";
+import { AdminWizard } from "./AdminWizard";
 
 const AUTH_KIND_LABELS: Record<GitLabAuthKind, string> = {
   service_account: "Service Account (Free+)",
@@ -51,6 +52,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
 
   // Connection create / edit state (Admin)
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [formVersion, setFormVersion] = useState(0);
   const [displayName, setDisplayName] = useState("");
   const [baseUrl, setBaseUrl] = useState("https://gitlab.com");
   const [authKind, setAuthKind] = useState<GitLabAuthKind>("service_account");
@@ -66,6 +68,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
   const [connFeedback, setConnFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(
     null,
   );
+  const [connToDelete, setConnToDelete] = useState<GitLabConnectionResponse | null>(null);
 
   // Guided Project Import state (Admin & SecurityLead)
   const [selectedConnId, setSelectedConnId] = useState<string | null>(null);
@@ -104,6 +107,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
   });
 
   function resetForm() {
+    setFormVersion((version) => version + 1);
     setEditingId(null);
     setDisplayName("");
     setBaseUrl("https://gitlab.com");
@@ -117,9 +121,11 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
     setAutoProvision(false);
     setAllowedNamespacesCsv("");
     setMrNoteDefault(true);
+    setConnFeedback(null);
   }
 
   function startEdit(conn: GitLabConnectionResponse) {
+    setFormVersion((version) => version + 1);
     setEditingId(conn.id);
     setDisplayName(conn.display_name);
     setBaseUrl(conn.base_url);
@@ -210,12 +216,14 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
   const deleteConnectionMutation = useMutation({
     mutationFn: (id: string) => api.deleteGitLabConnection(organization.slug, id),
     onSuccess: (_data, id) => {
+      setConnToDelete(null);
       if (editingId === id) resetForm();
       if (selectedConnId === id) setSelectedConnId(null);
       setConnFeedback({ kind: "ok", text: "Connexion GitLab et secrets associés supprimés." });
       void queryClient.invalidateQueries({ queryKey: ["gitlab-connections", organization.slug] });
     },
     onError: (err) => {
+      setConnToDelete(null);
       setConnFeedback({
         kind: "err",
         text: err instanceof ApiClientError ? err.message : "Suppression impossible.",
@@ -394,6 +402,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
                           type="button"
                           className="cc-btn"
                           onClick={() => startEdit(conn)}
+                          disabled={saveConnectionMutation.isPending}
                           title="Modifier la connexion"
                         >
                           <Pencil size={12} /> Modifier
@@ -401,8 +410,8 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
                         <button
                           type="button"
                           className="cc-btn"
-                          onClick={() => deleteConnectionMutation.mutate(conn.id)}
-                          disabled={deleteConnectionMutation.isPending}
+                          onClick={() => setConnToDelete(conn)}
+                          disabled={deleteConnectionMutation.isPending || saveConnectionMutation.isPending}
                           title="Supprimer la connexion"
                         >
                           <Trash2 size={12} /> Supprimer
@@ -418,200 +427,188 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
       </section>
 
       {isAdmin && (
-        <section className="cc-card" data-testid="gitlab-connection-form-card">
-          <h3 style={{ margin: "0 0 10px", fontSize: 14, color: "var(--text-strong)" }}>
-            {editingId ? "Modifier la connexion GitLab" : "Ajouter une connexion GitLab"}
-          </h3>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              saveConnectionMutation.mutate();
-            }}
-            style={{ display: "flex", flexDirection: "column", gap: 10 }}
-          >
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-                gap: 8,
-              }}
-            >
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                Nom d&apos;affichage
-                <input
-                  className="cc-input"
-                  data-testid="gitlab-display-name-input"
-                  placeholder="ex. GitLab Self-Managed Prod"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  required
-                />
-              </label>
-
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                URL de base GitLab (SaaS ou Self-Managed)
-                <input
-                  className="cc-input font-mono"
-                  data-testid="gitlab-base-url-input"
-                  placeholder="https://gitlab.com"
-                  value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)}
-                  required
-                />
-              </label>
-
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                Type d&apos;authentification bot
-                <select
-                  className="cc-input"
-                  data-testid="gitlab-auth-kind-select"
-                  value={authKind}
-                  onChange={(e) => setAuthKind(e.target.value as GitLabAuthKind)}
-                >
-                  <option value="service_account">{AUTH_KIND_LABELS.service_account}</option>
-                  <option value="project_token">{AUTH_KIND_LABELS.project_token}</option>
-                  <option value="group_token">{AUTH_KIND_LABELS.group_token}</option>
-                </select>
-              </label>
-
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                Bot Token ({editingId ? "laisser vide pour conserver" : "chiffré AEAD"})
-                <input
-                  type="password"
-                  className="cc-input font-mono"
-                  data-testid="gitlab-access-token-input"
-                  placeholder="PRIVATE-TOKEN"
-                  value={accessToken}
-                  onChange={(e) => setAccessToken(e.target.value)}
-                  required={!editingId}
-                  autoComplete="off"
-                />
-              </label>
-
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                Webhook Secret (Standard Webhooks ou X-Gitlab-Token)
-                <input
-                  type="password"
-                  className="cc-input font-mono"
-                  placeholder="Optionnel (chiffré AEAD)"
-                  value={webhookSecret}
-                  onChange={(e) => setWebhookSecret(e.target.value)}
-                  autoComplete="off"
-                />
-              </label>
-
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                OIDC Audience dédiée (`aud`)
-                <input
-                  className="cc-input font-mono"
-                  data-testid="gitlab-oidc-audience-input"
-                  placeholder="https://ephor.example.internal"
-                  value={oidcAudience}
-                  onChange={(e) => setOidcAudience(e.target.value)}
-                  required
-                />
-              </label>
-
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                OIDC Issuer URL (défaut = Base URL)
-                <input
-                  className="cc-input font-mono"
-                  placeholder="Optionnel"
-                  value={oidcIssuerUrl}
-                  onChange={(e) => setOidcIssuerUrl(e.target.value)}
-                />
-              </label>
-
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                Namespace IDs autorisés (auto-provisioning CSV)
-                <input
-                  className="cc-input font-mono"
-                  placeholder="ex. 700, 701 (vide = tous)"
-                  value={allowedNamespacesCsv}
-                  onChange={(e) => setAllowedNamespacesCsv(e.target.value)}
-                />
-              </label>
-            </div>
-
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))",
-                gap: 8,
-              }}
-            >
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                CA TLS privée PEM (optionnel — PKI Self-Managed)
-                <textarea
-                  className="cc-input font-mono"
-                  rows={3}
-                  placeholder="-----BEGIN CERTIFICATE-----"
-                  value={extraCaPem}
-                  onChange={(e) => setExtraCaPem(e.target.value)}
-                />
-              </label>
-
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                JWKS hors-ligne épinglé JSON (optionnel — air-gapped OIDC)
-                <textarea
-                  className="cc-input font-mono"
-                  rows={3}
-                  placeholder='{"keys":[{"kty":"RSA","kid":"...","n":"...","e":"AQAB"}]}'
-                  value={pinnedJwksText}
-                  onChange={(e) => setPinnedJwksText(e.target.value)}
-                />
-              </label>
-            </div>
-
-            <div style={{ display: "flex", gap: 18, flexWrap: "wrap", alignItems: "center" }}>
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
-                <input
-                  type="checkbox"
-                  checked={mrNoteDefault}
-                  onChange={(e) => setMrNoteDefault(e.target.checked)}
-                />
-                Publier 1 MR Note de synthèse par défaut (anti-quick-actions)
-              </label>
-
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
-                <input
-                  type="checkbox"
-                  checked={autoProvision}
-                  onChange={(e) => setAutoProvision(e.target.checked)}
-                />
-                Activer l&apos;auto-provisioning opt-in des projets au premier push CI OIDC
-              </label>
-            </div>
-
-            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              <button
-                type="submit"
-                className="cc-btn cc-btn-primary"
-                data-testid="save-gitlab-connection-btn"
-                disabled={saveConnectionMutation.isPending}
-              >
-                <Plus size={13} />{" "}
-                {editingId ? "Enregistrer les modifications" : "Créer la connexion GitLab"}
-              </button>
-              {editingId && (
-                <button type="button" className="cc-btn" onClick={resetForm}>
-                  Annuler
-                </button>
-              )}
-            </div>
-
-            {connFeedback && (
-              <div
-                style={{
-                  fontSize: 12,
-                  color: connFeedback.kind === "ok" ? "#34d399" : "#f87171",
-                }}
-              >
-                {connFeedback.text}
-              </div>
-            )}
-          </form>
-        </section>
+        <AdminWizard
+          key={formVersion}
+          focusOnMount={formVersion > 0}
+          testId="gitlab-connection-form-card"
+          submitTestId="save-gitlab-connection-btn"
+          title={editingId ? "Modifier la connexion GitLab" : "Ajouter une connexion GitLab"}
+          saveLabel={editingId ? "Enregistrer les modifications" : "Créer la connexion GitLab"}
+          saving={saveConnectionMutation.isPending}
+          onSave={() => {
+            setConnFeedback(null);
+            saveConnectionMutation.mutate();
+          }}
+          onCancel={editingId ? resetForm : undefined}
+          feedback={connFeedback}
+          steps={[
+            {
+              label: "Instance",
+              heading: "Identifier l’instance",
+              help: "Choisissez un nom qui distingue cette instance dans la liste des connexions.",
+              fields: (
+                <>
+                  <label className="cc-wizard-field">
+                    <span>Nom d’affichage</span>
+                    <input
+                      className="cc-input"
+                      data-testid="gitlab-display-name-input"
+                      placeholder="GitLab Production"
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      required
+                    />
+                  </label>
+                  <div className="cc-wizard-field">
+                    <label htmlFor="gitlab-base-url">URL de base GitLab</label>
+                    <input
+                      id="gitlab-base-url"
+                      type="url"
+                      className="cc-input font-mono"
+                      data-testid="gitlab-base-url-input"
+                      aria-describedby="gitlab-base-url-hint"
+                      value={baseUrl}
+                      onChange={(e) => setBaseUrl(e.target.value)}
+                      required
+                    />
+                    <small id="gitlab-base-url-hint" className="cc-wizard-hint">
+                      Utilisez https://gitlab.com (SaaS) ou l’adresse de votre instance Self-Managed.
+                    </small>
+                  </div>
+                </>
+              ),
+            },
+            {
+              label: "Accès",
+              heading: "Configurer l’accès",
+              help: "Utilisez un jeton dédié à ephor, avec les permissions nécessaires sur les projets ou groupes à importer.",
+              fields: (
+                <>
+                  <label className="cc-wizard-field">
+                    <span>Type d’authentification du bot</span>
+                    <select
+                      className="cc-input"
+                      data-testid="gitlab-auth-kind-select"
+                      value={authKind}
+                      onChange={(e) => setAuthKind(e.target.value as GitLabAuthKind)}
+                    >
+                      <option value="service_account">{AUTH_KIND_LABELS.service_account}</option>
+                      <option value="project_token">{AUTH_KIND_LABELS.project_token}</option>
+                      <option value="group_token">{AUTH_KIND_LABELS.group_token}</option>
+                    </select>
+                  </label>
+                  <div className="cc-wizard-field">
+                    <label htmlFor="gitlab-bot-token">Jeton du bot</label>
+                    <input
+                      id="gitlab-bot-token"
+                      type="password"
+                      className="cc-input font-mono"
+                      data-testid="gitlab-access-token-input"
+                      aria-describedby="gitlab-bot-token-hint"
+                      value={accessToken}
+                      onChange={(e) => setAccessToken(e.target.value)}
+                      required={!editingId}
+                      pattern={editingId ? undefined : String.raw`.*\S.*`}
+                      autoComplete="off"
+                    />
+                    <small id="gitlab-bot-token-hint" className="cc-wizard-hint">
+                      {editingId ? "Laissez vide pour conserver le jeton actuel." : "Le jeton est chiffré à l’enregistrement."}
+                    </small>
+                  </div>
+                </>
+              ),
+            },
+            {
+              label: "CI et options",
+              heading: "Configurer la CI",
+              help: "L’audience OIDC doit correspondre à la valeur aud déclarée dans les jetons du pipeline GitLab CI.",
+              fields: (
+                <>
+                  <label className="cc-wizard-field">
+                    <span>Audience OIDC (aud)</span>
+                    <input
+                      className="cc-input font-mono"
+                      data-testid="gitlab-oidc-audience-input"
+                      value={oidcAudience}
+                      onChange={(e) => setOidcAudience(e.target.value)}
+                      required
+                    />
+                  </label>
+                  <details className="cc-wizard-advanced">
+                    <summary>Options avancées : OIDC, TLS et webhooks</summary>
+                    <div>
+                      <label className="cc-wizard-field">
+                        <span>URL de l’émetteur OIDC</span>
+                        <input
+                          className="cc-input font-mono"
+                          placeholder="Par défaut : URL de base GitLab"
+                          value={oidcIssuerUrl}
+                          onChange={(e) => setOidcIssuerUrl(e.target.value)}
+                        />
+                      </label>
+                      <label className="cc-wizard-field">
+                        <span>Secret du webhook</span>
+                        <input
+                          type="password"
+                          className="cc-input font-mono"
+                          placeholder={editingId ? "Laisser vide pour conserver" : "Standard Webhooks ou X-Gitlab-Token"}
+                          value={webhookSecret}
+                          onChange={(e) => setWebhookSecret(e.target.value)}
+                          autoComplete="off"
+                        />
+                      </label>
+                      <label className="cc-wizard-field">
+                        <span>CA TLS privée (PEM)</span>
+                        <textarea
+                          className="cc-input font-mono"
+                          rows={3}
+                          placeholder="-----BEGIN CERTIFICATE-----"
+                          value={extraCaPem}
+                          onChange={(e) => setExtraCaPem(e.target.value)}
+                        />
+                      </label>
+                      <label className="cc-wizard-field">
+                        <span>JWKS public épinglé (JSON)</span>
+                        <textarea
+                          className="cc-input font-mono"
+                          rows={3}
+                          placeholder='{"keys":[...]}'
+                          value={pinnedJwksText}
+                          onChange={(e) => setPinnedJwksText(e.target.value)}
+                        />
+                      </label>
+                      <label className="cc-wizard-check">
+                        <input
+                          type="checkbox"
+                          checked={mrNoteDefault}
+                          onChange={(e) => setMrNoteDefault(e.target.checked)}
+                        />
+                        Publier une note de synthèse par défaut sur les merge requests
+                      </label>
+                      <label className="cc-wizard-check">
+                        <input
+                          type="checkbox"
+                          checked={autoProvision}
+                          onChange={(e) => setAutoProvision(e.target.checked)}
+                        />
+                        Créer automatiquement les projets au premier envoi depuis la CI
+                      </label>
+                      <label className="cc-wizard-field">
+                        <span>Identifiants de namespaces autorisés</span>
+                        <input
+                          className="cc-input font-mono"
+                          placeholder="700, 701 (vide : tous)"
+                          value={allowedNamespacesCsv}
+                          onChange={(e) => setAllowedNamespacesCsv(e.target.value)}
+                        />
+                      </label>
+                    </div>
+                  </details>
+                </>
+              ),
+            },
+          ]}
+        />
       )}
 
       <section className="cc-card" data-testid="gitlab-guided-import-card">
@@ -868,6 +865,28 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
           </div>
         )}
       </section>
+
+      <ConfirmDialog
+        open={Boolean(connToDelete)}
+        title="Supprimer la connexion GitLab ?"
+        description={
+          connToDelete ? (
+            <>
+              La connexion <strong>{connToDelete.display_name}</strong> (
+              <code className="font-mono">{connToDelete.base_url}</code>) ainsi que ses jetons et
+              secrets chiffrés seront supprimés. Les retours CI et l’import guidé liés à cette
+              instance s’arrêteront.
+            </>
+          ) : null
+        }
+        confirmLabel="Supprimer"
+        pendingLabel="Suppression…"
+        pending={deleteConnectionMutation.isPending}
+        onCancel={() => setConnToDelete(null)}
+        onConfirm={() => {
+          if (connToDelete) deleteConnectionMutation.mutate(connToDelete.id);
+        }}
+      />
     </div>
   );
 }

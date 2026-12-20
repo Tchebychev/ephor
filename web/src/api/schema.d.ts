@@ -827,13 +827,21 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Lists API token metadata visible to the caller (`Admin` or `SecurityLead` only; never returns secrets). */
+        /**
+         * Lists API token metadata visible to the caller (never returns secrets):
+         *     - `Admin`: all tokens in the organization.
+         *     - `SecurityLead`: project tokens in their scope plus their own personal tokens.
+         *     - `Developer` / `Viewer`: their own personal tokens only.
+         */
         get: operations["list_api_tokens"];
         put?: never;
         /**
-         * Creates a scoped ingestion API token and returns its raw secret ONCE.
+         * Creates a scoped API token (`organization`, `project`, or personal `user`) and returns its raw
+         *     secret ONCE.
          * @description - Organization-scoped tokens (`ephor_org_...`): `Admin` only.
          *     - Project-scoped tokens (`ephor_proj_...`): `Admin` or project `SecurityLead`.
+         *     - Personal tokens (`ephor_user_...`): any organization member, bound to their own account in this
+         *       organization with live RBAC enforcement at use time.
          */
         post: operations["create_api_token"];
         delete?: never;
@@ -852,7 +860,10 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Immediately revokes an API token (`Admin` for org tokens; `Admin` or project `SecurityLead` for project tokens). */
+        /**
+         * Immediately revokes an API token (`Admin` for org tokens; `Admin` or project `SecurityLead` for
+         *     project tokens; token owner or org `Admin` for personal tokens).
+         */
         delete: operations["revoke_api_token"];
         options?: never;
         head?: never;
@@ -1449,10 +1460,15 @@ export interface components {
             message: string;
         };
         /**
-         * @description Scope of an ingestion API token.
+         * @description Fine-grained capability granted to an API token.
          * @enum {string}
          */
-        ApiTokenScope: "organization" | "project";
+        ApiTokenPermission: "scans:write" | "scans:read" | "alerts:read";
+        /**
+         * @description Scope of an API token.
+         * @enum {string}
+         */
+        ApiTokenScope: "organization" | "project" | "user";
         /** @description Non-secret metadata for a persisted API token (never includes raw secret or hash). */
         ApiTokenSummary: {
             /**
@@ -1487,17 +1503,28 @@ export interface components {
              * @description Owning organization identifier.
              */
             organization_id: string;
+            /** @description Owning user email for display on personal (`user`) tokens. */
+            owner_email?: string | null;
             /**
              * Format: uuid
-             * @description Optional target project identifier (`None` for organization-scoped tokens).
+             * @description Owning user identifier for personal (`user`) tokens (`None` for org/project tokens).
+             */
+            owner_user_id?: string | null;
+            /** @description Explicit permissions granted to this token (`scans:write`, `scans:read`, `alerts:read`). */
+            permissions: components["schemas"]["ApiTokenPermission"][];
+            /**
+             * Format: uuid
+             * @description Optional target project identifier (`None` for organization- and user-scoped tokens).
              */
             project_id?: string | null;
+            /** @description Optional target project slug for display on project-scoped tokens. */
+            project_slug?: string | null;
             /**
              * Format: date-time
              * @description Timestamp when the token was revoked, if revoked.
              */
             revoked_at?: string | null;
-            /** @description Derived token scope (`organization` or `project`). */
+            /** @description Derived token scope (`organization`, `project`, or `user`). */
             scope: components["schemas"]["ApiTokenScope"];
             /** @description 8-character non-secret identifier prefix displayed in UI and logs. */
             token_prefix: string;
@@ -1576,11 +1603,7 @@ export interface components {
             /** @description Whether at least one OIDC SSO provider is configured and enabled (`#59`). */
             oidc_enabled: boolean;
         };
-        /**
-         * @description Verified API token context returned by [`verify_bearer_token`] and [`BearerApiToken`].
-         *
-         *     Designed for reuse by scan ingestion endpoints (`#54`).
-         */
+        /** @description Verified API token context returned by [`verify_bearer_token`] and [`BearerApiToken`]. */
         AuthenticatedApiToken: {
             /**
              * Format: date-time
@@ -1606,10 +1629,17 @@ export interface components {
             organization_id: string;
             /**
              * Format: uuid
-             * @description Target project identifier (`None` for organization-scoped tokens).
+             * @description Owning user identifier for personal (`user`) tokens (`None` for org/project tokens).
+             */
+            owner_user_id?: string | null;
+            /** @description Explicit permissions granted to this token. */
+            permissions: components["schemas"]["ApiTokenPermission"][];
+            /**
+             * Format: uuid
+             * @description Target project identifier (`None` for organization- and user-scoped tokens).
              */
             project_id?: string | null;
-            /** @description Derived scope (`organization` or `project`). */
+            /** @description Derived scope (`organization`, `project`, or `user`). */
             scope: components["schemas"]["ApiTokenScope"];
             /** @description 8-character visible prefix. */
             token_prefix: string;
@@ -1636,12 +1666,18 @@ export interface components {
             /** @description Human-readable label for the token (e.g. `"github-actions-billing"`). */
             name: string;
             /**
+             * @description Optional explicit permissions (`scans:write`, `scans:read`, `alerts:read`).
+             *     Omit to keep the legacy default (`["scans:write", "scans:read"]`). Empty arrays are rejected.
+             */
+            permissions?: components["schemas"]["ApiTokenPermission"][] | null;
+            /**
              * Format: uuid
              * @description Optional target project UUID for a project-scoped (`ephor_proj_...`) token.
              */
             project_id?: string | null;
             /** @description Optional target project slug for a project-scoped (`ephor_proj_...`) token. */
             project_slug?: string | null;
+            scope?: components["schemas"]["ApiTokenScope"] | null;
         };
         /** @description Request payload for `POST /api/v1/organizations/{org}/integrations/github`. */
         CreateGitHubInstallationRequest: {
@@ -1829,7 +1865,7 @@ export interface components {
         };
         /** @description One-time creation response exposing `raw_token` ONLY at creation time. */
         CreatedApiTokenResponse: {
-            /** @description Raw Bearer secret (`ephor_org_...` or `ephor_proj_...`), displayed ONCE and never stored. */
+            /** @description Raw Bearer secret (`ephor_org_...`, `ephor_proj_...`, or `ephor_user_...`), displayed ONCE and never stored. */
             raw_token: string;
             /** @description Persisted token metadata. */
             token: components["schemas"]["ApiTokenSummary"];
@@ -6575,7 +6611,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiTokenSummary"][];
                 };
             };
-            /** @description Requires SecurityLead or Admin role */
+            /** @description Not a member of this organization */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6611,7 +6647,7 @@ export interface operations {
                     "application/json": components["schemas"]["CreatedApiTokenResponse"];
                 };
             };
-            /** @description Invalid input or past expiration timestamp */
+            /** @description Invalid input, empty permissions, mismatched scope, or past expiration timestamp */
             400: {
                 headers: {
                     [name: string]: unknown;

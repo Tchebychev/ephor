@@ -7,7 +7,6 @@ import {
   PlugZap,
   Plus,
   Server,
-  ShieldCheck,
   Trash2,
   XCircle,
 } from "lucide-react";
@@ -22,6 +21,8 @@ import type {
   RbacRole,
 } from "../../types/domain";
 import { formatTimestamp } from "../../types/domain";
+import { ConfirmDialog } from "../ConfirmDialog";
+import { AdminWizard } from "./AdminWizard";
 
 interface GroupMappingDraft {
   ldap_group: string;
@@ -121,8 +122,11 @@ function tlsBadgeStyle(mode: LdapTlsMode): { label: string; style: React.CSSProp
 export function LdapAdminTab({ organization }: AdminTabProps) {
   const queryClient = useQueryClient();
   const [form, setForm] = useState<LdapFormState>(DEFAULT_FORM);
+  const [formVersion, setFormVersion] = useState(0);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [providerToDelete, setProviderToDelete] = useState<LdapProviderResponse | null>(null);
   const [testResult, setTestResult] = useState<{
     slug: string;
     result: LdapTestConnectionResponse;
@@ -137,6 +141,17 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
     queryKey: ["teams", organization.slug],
     queryFn: () => api.listTeams(organization.slug),
   });
+
+  function loadForm(next: LdapFormState) {
+    setFormVersion((version) => version + 1);
+    setForm(next);
+    setFormError(null);
+    setFormSuccess(null);
+  }
+
+  function updateForm(patch: Partial<LdapFormState>) {
+    setForm((prev) => ({ ...prev, ...patch }));
+  }
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -180,13 +195,12 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
       });
     },
     onSuccess: (saved) => {
-      setFormError(null);
+      loadForm(DEFAULT_FORM);
       setFormSuccess(
         form.editingId
           ? `Fournisseur LDAP « ${saved.display_name} » mis à jour.`
           : `Fournisseur LDAP « ${saved.display_name} » créé (mot de passe bind chiffré AES-256-GCM).`,
       );
-      setForm(DEFAULT_FORM);
       void queryClient.invalidateQueries({ queryKey: ["ldap-providers", organization.slug] });
       void queryClient.invalidateQueries({ queryKey: ["auth-modes"] });
     },
@@ -202,13 +216,17 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.deleteLdapProvider(organization.slug, id),
-    onSuccess: () => {
+    onMutate: () => setActionError(null),
+    onSuccess: (_data, id) => {
+      setProviderToDelete(null);
+      if (form.editingId === id) loadForm(DEFAULT_FORM);
       setTestResult(null);
       void queryClient.invalidateQueries({ queryKey: ["ldap-providers", organization.slug] });
       void queryClient.invalidateQueries({ queryKey: ["auth-modes"] });
     },
     onError: (err) => {
-      setFormError(
+      setProviderToDelete(null);
+      setActionError(
         err instanceof ApiClientError ? err.message : "Erreur lors de la suppression du fournisseur.",
       );
     },
@@ -219,12 +237,12 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
       const result = await api.testLdapProvider(organization.slug, provider.id);
       return { slug: provider.slug, result };
     },
+    onMutate: () => setActionError(null),
     onSuccess: (payload) => {
-      setFormError(null);
       setTestResult(payload);
     },
     onError: (err) => {
-      setFormError(
+      setActionError(
         err instanceof ApiClientError ? err.message : "Échec du test de connexion LDAP.",
       );
     },
@@ -259,9 +277,8 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
     }));
   }
 
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 18 }} data-testid="ldap-admin-tab">
-      {/* Live connection test banner */}
+  const configuredDirectories = (
+    <>
       {testResult && (
         <section
           data-testid="ldap-test-result"
@@ -308,7 +325,6 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
         </section>
       )}
 
-      {/* Existing Providers Table */}
       <section className="cc-card" data-testid="ldap-providers-table">
         <div
           style={{
@@ -413,11 +429,8 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
                           type="button"
                           className="cc-btn"
                           data-testid={`ldap-edit-btn-${p.slug}`}
-                          onClick={() => {
-                            setFormError(null);
-                            setFormSuccess(null);
-                            setForm(providerToForm(p));
-                          }}
+                          onClick={() => loadForm(providerToForm(p))}
+                          disabled={saveMutation.isPending}
                           style={{ padding: "4px 8px", fontSize: 11.5 }}
                         >
                           <Pencil size={12} /> Éditer
@@ -426,8 +439,8 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
                           type="button"
                           className="cc-btn cc-btn-danger"
                           data-testid={`ldap-delete-btn-${p.slug}`}
-                          disabled={deleteMutation.isPending}
-                          onClick={() => deleteMutation.mutate(p.id)}
+                          disabled={deleteMutation.isPending || saveMutation.isPending}
+                          onClick={() => setProviderToDelete(p)}
                           style={{ padding: "4px 8px", fontSize: 11.5 }}
                         >
                           <Trash2 size={12} /> Supprimer
@@ -440,413 +453,333 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
             </tbody>
           </table>
         )}
+        {actionError && <p className="cc-wizard-feedback" role="alert">{actionError}</p>}
       </section>
+    </>
+  );
 
-      {/* Create / Edit Provider Form */}
-      <section className="cc-card" data-testid="ldap-provider-form">
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            marginBottom: 12,
-          }}
-        >
-          <h3 style={{ margin: 0, fontSize: 14, color: "var(--text-strong)" }}>
-            {form.editingId
-              ? `Modifier l'annuaire LDAP (${form.slug})`
-              : "Configurer un annuaire LDAP / Active Directory"}
-          </h3>
-          {form.editingId && (
-            <button
-              type="button"
-              className="cc-btn"
-              onClick={() => {
-                setForm(DEFAULT_FORM);
-                setFormError(null);
-              }}
-              style={{ fontSize: 11.5 }}
-            >
-              Annuler l&apos;édition
-            </button>
-          )}
-        </div>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            saveMutation.mutate();
-          }}
-          style={{ display: "flex", flexDirection: "column", gap: 14 }}
-        >
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 140px", gap: 10 }}>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-              <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>Nom affiché</span>
-              <input
-                className="cc-input"
-                data-testid="ldap-display-name-input"
-                placeholder="Corporate Active Directory"
-                value={form.display_name}
-                onChange={(e) => setForm({ ...form, display_name: e.target.value })}
-                required
-              />
-            </label>
-
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-              <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>Slug unique</span>
-              <input
-                className="cc-input font-mono"
-                data-testid="ldap-slug-input"
-                placeholder="corp-ad"
-                value={form.slug}
-                onChange={(e) => setForm({ ...form, slug: e.target.value })}
-                disabled={Boolean(form.editingId)}
-                required
-              />
-            </label>
-
-            <label
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                fontSize: 12,
-                paddingTop: 20,
-              }}
-            >
-              <input
-                type="checkbox"
-                data-testid="ldap-enabled-checkbox"
-                checked={form.enabled}
-                onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
-              />
-              <span>Activé</span>
-            </label>
-          </div>
-
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 220px", gap: 10 }}>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-              <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>URL LDAP</span>
-              <input
-                className="cc-input font-mono"
-                data-testid="ldap-url-input"
-                placeholder="ldaps://ad.corp.local:636"
-                value={form.url}
-                onChange={(e) => setForm({ ...form, url: e.target.value })}
-                required
-              />
-            </label>
-
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-              <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>Mode TLS</span>
-              <select
-                className="cc-input"
-                data-testid="ldap-tls-mode-select"
-                value={form.tls_mode}
-                onChange={(e) => setForm({ ...form, tls_mode: e.target.value as LdapTlsMode })}
-              >
-                <option value="ldaps">LDAPS (ldaps://, recommandé)</option>
-                <option value="starttls">StartTLS (ldap:// + upgrade TLS)</option>
-                <option value="insecure_dev_only">Insecure Dev Only (ldap:// en clair)</option>
-              </select>
-            </label>
-          </div>
-
-          {form.tls_mode === "insecure_dev_only" && (
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                fontSize: 12,
-                color: "var(--sev-medium-fg)",
-                background: "var(--sev-medium-bg)",
-                border: "1px solid var(--sev-medium-bd)",
-                borderRadius: 6,
-                padding: "7px 10px",
-              }}
-            >
-              <AlertTriangle size={14} style={{ flexShrink: 0 }} />
-              <span>
-                Mode développement non chiffré : les identifiants transitent en clair. Utilise
-                LDAPS ou StartTLS en production.
-              </span>
-            </div>
-          )}
-
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-              <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>Service Bind DN</span>
-              <input
-                className="cc-input font-mono"
-                data-testid="ldap-bind-dn-input"
-                placeholder="cn=ephor-svc,ou=service,dc=corp,dc=local"
-                value={form.bind_dn}
-                onChange={(e) => setForm({ ...form, bind_dn: e.target.value })}
-                required
-              />
-            </label>
-
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-              <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>
-                Service Bind Password{" "}
-                <span style={{ fontWeight: 400, color: "var(--text-dim)" }}>
-                  (chiffré AEAD AES-256-GCM
-                  {form.editingId ? " · laisser vide pour conserver" : ""})
-                </span>
-              </span>
-              <input
-                type="password"
-                className="cc-input"
-                data-testid="ldap-bind-password-input"
-                placeholder={form.editingId ? "•••••••• (inchangé)" : "Mot de passe compte service"}
-                value={form.bind_password}
-                onChange={(e) => setForm({ ...form, bind_password: e.target.value })}
-                required={!form.editingId}
-              />
-            </label>
-          </div>
-
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-              <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>User Base DN</span>
-              <input
-                className="cc-input font-mono"
-                data-testid="ldap-user-base-dn-input"
-                placeholder="ou=people,dc=corp,dc=local"
-                value={form.user_base_dn}
-                onChange={(e) => setForm({ ...form, user_base_dn: e.target.value })}
-                required
-              />
-            </label>
-
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-              <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>
-                User Filter Template (échappement RFC 4515 sur {"{username}"})
-              </span>
-              <input
-                className="cc-input font-mono"
-                data-testid="ldap-user-filter-input"
-                value={form.user_filter_template}
-                onChange={(e) => setForm({ ...form, user_filter_template: e.target.value })}
-                required
-              />
-            </label>
-          </div>
-
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10 }}>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-              <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>UID immuable</span>
-              <input
-                className="cc-input font-mono"
-                value={form.uid_attribute}
-                onChange={(e) => setForm({ ...form, uid_attribute: e.target.value })}
-              />
-            </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-              <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>Attribut Email</span>
-              <input
-                className="cc-input font-mono"
-                value={form.email_attribute}
-                onChange={(e) => setForm({ ...form, email_attribute: e.target.value })}
-              />
-            </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-              <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>Nom complet</span>
-              <input
-                className="cc-input font-mono"
-                value={form.display_name_attribute}
-                onChange={(e) => setForm({ ...form, display_name_attribute: e.target.value })}
-              />
-            </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-              <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>Attribut Groupes</span>
-              <input
-                className="cc-input font-mono"
-                value={form.group_attribute}
-                onChange={(e) => setForm({ ...form, group_attribute: e.target.value })}
-              />
-            </label>
-          </div>
-
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-              <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>
-                Group Base DN (optionnel · OpenLDAP / posixGroup)
-              </span>
-              <input
-                className="cc-input font-mono"
-                placeholder="ou=groups,dc=corp,dc=local"
-                value={form.group_base_dn}
-                onChange={(e) => setForm({ ...form, group_base_dn: e.target.value })}
-              />
-            </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-              <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>
-                Group Filter (optionnel · {"{dn}"} / {"{username}"})
-              </span>
-              <input
-                className="cc-input font-mono"
-                placeholder="(|(member={dn})(memberUid={username}))"
-                value={form.group_filter}
-                onChange={(e) => setForm({ ...form, group_filter: e.target.value })}
-              />
-            </label>
-          </div>
-
-          <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-            <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>
-              CA TLS privée PEM (optionnel · PKI interne / air-gapped)
-            </span>
-            <textarea
-              className="cc-input font-mono"
-              rows={3}
-              placeholder="Coller le certificat racine PEM X.509 de l'autorité interne..."
-              value={form.ca_cert_pem}
-              onChange={(e) => setForm({ ...form, ca_cert_pem: e.target.value })}
-              style={{ resize: "vertical", fontSize: 11.5 }}
-            />
-          </label>
-
-          {/* Dynamic Group Mappings */}
-          <div
-            style={{
-              border: "1px solid var(--border-subtle)",
-              borderRadius: 8,
-              padding: 12,
-              display: "flex",
-              flexDirection: "column",
-              gap: 10,
-            }}
-          >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div>
-                <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-strong)" }}>
-                  Mapping dynamique Groupes LDAP → Teams & Rôles
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 18 }} data-testid="ldap-admin-tab">
+      <AdminWizard
+        key={formVersion}
+        focusOnMount={formVersion > 0}
+        testId="ldap-provider-form"
+        submitTestId="ldap-save-btn"
+        title={form.editingId
+          ? `Modifier l’annuaire LDAP : ${form.slug}`
+          : "Ajouter un annuaire LDAP / Active Directory"}
+        saveLabel="Enregistrer"
+        saving={saveMutation.isPending}
+        onSave={() => {
+          setFormError(null);
+          setFormSuccess(null);
+          saveMutation.mutate();
+        }}
+        onCancel={form.editingId ? () => loadForm(DEFAULT_FORM) : undefined}
+        feedback={
+          formError
+            ? { kind: "err", text: formError, testId: "ldap-form-error" }
+            : formSuccess
+              ? { kind: "ok", text: formSuccess, testId: "ldap-form-success" }
+              : null
+        }
+        steps={[
+          {
+            label: "Connexion",
+            heading: "Configurer la connexion LDAP",
+            help: "Utilisez LDAPS ou StartTLS en production. Vous pourrez tester la connexion depuis la liste après enregistrement.",
+            fields: (
+              <>
+                <label className="cc-wizard-field">
+                  <span>Nom d’affichage</span>
+                  <input
+                    className="cc-input"
+                    data-testid="ldap-display-name-input"
+                    placeholder="Active Directory de l’entreprise"
+                    value={form.display_name}
+                    onChange={(e) => updateForm({ display_name: e.target.value })}
+                    required
+                  />
+                </label>
+                <label className="cc-wizard-field">
+                  <span>Slug unique</span>
+                  <input
+                    className="cc-input font-mono"
+                    data-testid="ldap-slug-input"
+                    placeholder="corp-ad"
+                    value={form.slug}
+                    onChange={(e) => updateForm({ slug: e.target.value })}
+                    disabled={Boolean(form.editingId)}
+                    required={!form.editingId}
+                  />
+                </label>
+                <label className="cc-wizard-field">
+                  <span>URL LDAP</span>
+                  <input
+                    type="url"
+                    className="cc-input font-mono"
+                    data-testid="ldap-url-input"
+                    value={form.url}
+                    onChange={(e) => updateForm({ url: e.target.value })}
+                    required
+                  />
+                </label>
+                <label className="cc-wizard-field">
+                  <span>Mode TLS</span>
+                  <select
+                    className="cc-input"
+                    data-testid="ldap-tls-mode-select"
+                    value={form.tls_mode}
+                    onChange={(e) => updateForm({ tls_mode: e.target.value as LdapTlsMode })}
+                  >
+                    <option value="ldaps">LDAPS (ldaps://, recommandé)</option>
+                    <option value="starttls">StartTLS (ldap:// + TLS)</option>
+                    <option value="insecure_dev_only">Développement uniquement (ldap:// en clair)</option>
+                  </select>
+                </label>
+                {form.tls_mode === "insecure_dev_only" && (
+                  <p className="cc-wizard-warning" role="alert">
+                    <AlertTriangle size={14} aria-hidden="true" />
+                    Les identifiants transitent en clair dans ce mode. Utilisez LDAPS ou StartTLS en production.
+                  </p>
+                )}
+                <details className="cc-wizard-advanced">
+                  <summary>Certificat TLS privé</summary>
+                  <div>
+                    <label className="cc-wizard-field">
+                      <span>Certificat racine de l’autorité interne (PEM)</span>
+                      <textarea
+                        className="cc-input font-mono"
+                        rows={3}
+                        placeholder="-----BEGIN CERTIFICATE-----"
+                        value={form.ca_cert_pem}
+                        onChange={(e) => updateForm({ ca_cert_pem: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                </details>
+              </>
+            ),
+          },
+          {
+            label: "Compte et recherche",
+            heading: "Configurer le compte de service et la recherche",
+            help: <>Le compte de service effectue les recherches dans l’annuaire. Le filtre doit contenir <code>{"{username}"}</code>, qui est échappé lors de la recherche (RFC 4515).</>,
+            fields: (
+              <>
+                <label className="cc-wizard-field">
+                  <span>DN du compte de service</span>
+                  <input
+                    className="cc-input font-mono"
+                    data-testid="ldap-bind-dn-input"
+                    placeholder="cn=ephor-svc,ou=service,dc=corp,dc=local"
+                    value={form.bind_dn}
+                    onChange={(e) => updateForm({ bind_dn: e.target.value })}
+                    required
+                  />
+                </label>
+                <div className="cc-wizard-field">
+                  <label htmlFor="ldap-bind-password">Mot de passe du compte de service</label>
+                  <input
+                    id="ldap-bind-password"
+                    type="password"
+                    autoComplete="new-password"
+                    className="cc-input"
+                    data-testid="ldap-bind-password-input"
+                    aria-describedby="ldap-bind-password-hint"
+                    value={form.bind_password}
+                    onChange={(e) => updateForm({ bind_password: e.target.value })}
+                    required={!form.editingId}
+                  />
+                  <small id="ldap-bind-password-hint" className="cc-wizard-hint">
+                    {form.editingId ? "Laissez vide pour conserver le mot de passe actuel." : "Le mot de passe est chiffré à l’enregistrement."}
+                  </small>
                 </div>
-                <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                  Resynchronisé à chaque login : tout retrait d&apos;un groupe LDAP révoque
-                  automatiquement l&apos;accès correspondant.
-                </div>
-              </div>
-              <button
-                type="button"
-                className="cc-btn"
-                data-testid="ldap-add-mapping-btn"
-                onClick={addGroupMappingRow}
-                style={{ fontSize: 11.5 }}
-              >
-                <Plus size={12} /> Ajouter une règle
-              </button>
-            </div>
-
-            {form.group_mappings.map((row, idx) => (
-              <div
-                key={idx}
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "1fr 180px 160px auto",
-                  gap: 8,
-                  alignItems: "center",
-                }}
-              >
-                <input
-                  className="cc-input font-mono"
-                  placeholder="CN=AppSec,OU=Groups,DC=corp,DC=local ou appsec"
-                  value={row.ldap_group}
-                  onChange={(e) => updateGroupMappingRow(idx, { ldap_group: e.target.value })}
-                  required
-                />
-                <select
-                  className="cc-input"
-                  value={row.team_slug}
-                  onChange={(e) => updateGroupMappingRow(idx, { team_slug: e.target.value })}
-                >
-                  <option value="">Aucune Team</option>
-                  {teams.map((t) => (
-                    <option key={t.id} value={t.slug}>
-                      Team: {t.name} ({t.slug})
-                    </option>
+                <label className="cc-wizard-field">
+                  <span>Base DN des utilisateurs</span>
+                  <input
+                    className="cc-input font-mono"
+                    data-testid="ldap-user-base-dn-input"
+                    placeholder="ou=people,dc=corp,dc=local"
+                    value={form.user_base_dn}
+                    onChange={(e) => updateForm({ user_base_dn: e.target.value })}
+                    required
+                  />
+                </label>
+                <label className="cc-wizard-field">
+                  <span>Filtre de recherche des utilisateurs</span>
+                  <input
+                    className="cc-input font-mono"
+                    data-testid="ldap-user-filter-input"
+                    value={form.user_filter_template}
+                    onChange={(e) => updateForm({ user_filter_template: e.target.value })}
+                    required
+                  />
+                </label>
+                <details className="cc-wizard-advanced">
+                  <summary>Attributs des utilisateurs</summary>
+                  <div>
+                    <label className="cc-wizard-field">
+                      <span>Identifiant immuable</span>
+                      <input
+                        className="cc-input font-mono"
+                        value={form.uid_attribute}
+                        onChange={(e) => updateForm({ uid_attribute: e.target.value })}
+                      />
+                    </label>
+                    <label className="cc-wizard-field">
+                      <span>Adresse e-mail</span>
+                      <input
+                        className="cc-input font-mono"
+                        value={form.email_attribute}
+                        onChange={(e) => updateForm({ email_attribute: e.target.value })}
+                      />
+                    </label>
+                    <label className="cc-wizard-field">
+                      <span>Nom complet</span>
+                      <input
+                        className="cc-input font-mono"
+                        value={form.display_name_attribute}
+                        onChange={(e) => updateForm({ display_name_attribute: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                </details>
+              </>
+            ),
+          },
+          {
+            label: "Groupes et options",
+            heading: "Définir les groupes et l’activation",
+            help: "Les équipes et rôles dérivés des groupes de l’annuaire sont resynchronisés à chaque connexion LDAP.",
+            fields: (
+              <>
+                <div className="cc-wizard-mappings">
+                  <h4>Correspondance des groupes</h4>
+                  {form.group_mappings.length === 0 && (
+                    <p className="cc-wizard-hint">Aucune règle. Associez un groupe à une équipe ou à un rôle si nécessaire.</p>
+                  )}
+                  {form.group_mappings.map((row, idx) => (
+                    <fieldset className="cc-wizard-mapping" key={idx}>
+                      <legend className="sr-only">Règle {idx + 1}</legend>
+                      <label className="cc-wizard-field">
+                        <span>Groupe LDAP</span>
+                        <input
+                          className="cc-input font-mono"
+                          placeholder="CN=AppSec,OU=Groups,DC=corp,DC=local"
+                          value={row.ldap_group}
+                          onChange={(e) => updateGroupMappingRow(idx, { ldap_group: e.target.value })}
+                          required
+                        />
+                      </label>
+                      <label className="cc-wizard-field">
+                        <span>Équipe</span>
+                        <select
+                          className="cc-input"
+                          value={row.team_slug}
+                          onChange={(e) => updateGroupMappingRow(idx, { team_slug: e.target.value })}
+                        >
+                          <option value="">Aucune équipe</option>
+                          {teams.map((team) => (
+                            <option key={team.id} value={team.slug}>{team.name} ({team.slug})</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="cc-wizard-field">
+                        <span>Rôle dans l’organisation</span>
+                        <select
+                          className="cc-input"
+                          value={row.organization_role}
+                          onChange={(e) => updateGroupMappingRow(idx, { organization_role: e.target.value as RbacRole | "" })}
+                        >
+                          <option value="">Aucun rôle</option>
+                          <option value="viewer">Viewer</option>
+                          <option value="developer">Developer</option>
+                          <option value="security_lead">SecurityLead</option>
+                          <option value="admin">Admin</option>
+                        </select>
+                      </label>
+                      <button
+                        type="button"
+                        className="cc-btn"
+                        onClick={() => removeGroupMappingRow(idx)}
+                        aria-label={`Retirer la règle ${idx + 1}`}
+                      >
+                        <Trash2 size={13} aria-hidden="true" />
+                      </button>
+                    </fieldset>
                   ))}
-                </select>
-                <select
-                  className="cc-input"
-                  value={row.organization_role}
-                  onChange={(e) =>
-                    updateGroupMappingRow(idx, {
-                      organization_role: e.target.value as RbacRole | "",
-                    })
-                  }
-                >
-                  <option value="">Aucun rôle Org</option>
-                  <option value="viewer">Viewer</option>
-                  <option value="developer">Developer</option>
-                  <option value="security_lead">SecurityLead</option>
-                  <option value="admin">Admin</option>
-                </select>
-                <button
-                  type="button"
-                  className="cc-btn cc-btn-danger"
-                  onClick={() => removeGroupMappingRow(idx)}
-                  aria-label="Supprimer cette règle"
-                  style={{ padding: "5px 7px" }}
-                >
-                  <Trash2 size={12} />
-                </button>
-              </div>
-            ))}
-          </div>
-
-          {formError && (
-            <div
-              role="alert"
-              data-testid="ldap-form-error"
-              style={{
-                fontSize: 12,
-                color: "#fca5a5",
-                background: "rgba(239, 68, 68, 0.14)",
-                border: "1px solid rgba(239, 68, 68, 0.35)",
-                borderRadius: 6,
-                padding: "7px 10px",
-              }}
-            >
-              {formError}
-            </div>
-          )}
-
-          {formSuccess && (
-            <div
-              data-testid="ldap-form-success"
-              style={{
-                fontSize: 12,
-                color: "#6ee7b7",
-                background: "rgba(16, 185, 129, 0.14)",
-                border: "1px solid rgba(16, 185, 129, 0.35)",
-                borderRadius: 6,
-                padding: "7px 10px",
-              }}
-            >
-              {formSuccess}
-            </div>
-          )}
-
-          <div style={{ display: "flex", justifyContent: "flex-end" }}>
-            <button
-              type="submit"
-              className="cc-btn cc-btn-primary"
-              data-testid="ldap-save-btn"
-              disabled={saveMutation.isPending}
-            >
-              <ShieldCheck size={14} />
-              {saveMutation.isPending
-                ? "Enregistrement…"
-                : form.editingId
-                  ? "Mettre à jour LDAP"
-                  : "Enregistrer l'annuaire LDAP"}
-            </button>
-          </div>
-        </form>
-      </section>
+                  <button type="button" className="cc-btn" data-testid="ldap-add-mapping-btn" onClick={addGroupMappingRow}>
+                    <Plus size={12} /> Ajouter une règle
+                  </button>
+                </div>
+                <details className="cc-wizard-advanced">
+                  <summary>Paramètres de recherche des groupes</summary>
+                  <div>
+                    <label className="cc-wizard-field">
+                      <span>Attribut des groupes</span>
+                      <input
+                        className="cc-input font-mono"
+                        value={form.group_attribute}
+                        onChange={(e) => updateForm({ group_attribute: e.target.value })}
+                      />
+                    </label>
+                    <label className="cc-wizard-field">
+                      <span>Base DN des groupes (facultatif)</span>
+                      <input
+                        className="cc-input font-mono"
+                        placeholder="ou=groups,dc=corp,dc=local"
+                        value={form.group_base_dn}
+                        onChange={(e) => updateForm({ group_base_dn: e.target.value })}
+                      />
+                    </label>
+                    <label className="cc-wizard-field">
+                      <span>Filtre de recherche des groupes (facultatif)</span>
+                      <input
+                        className="cc-input font-mono"
+                        placeholder="(|(member={dn})(memberUid={username}))"
+                        value={form.group_filter}
+                        onChange={(e) => updateForm({ group_filter: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                </details>
+                <label className="cc-wizard-check">
+                  <input
+                    type="checkbox"
+                    data-testid="ldap-enabled-checkbox"
+                    checked={form.enabled}
+                    onChange={(e) => updateForm({ enabled: e.target.checked })}
+                  />
+                  Activer cet annuaire pour la connexion
+                </label>
+              </>
+            ),
+          },
+        ]}
+      />
+      {configuredDirectories}
+      <ConfirmDialog
+        open={Boolean(providerToDelete)}
+        title="Supprimer l’annuaire LDAP / AD ?"
+        description={
+          providerToDelete ? (
+            <>
+              L’annuaire <strong>{providerToDelete.display_name}</strong> (
+              <code className="font-mono">{providerToDelete.slug}</code>) et le mot de passe
+              chiffré du compte de service seront supprimés. Les utilisateurs ne pourront plus se
+              connecter via cet annuaire.
+            </>
+          ) : null
+        }
+        confirmLabel="Supprimer"
+        pendingLabel="Suppression…"
+        pending={deleteMutation.isPending}
+        onCancel={() => setProviderToDelete(null)}
+        onConfirm={() => {
+          if (providerToDelete) deleteMutation.mutate(providerToDelete.id);
+        }}
+      />
     </div>
   );
 }

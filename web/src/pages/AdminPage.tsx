@@ -58,6 +58,10 @@ export function AdminPage({
     : null;
   const ActiveTabComponent = activeTab?.component ?? null;
   const ActiveIcon = activeTab?.icon ?? null;
+  const isOrgScopedConfiguration =
+    activeTab?.category === "scm" ||
+    activeTab?.category === "identity" ||
+    activeTab?.id === "webhooks";
 
   return (
     <div className="cc-admin-shell" data-testid="admin-page">
@@ -141,9 +145,10 @@ export function AdminPage({
           />
         </header>
 
-        <div style={{ flex: 1, overflowY: "auto", padding: "18px 22px 32px" }}>
+        <div className="cc-admin-content">
           {ActiveTabComponent ? (
             <ActiveTabComponent
+              key={isOrgScopedConfiguration ? selectedOrg.id : undefined}
               me={me}
               organization={selectedOrg}
               onSelectOrganization={onSelectOrg}

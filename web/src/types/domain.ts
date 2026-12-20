@@ -9,6 +9,7 @@ export type AlertListResponse = components["schemas"]["AlertListResponse"];
 export type AlertPillar = components["schemas"]["AlertPillar"];
 export type AlertSummary = components["schemas"]["AlertSummary"];
 export type ApiErrorBody = components["schemas"]["ApiErrorBody"];
+export type ApiTokenPermission = components["schemas"]["ApiTokenPermission"];
 export type ApiTokenScope = components["schemas"]["ApiTokenScope"];
 export type ApiTokenSummary = components["schemas"]["ApiTokenSummary"];
 export type AuditLogEntry = components["schemas"]["AuditLogEntry"];

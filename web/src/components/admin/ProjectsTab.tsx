@@ -6,6 +6,7 @@ import { api, ApiClientError } from "../../api/client";
 import type { AdminTabProps } from "../../extensions/registry";
 import type { ProjectResponse, QualityGateSeverity } from "../../types/domain";
 import { effectiveOrgRole, roleSatisfies } from "../../types/domain";
+import { ConfirmDialog } from "../ConfirmDialog";
 
 const SEVERITIES: QualityGateSeverity[] = ["info", "low", "medium", "high", "critical"];
 
@@ -17,6 +18,7 @@ export function ProjectsTab({ me, organization }: AdminTabProps) {
   const [subpath, setSubpath] = useState("");
   const [qgOverride, setQgOverride] = useState<string>("");
   const [formError, setFormError] = useState<string | null>(null);
+  const [projectToDelete, setProjectToDelete] = useState<ProjectResponse | null>(null);
 
   const isAdmin = roleSatisfies(effectiveOrgRole(me, organization.id), "admin");
 
@@ -64,8 +66,13 @@ export function ProjectsTab({ me, organization }: AdminTabProps) {
   const deleteMutation = useMutation({
     mutationFn: (projectSlug: string) => api.deleteProject(organization.slug, projectSlug),
     onSuccess: () => {
+      setProjectToDelete(null);
       void queryClient.invalidateQueries({ queryKey: ["projects", organization.slug] });
       void queryClient.invalidateQueries({ queryKey: ["alerts"] });
+    },
+    onError: (err) => {
+      setProjectToDelete(null);
+      setFormError(err instanceof ApiClientError ? err.message : "Erreur lors de la suppression.");
     },
   });
 
@@ -207,7 +214,7 @@ export function ProjectsTab({ me, organization }: AdminTabProps) {
                         type="button"
                         className="cc-btn"
                         data-testid={`delete-project-${p.slug}`}
-                        onClick={() => deleteMutation.mutate(p.slug)}
+                        onClick={() => setProjectToDelete(p)}
                         disabled={deleteMutation.isPending}
                         title="Supprimer le projet"
                       >
@@ -221,6 +228,28 @@ export function ProjectsTab({ me, organization }: AdminTabProps) {
           </table>
         )}
       </section>
+
+      <ConfirmDialog
+        open={Boolean(projectToDelete)}
+        title="Supprimer le projet ?"
+        description={
+          projectToDelete ? (
+            <>
+              Le projet <strong>{projectToDelete.name}</strong> (
+              <code className="font-mono">{projectToDelete.slug}</code>) ainsi que ses scans,
+              alertes, décisions de triage et jetons scopés à ce projet seront définitivement
+              supprimés.
+            </>
+          ) : null
+        }
+        confirmLabel="Supprimer"
+        pendingLabel="Suppression…"
+        pending={deleteMutation.isPending}
+        onCancel={() => setProjectToDelete(null)}
+        onConfirm={() => {
+          if (projectToDelete) deleteMutation.mutate(projectToDelete.slug);
+        }}
+      />
     </div>
   );
 }

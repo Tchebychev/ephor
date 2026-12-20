@@ -257,6 +257,8 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
 
   await page.getByTestId("admin-nav-tokens").click();
   await page.getByTestId("token-name-input").fill("ci-e2e-runner");
+  await page.getByTestId("token-scope-organization").check();
+  await page.getByTestId("token-create-wizard").getByRole("button", { name: "Continuer" }).click();
   await page.getByTestId("create-token-btn").click();
   await expect(page.getByTestId("one-time-token-banner")).toBeVisible();
   const rawToken = (await page.getByTestId("one-time-raw-token").innerText()).trim();
@@ -268,8 +270,10 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   expect(bodyAfterDismiss).not.toContain(rawToken);
   await expect(page.getByTestId("tokens-table-card")).toContainText("ci-e2e-runner");
 
-  // Revoke API token and verify status flips to Révoqué
+  // Revoke API token (with confirmation dialog) and verify status flips to Révoqué
   await page.locator('[data-testid^="revoke-token-"]').first().click();
+  await expect(page.getByRole("alertdialog")).toBeVisible();
+  await page.getByTestId("confirm-dialog-confirm").click();
   await expect(page.getByTestId("tokens-table-card")).toContainText("Révoqué");
 
   // AuditLog verification & JSON export
