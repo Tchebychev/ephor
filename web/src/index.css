@@ -173,12 +173,18 @@ button:disabled {
 }
 
 .cc-shell {
+  --cc-left-rail-width: 248px;
+  --cc-inspector-width: 448px;
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr) 448px;
+  grid-template-columns: var(--cc-left-rail-width) minmax(0, 1fr);
   height: 100vh;
   overflow: hidden;
   background: var(--bg-canvas);
   color: var(--text-primary);
+}
+
+.cc-shell-with-inspector {
+  grid-template-columns: var(--cc-left-rail-width) minmax(0, 1fr) var(--cc-inspector-width);
 }
 
 .cc-admin-shell {
@@ -192,10 +198,27 @@ button:disabled {
 
 @media (max-width: 1180px) {
   .cc-shell {
-    grid-template-columns: 210px minmax(0, 1fr) 370px;
+    --cc-left-rail-width: 210px;
+    --cc-inspector-width: 370px;
   }
   .cc-admin-shell {
     grid-template-columns: 210px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .cc-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: min(24vh, 160px) minmax(0, 1fr);
+  }
+  .cc-shell-with-inspector {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .cc-shell-with-inspector > * {
+    grid-area: 1 / 1;
+  }
+  .cc-shell-with-inspector > :not(.cc-alert-inspector) {
+    visibility: hidden;
   }
 }
 
@@ -290,6 +313,49 @@ button:disabled {
 
 .cc-btn-danger:hover:not(:disabled) {
   background: var(--danger-hover);
+}
+
+.cc-alert-inspector {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-rail);
+  border-left: 1px solid var(--border-subtle);
+}
+
+.cc-alert-inspector-header {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-topbar);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cc-alert-inspector-close {
+  flex-shrink: 0;
+  padding: 6px;
+}
+
+.cc-alert-inspector-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 13px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 17px 24px;
+}
+
+.cc-alert-inspector-state {
+  color: var(--text-muted);
+  font-size: 13px;
 }
 
 .cc-card {

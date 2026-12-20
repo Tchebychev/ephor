@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, ApiClientError, setCsrfToken } from "./api/client";
@@ -83,6 +83,11 @@ export function App() {
   const [selectedAlertId, setSelectedAlertId] = useState<string | null>(initialDeepLink.alertId);
   const [deepLinkAlertId, setDeepLinkAlertId] = useState<string | null>(initialDeepLink.alertId);
   const [bucket, setBucket] = useState<AlertBucketFilter>("open");
+
+  const handleSelectAlert = useCallback((alertId: string | null) => {
+    setSelectedAlertId(alertId);
+    setDeepLinkAlertId(null);
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -357,7 +362,7 @@ export function App() {
       bucket={bucket}
       onSelectBucket={setBucket}
       selectedAlertId={selectedAlertId}
-      onSelectAlert={setSelectedAlertId}
+      onSelectAlert={handleSelectAlert}
       deepLinkAlertId={deepLinkAlertId}
       activeView={activeView}
       onNavigate={handleNavigate}

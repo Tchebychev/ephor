@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -8,6 +8,7 @@ import {
   MessageSquarePlus,
   ShieldAlert,
   Wrench,
+  X,
 } from "lucide-react";
 
 import { api, ApiClientError } from "../api/client";
@@ -34,7 +35,8 @@ import { InlineDiffSnippet, ModifySnippetBadge } from "./InlineDiffSnippet";
 export interface AlertInspectorProps {
   me: AuthMeResponse;
   organization: Organization;
-  alertId: string | null;
+  alertId: string;
+  onClose: () => void;
 }
 
 function defaultExpirationDate(): string {
@@ -78,7 +80,50 @@ function describeEvent(ev: AlertEventResponse): string {
   }
 }
 
-export function AlertInspector({ me, organization, alertId }: AlertInspectorProps) {
+export function AlertInspector({ onClose, ...detailProps }: AlertInspectorProps) {
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    closeButtonRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  return (
+    <aside
+      className="cc-alert-inspector"
+      aria-labelledby="alert-inspector-label"
+      data-testid="alert-inspector"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented) {
+          event.stopPropagation();
+          onClose();
+        }
+      }}
+    >
+      <header className="cc-alert-inspector-header">
+        <span id="alert-inspector-label">Détail de l&apos;alerte</span>
+        <button
+          ref={closeButtonRef}
+          type="button"
+          className="cc-btn cc-alert-inspector-close"
+          aria-label="Fermer le détail de l'alerte"
+          title="Fermer le détail de l'alerte (Échap)"
+          onClick={onClose}
+        >
+          <X size={16} aria-hidden="true" />
+        </button>
+      </header>
+      <div className="cc-alert-inspector-content">
+        <AlertInspectorContent {...detailProps} />
+      </div>
+    </aside>
+  );
+}
+
+function AlertInspectorContent({
+  me,
+  organization,
+  alertId,
+}: Omit<AlertInspectorProps, "onClose">) {
   const queryClient = useQueryClient();
   const [reason, setReason] = useState("");
   const [expiresDate, setExpiresDate] = useState(defaultExpirationDate);
@@ -88,8 +133,7 @@ export function AlertInspector({ me, organization, alertId }: AlertInspectorProp
 
   const detailQuery = useQuery({
     queryKey: ["alert-detail", alertId],
-    queryFn: () => api.getAlert(alertId!),
-    enabled: Boolean(alertId),
+    queryFn: () => api.getAlert(alertId),
   });
 
   const alert: AlertDetailResponse | undefined = detailQuery.data;
@@ -151,9 +195,7 @@ export function AlertInspector({ me, organization, alertId }: AlertInspectorProp
     onSuccess: () => {
       setCommentText("");
       setCommentError(null);
-      if (alertId) {
-        void queryClient.invalidateQueries({ queryKey: ["alert-detail", alertId] });
-      }
+      void queryClient.invalidateQueries({ queryKey: ["alert-detail", alertId] });
     },
     onError: (err) => {
       setCommentError(
@@ -162,37 +204,14 @@ export function AlertInspector({ me, organization, alertId }: AlertInspectorProp
     },
   });
 
-  if (!alertId) {
+  if (!alert) {
     return (
-      <aside
-        data-testid="alert-inspector"
-        style={{
-          background: "var(--bg-rail)",
-          borderLeft: "1px solid var(--border-subtle)",
-          padding: 20,
-          color: "var(--text-muted)",
-          fontSize: 13,
-        }}
+      <div
+        className="cc-alert-inspector-state"
+        role={detailQuery.isError ? "alert" : "status"}
       >
-        Sélectionne une Alert dans la liste pour l&apos;inspecter et la trier.
-      </aside>
-    );
-  }
-
-  if (detailQuery.isLoading || !alert) {
-    return (
-      <aside
-        data-testid="alert-inspector"
-        style={{
-          background: "var(--bg-rail)",
-          borderLeft: "1px solid var(--border-subtle)",
-          padding: 20,
-          color: "var(--text-muted)",
-          fontSize: 13,
-        }}
-      >
-        {detailQuery.isError ? "Impossible de charger le détail de cette Alert." : "Chargement…"}
-      </aside>
+        {detailQuery.isError ? "Impossible de charger le détail de cette alerte." : "Chargement…"}
+      </div>
     );
   }
 
@@ -251,18 +270,7 @@ export function AlertInspector({ me, organization, alertId }: AlertInspectorProp
     alert.pillar === "secrets" ? buildModificationPreview(alert.snippet, alert.start_line) : null;
 
   return (
-    <aside
-      data-testid="alert-inspector"
-      style={{
-        background: "var(--bg-rail)",
-        borderLeft: "1px solid var(--border-subtle)",
-        overflowY: "auto",
-        padding: "16px 17px 24px",
-        display: "flex",
-        flexDirection: "column",
-        gap: 13,
-      }}
-    >
+    <>
       {/* Header metadata */}
       <div>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
@@ -648,7 +656,7 @@ export function AlertInspector({ me, organization, alertId }: AlertInspectorProp
           ))}
         </div>
       </section>
-    </aside>
+    </>
   );
 }
 

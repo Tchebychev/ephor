@@ -102,6 +102,9 @@ export function WorkbenchPage({
   const [search, setSearch] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(true);
   const expandedDeepLinkRef = useRef<string | null>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const selectedRowRef = useRef<HTMLDivElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
 
   const alertsQuery = useQuery({
     queryKey: [
@@ -133,29 +136,23 @@ export function WorkbenchPage({
   const qualityGate = alertsQuery.data?.quality_gate;
 
   // Preserve deep-linked `?alert=<id>` (switching to `all` bucket if it is triaged/suppressed/fixed)
-  // while keeping the inspector anchored on a visible row during normal filtering.
+  // and keep an open inspector anchored on a visible row during normal filtering.
   useEffect(() => {
-    if (!alertsQuery.isSuccess) {
+    if (selectedAlertId === null) {
+      expandedDeepLinkRef.current = null;
       return;
     }
-    if (
-      selectedAlertId &&
-      selectedAlertId === deepLinkAlertId &&
-      !items.some((item) => item.id === selectedAlertId) &&
-      bucket !== "all" &&
-      expandedDeepLinkRef.current !== selectedAlertId
-    ) {
-      expandedDeepLinkRef.current = selectedAlertId;
-      onSelectBucket("all");
+    if (!alertsQuery.isSuccess || items.some((item) => item.id === selectedAlertId)) {
       return;
     }
-    if (items.length === 0) {
-      return;
-    }
-    if (!selectedAlertId || !items.some((item) => item.id === selectedAlertId)) {
-      if (selectedAlertId && selectedAlertId === deepLinkAlertId && bucket !== "all") {
-        return;
+    if (selectedAlertId === deepLinkAlertId && bucket !== "all") {
+      if (expandedDeepLinkRef.current !== selectedAlertId) {
+        expandedDeepLinkRef.current = selectedAlertId;
+        onSelectBucket("all");
       }
+      return;
+    }
+    if (items.length > 0) {
       onSelectAlert(items[0].id);
     }
   }, [
@@ -167,6 +164,19 @@ export function WorkbenchPage({
     onSelectBucket,
     onSelectAlert,
   ]);
+
+  useEffect(() => {
+    if (selectedAlertId === null && returnFocusRef.current) {
+      const target = returnFocusRef.current;
+      returnFocusRef.current = null;
+      (target.isConnected ? target : mainRef.current)?.focus();
+    }
+  }, [selectedAlertId]);
+
+  function closeInspector() {
+    returnFocusRef.current = selectedRowRef.current ?? mainRef.current;
+    onSelectAlert(null);
+  }
 
   const activeFilterCount =
     (pillar !== "all" ? 1 : 0) +
@@ -193,7 +203,10 @@ export function WorkbenchPage({
         : `${projects.length} projet(s) · SAST, SCA & Secrets`;
 
   return (
-    <div className="cc-shell" data-testid="command-center-workbench">
+    <div
+      className={selectedAlertId ? "cc-shell cc-shell-with-inspector" : "cc-shell"}
+      data-testid="command-center-workbench"
+    >
       {/* Zone 1: Fixed Left Rail */}
       <LeftRail
         me={me}
@@ -217,6 +230,8 @@ export function WorkbenchPage({
 
       {/* Zone 2: Dense Central Workbench */}
       <main
+        ref={mainRef}
+        tabIndex={-1}
         style={{
           display: "flex",
           flexDirection: "column",
@@ -500,13 +515,20 @@ export function WorkbenchPage({
         <AlertsTable
           alerts={items}
           selectedAlertId={selectedAlertId}
+          selectedRowRef={selectedRowRef}
           onSelectAlert={onSelectAlert}
           isLoading={alertsQuery.isLoading}
         />
       </main>
 
-      {/* Zone 3: Always-Open Right Inspector */}
-      <AlertInspector me={me} organization={selectedOrg} alertId={selectedAlertId} />
+      {selectedAlertId && (
+        <AlertInspector
+          me={me}
+          organization={selectedOrg}
+          alertId={selectedAlertId}
+          onClose={closeInspector}
+        />
+      )}
     </div>
   );
 }

@@ -74,11 +74,20 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await expect(page.getByTestId("quality-gate-badge")).toContainText("FAIL");
   await expect(page.getByTestId("quality-gate-badge")).toContainText("3");
 
+  const inspector = page.getByTestId("alert-inspector");
+  const closeInspector = inspector.getByRole("button", { name: "Fermer le détail de l'alerte" });
+  const tableWidth = () =>
+    page.getByTestId("alerts-table-scroll").evaluate((table) => table.clientWidth);
+  await expect(inspector).toHaveCount(0);
+  const fullTableWidth = await tableWidth();
+
   // 4. Multi-pillar filtering (SAST / SCA / Secrets) + unified inline diffs + SCM file permalinks
   await page.getByTestId("filter-pillar-sast").click();
-  await expect(page.locator('[data-pillar="sast"]')).toHaveCount(1);
+  const sastRow = page.locator('[data-pillar="sast"]');
+  await expect(sastRow).toHaveCount(1);
   await expect(page.locator('[data-pillar="sca"]')).toHaveCount(0);
   await expect(page.locator('[data-pillar="secrets"]')).toHaveCount(0);
+  await sastRow.click();
   await expect(page.getByTestId("inspector-snippet-card")).toHaveCount(0);
   await expect(page.getByTestId("sast-inline-diff")).toBeVisible();
   await expect(page.locator('[data-diff-kind="removed"]')).toContainText("cursor.execute(f\"SELECT");
@@ -88,8 +97,19 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
     "https://github.com/acme/payments-api/blob/9f3c2a1b0d4e5f6a7b8c9d0e1f2a3b4c5d6e7f80/src/billing/invoices.py#L47",
   );
 
+  expect(await tableWidth()).toBeLessThan(fullTableWidth);
+  await closeInspector.click();
+  await expect(inspector).toHaveCount(0);
+  await expect(sastRow).toBeFocused();
+  await expect.poll(tableWidth).toBe(fullTableWidth);
+  await expect(page).not.toHaveURL(/[?&]alert=/);
+
   await page.getByTestId("filter-pillar-sca").click();
-  await expect(page.locator('[data-pillar="sca"]')).toHaveCount(1);
+  const scaRow = page.locator('[data-pillar="sca"]');
+  await expect(scaRow).toHaveCount(1);
+  await expect(inspector).toHaveCount(0);
+  await scaRow.press("Enter");
+  await expect(closeInspector).toBeFocused();
   await expect(page.getByTestId("inspector-fixed-version")).toContainText("2.2.3 → 2.3.1");
   await expect(page.getByTestId("inspector-remediation-card")).toContainText("Upgrade urllib3");
   await expect(page.getByTestId("inspector-snippet-card")).toHaveCount(0);
@@ -268,6 +288,7 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await expect(page.getByTestId("scope-pr-btn").getByTestId("quality-gate-badge")).toHaveText(
     "FAIL",
   );
+  await page.getByTestId("alerts-table-body").getByRole("row").click();
   await expect(page.getByTestId("inspector-title")).toContainText("PR #184");
   await expect(page.getByText("~ À modifier", { exact: true })).toBeVisible();
   await expect(page.locator('[data-diff-kind="modify"]')).toHaveCount(1);
@@ -289,6 +310,7 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await page.getByTestId("scope-pr-btn").click();
   await page.getByTestId("pr-number-input").fill(String(server.prNumber));
   await page.getByTestId("pr-number-input").press("Enter");
+  await page.getByTestId("alerts-table-body").getByRole("row").click();
   await expect(page.getByTestId("triage-btn-accepted_risk")).toBeDisabled();
   await expect(page.getByTestId("triage-btn-false_positive")).toBeEnabled();
 
@@ -298,7 +320,8 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
     { waitUntil: "networkidle" },
   );
   await expect(page.getByTestId("command-center-workbench")).toBeVisible();
-  await expect(page.getByTestId("inspector-title")).toContainText(`PR #${server.prNumber}`);
+  await expect(page.getByRole("heading", { name: `Delta PR #${server.prNumber}` })).toBeVisible();
+  await expect(inspector).toHaveCount(0);
   expect(new URL(page.url()).searchParams.get("pr")).toBe(String(server.prNumber));
   expect(new URL(page.url()).searchParams.get("project")).toBe(server.projectSlug);
 
@@ -314,13 +337,24 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   const scaAlert = alertsPayload.items.find((a) => a.pillar === "sca");
   expect(scaAlert).toBeDefined();
 
-  await page.goto(
-    `${server.baseUrl}/?org=${server.orgSlug}&project=${server.projectSlug}&alert=${scaAlert!.id}`,
-    { waitUntil: "networkidle" },
-  );
+  const projectUrl = `${server.baseUrl}/?org=${server.orgSlug}&project=${server.projectSlug}`;
+  const alertUrl = `${projectUrl}&alert=${scaAlert!.id}`;
+  await page.goto(alertUrl, { waitUntil: "networkidle" });
   await expect(page.getByTestId("command-center-workbench")).toBeVisible();
   await expect(page.getByTestId("inspector-fixed-version")).toContainText("2.3.1");
   expect(new URL(page.url()).searchParams.get("alert")).toBe(scaAlert!.id);
+  await closeInspector.press("Escape");
+  await expect(inspector).toHaveCount(0);
+  await expect(page).toHaveURL(projectUrl);
+
+  await test.step("the detail panel can also be closed in a narrow window", async () => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.goto(alertUrl);
+    await expect(closeInspector).toBeInViewport({ ratio: 1 });
+    await closeInspector.click();
+    await expect(inspector).toHaveCount(0);
+    await expect(page.getByTestId("alerts-table-scroll")).toBeInViewport();
+  });
 
   // 10. Final zero-CDN & zero-runtime-error guarantees
   expect(externalRequests).toEqual([]);

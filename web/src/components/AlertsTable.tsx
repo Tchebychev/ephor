@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, type Ref } from "react";
 import {
   createColumnHelper,
   flexRender,
@@ -13,6 +13,7 @@ import { AlertStatusBadge, PillarBadge, SeverityBadge } from "./Badges";
 export interface AlertsTableProps {
   alerts: AlertSummary[];
   selectedAlertId: string | null;
+  selectedRowRef: Ref<HTMLDivElement>;
   onSelectAlert: (alertId: string) => void;
   isLoading: boolean;
 }
@@ -25,6 +26,7 @@ const ROW_HEIGHT = 58;
 export function AlertsTable({
   alerts,
   selectedAlertId,
+  selectedRowRef,
   onSelectAlert,
   isLoading,
 }: AlertsTableProps) {
@@ -238,6 +240,7 @@ export function AlertsTable({
             return (
               <div
                 key={row.id}
+                ref={isSelected ? selectedRowRef : undefined}
                 role="row"
                 tabIndex={0}
                 data-testid={`alert-row-${alert.id}`}

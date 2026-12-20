@@ -16,6 +16,8 @@ docker compose up --build
 
 Open `http://localhost:8080` and inspect internal Prometheus metrics at `http://127.0.0.1:9090/metrics`.
 
+Select an alert to open its detail panel. Close it with **×** or press **Escape** from inside the panel to return to the alert list.
+
 In the alert inspector, `~ À modifier` marks an excerpt that needs a change when no replacement is shown. Proposed changes keep the `-` / `+` diff, and secret values remain masked.
 
 ### Kubernetes HA Production (Default Helm Chart Mode)
