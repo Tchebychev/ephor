@@ -20,6 +20,7 @@ use crate::ingestion::redaction::{
 };
 use crate::ingestion::{ScanFormat, ScanRunMode, INGEST_SCAN_MAX_ATTEMPTS, JOB_TYPE_INGEST_SCAN};
 use crate::scanner::git_fetch::{fetch_repo_reference, resolve_scm_git_target};
+use crate::scanner::safe_config::load_safe_repo_config;
 use crate::scanner::{ScanJobRow, ScannerContext, JOB_TYPE_EXECUTE_SCAN_JOB};
 use crate::worker::{
     claim_next_job_for_queue, complete_claimed_job, enqueue_job_in_queue_tx, fail_claimed_job,
@@ -342,25 +343,31 @@ async fn run_scan_pipeline(
     .await;
 
     let engine_provider = Arc::clone(&ctx.engine_provider);
+    let repo_root = fetched.workspace.repo_dir().to_path_buf();
     let scan_target = fetched.scan_target.clone();
     let run_pillars = pillars.clone();
     let mut report = tokio::task::spawn_blocking(move || {
+        let safe_cfg = load_safe_repo_config(&repo_root, &scan_target, &run_pillars);
         let scanners = engine_provider.build_scanners(&run_pillars);
         let request = ScanRequest {
             target: scan_target,
             mode: ScanMode::Full,
             offline: true,
-            excludes: default_server_excludes(),
+            excludes: safe_cfg.excludes,
             diff_scope: None,
         };
         let options = RunOptions {
             request,
             pillars: run_pillars,
-            honor_legacy_ignores: false,
-            baseline: None,
+            honor_legacy_ignores: safe_cfg.honor_legacy_ignores,
+            baseline: safe_cfg.baseline,
             today_ymd: None,
         };
-        Runner.run(&scanners, &options)
+        let mut out = Runner.run(&scanners, &options);
+        out.warnings.extend(safe_cfg.warnings);
+        out.warnings.sort();
+        out.warnings.dedup();
+        out
     })
     .await
     .map_err(|err| ScanJobExecError::Permanent(format!("scanner engine task panicked: {err}")))?;
@@ -469,16 +476,6 @@ async fn run_scan_pipeline(
     })?;
 
     Ok(scan_run_id)
-}
-
-fn default_server_excludes() -> Vec<String> {
-    vec![
-        "**/.git/**".to_string(),
-        "**/node_modules/**".to_string(),
-        "**/vendor/**".to_string(),
-        "**/target/**".to_string(),
-        "**/dist/**".to_string(),
-    ]
 }
 
 async fn mark_scan_job_failed(

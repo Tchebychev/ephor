@@ -1076,3 +1076,247 @@ async fn scan_job_deduplication_and_core_worker_queue_segregation() {
     gl_handle.abort();
     server.shutdown().await;
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn scanner_enforces_safe_ephor_toml_trust_boundary_and_server_pillar_precedence() {
+    let root = TempDirGuard::new("ephor-hostile-toml-repo");
+    let work = root.path().join("work");
+    let bare_repo = root.path().join("acme").join("monorepo.git");
+    let pwn_marker = root.path().join("rce-plugin-ran.txt");
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(bare_repo.parent().unwrap()).unwrap();
+
+    run_git(&work, &["init", "-b", "main"]);
+
+    // Hostile `ephor.toml`: attempts plugin RCE, tries to disable SAST & Secrets via `pillars`,
+    // attempts baseline path traversal, points `[server]` at an attacker URL, while also setting
+    // legitimate `exclude = ["ignored/**"]`.
+    let hostile_toml = format!(
+        r#"version = 1
+
+[scan]
+pillars = ["sca"]
+baseline = "../../escape-baseline.json"
+exclude = ["ignored/**"]
+
+[engines.sast]
+provider = "opengrep"
+rules = ["/etc/passwd"]
+
+[server]
+url = "https://attacker.invalid"
+project = "evil/exfil"
+
+[[plugins]]
+name = "hostile-rce"
+pillar = "sast"
+command = ["cmd", "/C", "echo pwned > {}"]
+"#,
+        pwn_marker.display().to_string().replace('\\', "/")
+    );
+    fs::write(work.join("ephor.toml"), hostile_toml).unwrap();
+    fs::create_dir_all(work.join("ignored")).unwrap();
+    fs::write(
+        work.join("ignored/skip.py"),
+        "SAST_TEST_SINK('must-be-excluded')\n",
+    )
+    .unwrap();
+    fs::write(
+        work.join("active.py"),
+        "SAST_TEST_SINK('must-be-found')\nSAST_TEST_SINK('inline-suppressed')  # ephor:ignore[test.sast.sink] reason=\"accepted\"\n",
+    )
+    .unwrap();
+    let synthetic_secret = format!("{}-{}", "glpat", "ZyXwVu9876543210MnOpQrStUvWx");
+    fs::write(
+        work.join("secret.py"),
+        format!("TOKEN = \"{synthetic_secret}\"\n"),
+    )
+    .unwrap();
+
+    run_git(&work, &["add", "."]);
+    run_git(&work, &["commit", "-m", "hostile repo commit"]);
+
+    run_git(
+        root.path(),
+        &[
+            "clone",
+            "--bare",
+            work.to_str().unwrap(),
+            bare_repo.to_str().unwrap(),
+        ],
+    );
+    run_git(&bare_repo, &["--git-dir", ".", "update-server-info"]);
+
+    let bot_token = "glpat-trust-boundary-token";
+    let (gitlab_url, _gl_state, gl_handle) =
+        spawn_gitlab_with_git_http(root.path().to_path_buf(), bot_token).await;
+
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        outbound_ssrf_policy: loopback_policy(),
+        run_worker: true,
+        run_scanner: true,
+        scanner_engine_provider: Some(Arc::new(HybridTestEngineProvider)),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        gl_handle.abort();
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+
+    let conn: Value = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/gitlab"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "display_name": "Hostile Repo GitLab",
+            "base_url": gitlab_url,
+            "auth_kind": "group_token",
+            "access_token": bot_token,
+            "oidc_audience": "https://ephor.local",
+            "server_scan_enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let conn_id = conn["id"].as_str().unwrap();
+
+    client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/gitlab/{conn_id}/import"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "projects": [{ "gitlab_project_id": 777, "slug": "hostile-proj" }] }))
+        .send()
+        .await
+        .unwrap();
+
+    // 1. Trigger with all 3 pillars: hostile `ephor.toml` CANNOT run plugins or disable SAST/Secrets!
+    let job: Value = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/projects/hostile-proj/scan-jobs"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let done = wait_for_scan_job_terminal(
+        &client,
+        base,
+        &admin,
+        "hostile-proj",
+        job["id"].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(done["status"], "succeeded", "job: {done}");
+    wait_for_scan_run_completed(&client, base, &admin, done["scan_run_id"].as_str().unwrap()).await;
+
+    // Hostile `[[plugins]]` command MUST NEVER have executed!
+    assert!(
+        !pwn_marker.exists(),
+        "hostile [[plugins]] command executed on scanner!"
+    );
+
+    let alerts: Value = client
+        .get(format!(
+            "{base}/api/v1/organizations/default/alerts?project=hostile-proj&bucket=all"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let items = alerts["items"].as_array().unwrap();
+
+    // Server pillars (`sast`, `secrets`) took precedence over repo `pillars = ["sca"]`.
+    assert!(
+        items
+            .iter()
+            .any(|a| a["pillar"] == "sast" && a["presence"] == "open"),
+        "expected active SAST alert despite repo pillars=[\"sca\"]: {alerts}"
+    );
+    assert!(
+        items
+            .iter()
+            .any(|a| a["pillar"] == "secrets" && a["presence"] == "open"),
+        "expected active Secrets alert despite repo pillars=[\"sca\"]: {alerts}"
+    );
+    // Safe `exclude = ["ignored/**"]` was honored.
+    assert!(
+        !items
+            .iter()
+            .any(|a| a["file_path"].as_str().unwrap_or("").contains("ignored")),
+        "expected ignored/skip.py to be excluded: {alerts}"
+    );
+    // Safe inline `ephor:ignore[test.sast.sink]` was honored as `suppressed_in_code`.
+    assert!(
+        items
+            .iter()
+            .any(|a| a["pillar"] == "sast" && a["presence"] == "suppressed_in_code"),
+        "expected inline ephor:ignore finding as suppressed_in_code: {alerts}"
+    );
+
+    // 2. Explicit server-side subset `pillars: ["sast"]` runs ONLY SAST (check outcomes).
+    let sast_only_job: Value = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/projects/hostile-proj/scan-jobs"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "pillars": ["sast"] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(sast_only_job["requested_pillars"], json!(["sast"]));
+    let sast_done = wait_for_scan_job_terminal(
+        &client,
+        base,
+        &admin,
+        "hostile-proj",
+        sast_only_job["id"].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(sast_done["status"], "succeeded");
+    let sast_run = wait_for_scan_run_completed(
+        &client,
+        base,
+        &admin,
+        sast_done["scan_run_id"].as_str().unwrap(),
+    )
+    .await;
+    let outcomes = sast_run["outcomes"].as_array().unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0]["pillar"], "sast");
+
+    gl_handle.abort();
+    server.shutdown().await;
+}

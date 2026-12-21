@@ -3,6 +3,7 @@
 
 pub mod git_fetch;
 pub mod runner;
+pub mod safe_config;
 
 use std::fmt;
 use std::path::PathBuf;

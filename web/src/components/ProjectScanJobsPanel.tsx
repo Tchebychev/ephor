@@ -73,7 +73,14 @@ export function ProjectScanJobsPanel({
   const [panelOpen, setPanelOpen] = useState(false);
   const [refKind, setRefKind] = useState<"branch" | "tag">("branch");
   const [refName, setRefName] = useState("");
+  const [selectedPillars, setSelectedPillars] = useState<Record<"sast" | "sca" | "secrets", boolean>>({
+    sast: true,
+    sca: true,
+    secrets: true,
+  });
   const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  const chosenPillars = (["sast", "sca", "secrets"] as const).filter((p) => selectedPillars[p]);
 
   const jobsQuery = useQuery({
     queryKey: ["project-scan-jobs", organization.slug, project.slug],
@@ -86,11 +93,16 @@ export function ProjectScanJobsPanel({
   });
 
   const triggerMutation = useMutation({
-    mutationFn: () =>
-      api.createScanJob(organization.slug, project.slug, {
+    mutationFn: () => {
+      if (chosenPillars.length === 0) {
+        throw new Error("Sélectionnez au moins un pilier (SAST, SCA ou Secrets).");
+      }
+      return api.createScanJob(organization.slug, project.slug, {
         ref_kind: refKind,
         ref_name: refName.trim() || null,
-      }),
+        pillars: chosenPillars,
+      });
+    },
     onSuccess: (job) => {
       setPanelOpen(true);
       setFeedback({
@@ -232,11 +244,47 @@ export function ProjectScanJobsPanel({
                   style={{ height: 30, fontSize: 12, width: 210 }}
                 />
               </label>
+              <fieldset
+                style={{
+                  border: "none",
+                  margin: 0,
+                  padding: 0,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  height: 30,
+                  fontSize: 12,
+                }}
+              >
+                <legend className="sr-only">Piliers à analyser</legend>
+                {(
+                  [
+                    ["sast", "SAST"],
+                    ["sca", "SCA"],
+                    ["secrets", "Secrets"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label
+                    key={key}
+                    style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                  >
+                    <input
+                      type="checkbox"
+                      data-testid={`scan-job-pillar-${key}`}
+                      checked={selectedPillars[key]}
+                      onChange={(e) =>
+                        setSelectedPillars((prev) => ({ ...prev, [key]: e.target.checked }))
+                      }
+                    />
+                    {label}
+                  </label>
+                ))}
+              </fieldset>
               <button
                 type="submit"
                 className="cc-btn cc-btn-primary"
                 data-testid="scan-job-submit-btn"
-                disabled={triggerMutation.isPending}
+                disabled={triggerMutation.isPending || chosenPillars.length === 0}
                 style={{ height: 30, fontSize: 12 }}
               >
                 <Play size={12} /> Lancer l’analyse
