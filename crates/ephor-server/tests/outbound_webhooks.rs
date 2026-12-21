@@ -490,6 +490,13 @@ async fn admin_crud_rbac_aead_encryption_and_signed_test_delivery() {
     assert_eq!(delivery["status"], "delivered");
     assert_eq!(delivery["last_http_status"], 200);
     assert_eq!(delivery["event_type"], "webhook.test");
+    let last_test_attempt: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar("SELECT last_attempt_at FROM webhook_deliveries WHERE id = $1")
+            .bind(delivery["id"].as_str().expect("test delivery ID"))
+            .fetch_one(server.pool())
+            .await
+            .expect("query test delivery attempt timestamp");
+    assert!(last_test_attempt.is_some());
 
     let captured = receiver_state.captured();
     assert_eq!(captured.len(), 1);
@@ -887,6 +894,13 @@ async fn exponential_backoff_retries_to_dead_letter_and_manual_replay_succeeds()
         tokio::time::sleep(Duration::from_millis(30)).await;
     };
     assert_eq!(receiver_state.captured().len(), 3);
+    let dead_letter_attempt: chrono::DateTime<Utc> =
+        sqlx::query_scalar("SELECT last_attempt_at FROM webhook_deliveries WHERE id = $1")
+            .bind(&dead_delivery_id)
+            .fetch_one(server.pool())
+            .await
+            .expect("query dead-letter attempt timestamp");
+    assert!(dead_letter_attempt <= Utc::now());
 
     // Recover the receiver (200 OK) and trigger manual Admin replay via API.
     receiver_state.set_status(200);
@@ -923,6 +937,13 @@ async fn exponential_backoff_retries_to_dead_letter_and_manual_replay_succeeds()
             assert_eq!(item["attempt_count"], 4);
             assert_eq!(item["last_http_status"], 200);
             assert!(item["delivered_at"].is_string());
+            let replayed_attempt: chrono::DateTime<Utc> =
+                sqlx::query_scalar("SELECT last_attempt_at FROM webhook_deliveries WHERE id = $1")
+                    .bind(&dead_delivery_id)
+                    .fetch_one(server.pool())
+                    .await
+                    .expect("query replayed delivery attempt timestamp");
+            assert!(replayed_attempt > dead_letter_attempt);
             break;
         }
         assert!(

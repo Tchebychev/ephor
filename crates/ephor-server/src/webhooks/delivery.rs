@@ -627,6 +627,7 @@ pub async fn deliver_test_webhook(
                      last_http_status = $2,
                      last_error = NULL,
                      next_retry_at = NULL,
+                     last_attempt_at = now(),
                      delivered_at = now()
                  WHERE id = $1
                  RETURNING id, webhook_id, event_type, payload_json, status, attempt_count,
@@ -647,7 +648,8 @@ pub async fn deliver_test_webhook(
                      attempt_count = 1,
                      last_http_status = $2,
                      last_error = $3,
-                     next_retry_at = NULL
+                     next_retry_at = NULL,
+                     last_attempt_at = now()
                  WHERE id = $1
                  RETURNING id, webhook_id, event_type, payload_json, status, attempt_count,
                            max_attempts, last_http_status, last_error, next_retry_at,
@@ -816,6 +818,7 @@ pub async fn process_deliver_webhook_job(
             "UPDATE webhook_deliveries
              SET status = 'dead_letter',
                  last_error = $2,
+                 last_attempt_at = now(),
                  next_retry_at = NULL
              WHERE id = $1",
         )
@@ -834,6 +837,7 @@ pub async fn process_deliver_webhook_job(
              SET status = 'dead_letter',
                  attempt_count = attempt_count + 1,
                  last_error = $2,
+                 last_attempt_at = now(),
                  next_retry_at = NULL
              WHERE id = $1",
         )
@@ -865,6 +869,7 @@ pub async fn process_deliver_webhook_job(
                      last_http_status = $2,
                      last_error = NULL,
                      next_retry_at = NULL,
+                     last_attempt_at = now(),
                      delivered_at = now()
                  WHERE id = $1",
             )
@@ -888,6 +893,7 @@ pub async fn process_deliver_webhook_job(
                          attempt_count = attempt_count + 1,
                          last_http_status = $2,
                          last_error = $3,
+                         last_attempt_at = now(),
                          next_retry_at = NULL
                      WHERE id = $1",
                 )
@@ -906,6 +912,7 @@ pub async fn process_deliver_webhook_job(
                          attempt_count = attempt_count + 1,
                          last_http_status = $2,
                          last_error = $3,
+                         last_attempt_at = now(),
                          next_retry_at = now() + ($4::bigint * INTERVAL '1 millisecond')
                      WHERE id = $1",
                 )
