@@ -362,6 +362,20 @@ impl GitHubApiClient {
         installation_id: i64,
         private_key_pem: &[u8],
     ) -> Result<String, String> {
+        self.verify_installation_with_options(issuer, installation_id, private_key_pem, false)
+            .await
+    }
+
+    /// Verifies live connectivity, RS256 App JWT exchange, required GitHub App permissions
+    /// (`checks:write`, `pull_requests:write`, plus `contents:read` when `require_server_scan`
+    /// is enabled), and repository listing access.
+    pub async fn verify_installation_with_options(
+        &self,
+        issuer: &str,
+        installation_id: i64,
+        private_key_pem: &[u8],
+        require_server_scan: bool,
+    ) -> Result<String, String> {
         let app_jwt = generate_app_jwt(issuer, private_key_pem, Utc::now())
             .map_err(|err| format!("Impossible de signer le JWT GitHub App : {err}"))?;
 
@@ -392,6 +406,7 @@ impl GitHubApiClient {
             return Err("Réponse GitHub invalide : jeton d’installation vide.".to_string());
         }
 
+        let mut contents_read_confirmed = false;
         if !parsed.permissions.is_empty() {
             let has_checks = parsed
                 .permissions
@@ -401,14 +416,26 @@ impl GitHubApiClient {
                 .permissions
                 .get("pull_requests")
                 .is_some_and(|v| v.eq_ignore_ascii_case("write"));
-            if !has_checks || !has_prs {
-                let mut missing = Vec::new();
-                if !has_checks {
-                    missing.push("checks:write");
+            let has_contents = parsed
+                .permissions
+                .get("contents")
+                .is_some_and(|v| v.eq_ignore_ascii_case("read") || v.eq_ignore_ascii_case("write"));
+
+            let mut missing = Vec::new();
+            if !has_checks {
+                missing.push("checks:write");
+            }
+            if !has_prs {
+                missing.push("pull_requests:write");
+            }
+            if require_server_scan {
+                if has_contents {
+                    contents_read_confirmed = true;
+                } else {
+                    missing.push("contents:read");
                 }
-                if !has_prs {
-                    missing.push("pull_requests:write");
-                }
+            }
+            if !missing.is_empty() {
                 return Err(format!(
                     "Permissions GitHub App insuffisantes : {} requis.",
                     missing.join(", ")
@@ -434,9 +461,15 @@ impl GitHubApiClient {
             .map_err(|err| format!("Échec de l’accès aux dépôts GitHub : {err}"))?;
 
         let count = page.total_count.unwrap_or(page.repositories.len());
-        Ok(format!(
-            "Connexion GitHub App vérifiée ({count} dépôt(s) accessible(s))."
-        ))
+        if contents_read_confirmed {
+            Ok(format!(
+                "Connexion GitHub App vérifiée (contents:read confirmé ; {count} dépôt(s) accessible(s))."
+            ))
+        } else {
+            Ok(format!(
+                "Connexion GitHub App vérifiée ({count} dépôt(s) accessible(s))."
+            ))
+        }
     }
 
     /// Exchanges a short-lived `RS256` App JWT for an Installation Access Token.

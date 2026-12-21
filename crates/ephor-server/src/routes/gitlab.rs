@@ -84,7 +84,7 @@ pub async fn list_gitlab_connections(
                 token_secret_id, webhook_secret_id, extra_ca_pem,
                 oidc_issuer_url, oidc_audience, pinned_jwks_json,
                 auto_provision_enabled, allowed_namespace_ids_json,
-                mr_note_enabled_default, created_at, updated_at
+                mr_note_enabled_default, server_scan_enabled, created_at, updated_at
          FROM gitlab_connections
          WHERE organization_id = $1
          ORDER BY created_at DESC",
@@ -187,7 +187,7 @@ pub async fn create_gitlab_connection(
         )
         .map_err(map_gitlab_client_error)?;
         probe_client
-            .verify_connection()
+            .verify_connection_with_options(payload.auth_kind, payload.server_scan_enabled)
             .await
             .map_err(ApiError::connection_check_failed)?;
     }
@@ -234,14 +234,15 @@ pub async fn create_gitlab_connection(
             organization_id, display_name, base_url, auth_kind,
             token_secret_id, webhook_secret_id, extra_ca_pem,
             oidc_issuer_url, oidc_audience, pinned_jwks_json,
-            auto_provision_enabled, allowed_namespace_ids_json, mr_note_enabled_default
+            auto_provision_enabled, allowed_namespace_ids_json,
+            mr_note_enabled_default, server_scan_enabled
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
          RETURNING id, organization_id, display_name, base_url, auth_kind,
                    token_secret_id, webhook_secret_id, extra_ca_pem,
                    oidc_issuer_url, oidc_audience, pinned_jwks_json,
                    auto_provision_enabled, allowed_namespace_ids_json,
-                   mr_note_enabled_default, created_at, updated_at",
+                   mr_note_enabled_default, server_scan_enabled, created_at, updated_at",
     )
     .bind(org.id)
     .bind(&display_name)
@@ -256,6 +257,7 @@ pub async fn create_gitlab_connection(
     .bind(payload.auto_provision_enabled)
     .bind(&allowed_ns_json)
     .bind(payload.mr_note_enabled_default)
+    .bind(payload.server_scan_enabled)
     .fetch_one(&state.pool)
     .await
     {
@@ -303,6 +305,7 @@ pub async fn create_gitlab_connection(
                 "has_extra_ca_pem": response.has_extra_ca_pem,
                 "has_pinned_jwks": response.has_pinned_jwks,
                 "auto_provision_enabled": response.auto_provision_enabled,
+                "server_scan_enabled": response.server_scan_enabled,
             }),
         },
     )
@@ -404,6 +407,10 @@ pub async fn update_gitlab_connection(
         None => existing.oidc_audience.clone(),
     };
 
+    let server_scan_enabled = payload
+        .server_scan_enabled
+        .unwrap_or(existing.server_scan_enabled);
+
     let candidate_new_token = payload
         .access_token
         .as_deref()
@@ -434,7 +441,7 @@ pub async fn update_gitlab_connection(
         let probe_client = GitLabClient::new(base_url.clone(), probe_token, http)
             .map_err(map_gitlab_client_error)?;
         probe_client
-            .verify_connection()
+            .verify_connection_with_options(auth_kind, server_scan_enabled)
             .await
             .map_err(ApiError::connection_check_failed)?;
     }
@@ -512,13 +519,14 @@ pub async fn update_gitlab_connection(
              auto_provision_enabled = $11,
              allowed_namespace_ids_json = $12,
              mr_note_enabled_default = $13,
+             server_scan_enabled = $14,
              updated_at = now()
          WHERE id = $1 AND organization_id = $2
          RETURNING id, organization_id, display_name, base_url, auth_kind,
                    token_secret_id, webhook_secret_id, extra_ca_pem,
                    oidc_issuer_url, oidc_audience, pinned_jwks_json,
                    auto_provision_enabled, allowed_namespace_ids_json,
-                   mr_note_enabled_default, created_at, updated_at",
+                   mr_note_enabled_default, server_scan_enabled, created_at, updated_at",
     )
     .bind(connection_id)
     .bind(org.id)
@@ -533,6 +541,7 @@ pub async fn update_gitlab_connection(
     .bind(auto_provision_enabled)
     .bind(&allowed_ns_json)
     .bind(mr_note_enabled_default)
+    .bind(server_scan_enabled)
     .fetch_one(&state.pool)
     .await?;
 
@@ -571,6 +580,8 @@ pub async fn update_gitlab_connection(
                 "auth_kind": response.auth_kind,
                 "auto_provision_enabled": response.auto_provision_enabled,
                 "mr_note_enabled_default": response.mr_note_enabled_default,
+                "server_scan_enabled": response.server_scan_enabled,
+                "previous_server_scan_enabled": existing.server_scan_enabled,
             }),
         },
     )
@@ -669,10 +680,13 @@ pub async fn test_gitlab_connection(
     let org = db::find_organization(&state.pool, &org_ref).await?;
     require_org_role(&state.pool, session.user.id, org.id, RbacRole::Admin).await?;
     let connection = find_connection(&state.pool, org.id, connection_id).await?;
+    let auth_kind = GitLabAuthKind::from_str(&connection.auth_kind).map_err(ApiError::internal)?;
     let client = build_gitlab_client_for_connection(&state, &connection).await?;
 
     let started = std::time::Instant::now();
-    let result = client.verify_connection().await;
+    let result = client
+        .verify_connection_with_options(auth_kind, connection.server_scan_enabled)
+        .await;
     #[allow(clippy::cast_possible_truncation)]
     let latency_ms = started.elapsed().as_millis() as u64;
 
@@ -1036,7 +1050,7 @@ pub async fn receive_gitlab_webhook(
                 token_secret_id, webhook_secret_id, extra_ca_pem,
                 oidc_issuer_url, oidc_audience, pinned_jwks_json,
                 auto_provision_enabled, allowed_namespace_ids_json,
-                mr_note_enabled_default, created_at, updated_at
+                mr_note_enabled_default, server_scan_enabled, created_at, updated_at
          FROM gitlab_connections
          WHERE id = $1",
     )
@@ -1180,7 +1194,7 @@ async fn find_connection(
                 token_secret_id, webhook_secret_id, extra_ca_pem,
                 oidc_issuer_url, oidc_audience, pinned_jwks_json,
                 auto_provision_enabled, allowed_namespace_ids_json,
-                mr_note_enabled_default, created_at, updated_at
+                mr_note_enabled_default, server_scan_enabled, created_at, updated_at
          FROM gitlab_connections
          WHERE id = $1 AND organization_id = $2",
     )
@@ -1263,6 +1277,7 @@ fn to_connection_response(
         auto_provision_enabled: row.auto_provision_enabled,
         allowed_namespace_ids,
         mr_note_enabled_default: row.mr_note_enabled_default,
+        server_scan_enabled: row.server_scan_enabled,
         webhook_path,
         linked_projects_count,
         created_at: row.created_at,

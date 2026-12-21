@@ -190,6 +190,7 @@ struct StubGitHubState {
     oidc_issuer_url: String,
     oidc_jwks: Value,
     jwks_fetches: usize,
+    iat_permissions: Option<Value>,
 }
 
 type SharedStub = Arc<Mutex<StubGitHubState>>;
@@ -233,14 +234,16 @@ async fn stub_exchange_iat(
 
     guard.token_exchanges += 1;
     let token = guard.issued_iat.clone();
+    let permissions = guard.iat_permissions.clone();
     let expires_at = (Utc::now() + ChronoDuration::hours(1)).to_rfc3339();
-    (
-        StatusCode::CREATED,
-        Json(json!({
-            "token": token,
-            "expires_at": expires_at,
-        })),
-    )
+    let mut body = json!({
+        "token": token,
+        "expires_at": expires_at,
+    });
+    if let Some(perms) = permissions {
+        body["permissions"] = perms;
+    }
+    (StatusCode::CREATED, Json(body))
 }
 
 async fn stub_list_repos(
@@ -2305,7 +2308,7 @@ async fn github_verify_connection_before_save_and_test_endpoint() {
     let app_key = GeneratedRsaKey::generate();
     let wrong_key = GeneratedRsaKey::generate();
     let oidc_key = GeneratedRsaKey::generate();
-    let (stub_url, _stub, stub_handle) = spawn_github_stub(&app_key, &oidc_key, "k-verify").await;
+    let (stub_url, stub, stub_handle) = spawn_github_stub(&app_key, &oidc_key, "k-verify").await;
 
     let Some(server) = TestServer::spawn_with_options(TestServerOptions {
         bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
@@ -2375,6 +2378,7 @@ async fn github_verify_connection_before_save_and_test_endpoint() {
         .expect("good gh create");
     assert_eq!(ok_resp.status(), StatusCode::CREATED);
     let created: Value = ok_resp.json().await.expect("json");
+    assert_eq!(created["server_scan_enabled"], false);
     let inst_id = created["id"].as_str().expect("id");
 
     let test_resp: Value = client
@@ -2389,6 +2393,127 @@ async fn github_verify_connection_before_save_and_test_endpoint() {
         .await
         .expect("json");
     assert_eq!(test_resp["ok"], true, "test response: {test_resp}");
+
+    // 3. With `checks:write` + `pull_requests:write` only, `server_scan_enabled: false` succeeds,
+    //    while enabling `server_scan_enabled: true` fails with 422 demanding `contents:read`.
+    stub.lock().unwrap().iat_permissions = Some(json!({
+        "checks": "write",
+        "pull_requests": "write",
+        "metadata": "read"
+    }));
+    let test_push_only: Value = client
+        .post(format!("{url}/{inst_id}/test"))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .send()
+        .await
+        .expect("test push only")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(test_push_only["ok"], true);
+
+    let enable_missing_contents = client
+        .put(format!("{url}/{inst_id}"))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "server_scan_enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .expect("enable without contents:read");
+    assert_eq!(
+        enable_missing_contents.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let missing_body: Value = enable_missing_contents.json().await.expect("json");
+    assert!(
+        missing_body["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("contents:read"),
+        "expected contents:read error, got: {missing_body}"
+    );
+
+    // 4. Granting `contents:read` allows enabling `server_scan_enabled: true` and audits the change.
+    stub.lock().unwrap().iat_permissions = Some(json!({
+        "checks": "write",
+        "pull_requests": "write",
+        "metadata": "read",
+        "contents": "read"
+    }));
+    let enable_ok = client
+        .put(format!("{url}/{inst_id}"))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "server_scan_enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .expect("enable with contents:read");
+    assert_eq!(enable_ok.status(), StatusCode::OK);
+    let updated: Value = enable_ok.json().await.expect("json");
+    assert_eq!(updated["server_scan_enabled"], true);
+
+    let test_with_contents: Value = client
+        .post(format!("{url}/{inst_id}/test"))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .send()
+        .await
+        .expect("test with contents")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(test_with_contents["ok"], true);
+    assert!(test_with_contents["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("contents:read"));
+
+    // 5. Revoking `contents:read` makes `POST .../test` fail when `server_scan_enabled = true`.
+    stub.lock().unwrap().iat_permissions = Some(json!({
+        "checks": "write",
+        "pull_requests": "write",
+        "metadata": "read"
+    }));
+    let test_revoked: Value = client
+        .post(format!("{url}/{inst_id}/test"))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .send()
+        .await
+        .expect("test revoked contents")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(test_revoked["ok"], false);
+    assert!(test_revoked["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("contents:read"));
+
+    let audit_meta: Value = sqlx::query_scalar(
+        "SELECT metadata FROM audit_logs
+         WHERE action = 'github.installation.updated' AND target_id = $1
+         ORDER BY created_at DESC
+         LIMIT 1",
+    )
+    .bind(inst_id)
+    .fetch_one(server.pool())
+    .await
+    .unwrap();
+    assert_eq!(audit_meta["previous_server_scan_enabled"], false);
+    assert_eq!(audit_meta["server_scan_enabled"], true);
 
     stub_handle.abort();
     server.shutdown().await;

@@ -1725,6 +1725,14 @@ async fn gitlab_verify_connection_before_save_checks_api_scope_and_test_endpoint
                         StatusCode::OK,
                         Json(json!({ "active": true, "revoked": false, "scopes": ["api"] })),
                     ),
+                    "glpat-good-api-repo" => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "active": true,
+                            "revoked": false,
+                            "scopes": ["api", "read_repository"]
+                        })),
+                    ),
                     "glpat-read-only" => (
                         StatusCode::OK,
                         Json(json!({ "active": true, "revoked": false, "scopes": ["read_api"] })),
@@ -1743,7 +1751,7 @@ async fn gitlab_verify_connection_before_save_checks_api_scope_and_test_endpoint
                     .get("private-token")
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("");
-                if tok == "glpat-good-api" {
+                if tok == "glpat-good-api" || tok == "glpat-good-api-repo" {
                     (
                         StatusCode::OK,
                         Json(json!([{
@@ -1866,6 +1874,7 @@ async fn gitlab_verify_connection_before_save_checks_api_scope_and_test_endpoint
         .unwrap();
     assert_eq!(ok_resp.status(), StatusCode::CREATED);
     let created: Value = ok_resp.json().await.unwrap();
+    assert_eq!(created["server_scan_enabled"], false);
     let conn_id = created["id"].as_str().unwrap();
 
     let test_resp: Value = http
@@ -1880,6 +1889,141 @@ async fn gitlab_verify_connection_before_save_checks_api_scope_and_test_endpoint
         .await
         .unwrap();
     assert_eq!(test_resp["ok"], true, "test response: {test_resp}");
+
+    // 4. Enabling `server_scan_enabled` on a `group_token` without `read_repository` fails 422.
+    let grat_missing_read = http
+        .post(&url)
+        .header("Cookie", &cookie)
+        .header("Origin", server.base_url())
+        .header("X-CSRF-Token", &csrf)
+        .json(&json!({
+            "display_name": "GrAT Missing Read Repo",
+            "base_url": mock_base,
+            "auth_kind": "group_token",
+            "access_token": "glpat-good-api",
+            "oidc_audience": "https://ephor.example",
+            "server_scan_enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(grat_missing_read.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let grat_err: Value = grat_missing_read.json().await.unwrap();
+    assert!(
+        grat_err["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("read_repository"),
+        "expected read_repository error, got: {grat_err}"
+    );
+
+    // 5. Same `group_token` with `server_scan_enabled: false` does NOT require `read_repository`.
+    let grat_push_only = http
+        .post(&url)
+        .header("Cookie", &cookie)
+        .header("Origin", server.base_url())
+        .header("X-CSRF-Token", &csrf)
+        .json(&json!({
+            "display_name": "GrAT Push Only",
+            "base_url": mock_base,
+            "auth_kind": "group_token",
+            "access_token": "glpat-good-api",
+            "oidc_audience": "https://ephor.example",
+            "server_scan_enabled": false,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(grat_push_only.status(), StatusCode::CREATED);
+    let grat_push_body: Value = grat_push_only.json().await.unwrap();
+    let grat_id = grat_push_body["id"].as_str().unwrap();
+
+    // 6. Rotating token to include `read_repository` and enabling `server_scan_enabled` succeeds
+    //    and records the transition in `audit_logs`.
+    let grat_enable_ok = http
+        .put(format!("{url}/{grat_id}"))
+        .header("Cookie", &cookie)
+        .header("Origin", server.base_url())
+        .header("X-CSRF-Token", &csrf)
+        .json(&json!({
+            "access_token": "glpat-good-api-repo",
+            "server_scan_enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(grat_enable_ok.status(), StatusCode::OK);
+    let grat_updated: Value = grat_enable_ok.json().await.unwrap();
+    assert_eq!(grat_updated["server_scan_enabled"], true);
+
+    let grat_test_ok: Value = http
+        .post(format!("{url}/{grat_id}/test"))
+        .header("Cookie", &cookie)
+        .header("Origin", server.base_url())
+        .header("X-CSRF-Token", &csrf)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(grat_test_ok["ok"], true, "expected ok test: {grat_test_ok}");
+    assert!(
+        grat_test_ok["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("read_repository"),
+        "expected read_repository confirmation, got: {grat_test_ok}"
+    );
+
+    // 7. If `server_scan_enabled` is turned on without `verify_connection` (legacy API client)
+    //    on a token lacking `read_repository`, `POST .../test` still reports ok: false.
+    let grat_downgrade = http
+        .put(format!("{url}/{grat_id}"))
+        .header("Cookie", &cookie)
+        .header("Origin", server.base_url())
+        .header("X-CSRF-Token", &csrf)
+        .json(&json!({
+            "access_token": "glpat-good-api",
+            "server_scan_enabled": true,
+            "verify_connection": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(grat_downgrade.status(), StatusCode::OK);
+    let grat_test_fail: Value = http
+        .post(format!("{url}/{grat_id}/test"))
+        .header("Cookie", &cookie)
+        .header("Origin", server.base_url())
+        .header("X-CSRF-Token", &csrf)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(grat_test_fail["ok"], false);
+    assert!(grat_test_fail["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("read_repository"));
+
+    let audit_meta: Value = sqlx::query_scalar(
+        "SELECT metadata FROM audit_logs
+         WHERE action = 'gitlab.connection.updated' AND target_id = $1
+         ORDER BY created_at ASC
+         LIMIT 1",
+    )
+    .bind(grat_id)
+    .fetch_one(server.pool())
+    .await
+    .unwrap();
+    assert_eq!(audit_meta["previous_server_scan_enabled"], false);
+    assert_eq!(audit_meta["server_scan_enabled"], true);
 
     mock_handle.abort();
     server.shutdown().await;

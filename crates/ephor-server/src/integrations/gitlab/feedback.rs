@@ -716,7 +716,7 @@ async fn load_connection(
                 token_secret_id, webhook_secret_id, extra_ca_pem,
                 oidc_issuer_url, oidc_audience, pinned_jwks_json,
                 auto_provision_enabled, allowed_namespace_ids_json,
-                mr_note_enabled_default, created_at, updated_at
+                mr_note_enabled_default, server_scan_enabled, created_at, updated_at
          FROM gitlab_connections
          WHERE id = $1",
     )

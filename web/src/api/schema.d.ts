@@ -1785,6 +1785,8 @@ export interface components {
             pr_comment_enabled_default?: boolean | null;
             /** @description RSA private key PEM downloaded from GitHub App settings (encrypted via AEAD, write-only). */
             private_key_pem: string;
+            /** @description Enable opt-in server-side scanning (`ScanJob`) on linked projects (default `false`; requires `contents:read`). */
+            server_scan_enabled?: boolean | null;
             /** @description When `true`, verifies live GitHub App JWT exchange and repository access before saving. */
             verify_connection?: boolean;
             /** @description Optional webhook HMAC-SHA256 secret (encrypted via AEAD, write-only). */
@@ -1814,6 +1816,8 @@ export interface components {
             oidc_issuer_url?: string | null;
             /** @description Optional offline JWKS JSON (`{ "keys": [...] }`) for air-gapped OIDC verification. */
             pinned_jwks_json?: unknown;
+            /** @description Opt-in flag enabling server-side scanning (`ScanJob`) for linked projects (defaults to `false`). */
+            server_scan_enabled?: boolean;
             /** @description When `true`, verifies live GitLab connectivity and token scope before saving. */
             verify_connection?: boolean;
             /** @description Optional incoming webhook secret (supports Standard Webhooks signing secret or `X-Gitlab-Token`). */
@@ -2045,6 +2049,8 @@ export interface components {
             organization_id: string;
             /** @description Default PR comment toggle inherited by linked projects. */
             pr_comment_enabled_default: boolean;
+            /** @description Whether opt-in server-side scanning (`ScanJob`) is enabled on this installation. */
+            server_scan_enabled: boolean;
             /**
              * Format: date-time
              * @description Last modification timestamp (UTC).
@@ -2219,6 +2225,8 @@ export interface components {
              * @description Owning organization identifier.
              */
             organization_id: string;
+            /** @description Whether opt-in server-side scanning (`ScanJob`) is enabled on this connection. */
+            server_scan_enabled: boolean;
             /**
              * Format: date-time
              * @description Last modification timestamp (UTC).
@@ -3124,6 +3132,8 @@ export interface components {
             pr_comment_enabled_default?: boolean | null;
             /** @description Optional replacement RSA private key PEM (write-only; omitted preserves existing key). */
             private_key_pem?: string | null;
+            /** @description Updated opt-in server-side scanning flag (`contents:read` required when `true`). */
+            server_scan_enabled?: boolean | null;
             /** @description When `true`, verifies live GitHub App JWT exchange and repository access before saving. */
             verify_connection?: boolean;
             /** @description Optional replacement webhook HMAC secret (`""` clears existing secret). */
@@ -3167,6 +3177,8 @@ export interface components {
             oidc_issuer_url?: string | null;
             /** @description Updated offline pinned JWKS JSON. */
             pinned_jwks_json?: unknown;
+            /** @description Updated opt-in flag enabling server-side scanning (`ScanJob`) for linked projects. */
+            server_scan_enabled?: boolean | null;
             /** @description When `true`, verifies live GitLab connectivity and token scope before saving. */
             verify_connection?: boolean;
             /** @description Optional rotated incoming webhook secret. */

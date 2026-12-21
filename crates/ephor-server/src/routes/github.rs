@@ -71,6 +71,8 @@ pub struct GitHubInstallationResponse {
     pub auto_provision_enabled: bool,
     /// Default PR comment toggle inherited by linked projects.
     pub pr_comment_enabled_default: bool,
+    /// Whether opt-in server-side scanning (`ScanJob`) is enabled on this installation.
+    pub server_scan_enabled: bool,
     /// Incoming webhook endpoint path (or full URL when `public_base_url` is set).
     pub webhook_url: String,
     /// Count of `ephor` projects currently linked to this installation.
@@ -123,6 +125,9 @@ pub struct CreateGitHubInstallationRequest {
     /// Enable 1 idempotent PR summary comment by default on linked projects (default `true`).
     #[serde(default)]
     pub pr_comment_enabled_default: Option<bool>,
+    /// Enable opt-in server-side scanning (`ScanJob`) on linked projects (default `false`; requires `contents:read`).
+    #[serde(default)]
+    pub server_scan_enabled: Option<bool>,
     /// When `true`, verifies live GitHub App JWT exchange and repository access before saving.
     #[serde(default)]
     pub verify_connection: bool,
@@ -151,6 +156,7 @@ impl std::fmt::Debug for CreateGitHubInstallationRequest {
                 "pr_comment_enabled_default",
                 &self.pr_comment_enabled_default,
             )
+            .field("server_scan_enabled", &self.server_scan_enabled)
             .field("verify_connection", &self.verify_connection)
             .finish()
     }
@@ -207,6 +213,9 @@ pub struct UpdateGitHubInstallationRequest {
     /// Updated default PR comment toggle.
     #[serde(default)]
     pub pr_comment_enabled_default: Option<bool>,
+    /// Updated opt-in server-side scanning flag (`contents:read` required when `true`).
+    #[serde(default)]
+    pub server_scan_enabled: Option<bool>,
     /// When `true`, verifies live GitHub App JWT exchange and repository access before saving.
     #[serde(default)]
     pub verify_connection: bool,
@@ -436,7 +445,7 @@ pub async fn list_github_installations(
         "SELECT id, organization_id, name, app_id, client_id, installation_id, api_base_url,
                 private_key_secret_id, webhook_secret_id, custom_ca_pem,
                 oidc_issuer_url, oidc_audience, pinned_jwks_json, oidc_allowed_owner_id,
-                auto_provision_enabled, pr_comment_enabled_default, created_at, updated_at
+                auto_provision_enabled, pr_comment_enabled_default, server_scan_enabled, created_at, updated_at
          FROM github_installations
          WHERE organization_id = $1
          ORDER BY created_at DESC",
@@ -563,6 +572,7 @@ pub async fn create_github_installation(
         .map_err(|err| ApiError::bad_request(err.to_string()))?;
 
     let custom_ca_pem = validate_optional_ca_pem(payload.custom_ca_pem.as_deref())?;
+    let server_scan_enabled = payload.server_scan_enabled.unwrap_or(false);
 
     if payload.verify_connection {
         let http = state
@@ -573,10 +583,11 @@ pub async fn create_github_installation(
         let issuer = client_id
             .clone()
             .unwrap_or_else(|| payload.app_id.to_string());
-        api.verify_installation(
+        api.verify_installation_with_options(
             &issuer,
             payload.installation_id,
             payload.private_key_pem.as_bytes(),
+            server_scan_enabled,
         )
         .await
         .map_err(ApiError::connection_check_failed)?;
@@ -630,13 +641,13 @@ pub async fn create_github_installation(
             organization_id, name, app_id, client_id, installation_id, api_base_url,
             private_key_secret_id, webhook_secret_id, custom_ca_pem,
             oidc_issuer_url, oidc_audience, pinned_jwks_json, oidc_allowed_owner_id,
-            auto_provision_enabled, pr_comment_enabled_default
+            auto_provision_enabled, pr_comment_enabled_default, server_scan_enabled
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
          RETURNING id, organization_id, name, app_id, client_id, installation_id, api_base_url,
                    private_key_secret_id, webhook_secret_id, custom_ca_pem,
                    oidc_issuer_url, oidc_audience, pinned_jwks_json, oidc_allowed_owner_id,
-                   auto_provision_enabled, pr_comment_enabled_default, created_at, updated_at",
+                   auto_provision_enabled, pr_comment_enabled_default, server_scan_enabled, created_at, updated_at",
     )
     .bind(org.id)
     .bind(name)
@@ -653,6 +664,7 @@ pub async fn create_github_installation(
     .bind(payload.oidc_allowed_owner_id)
     .bind(auto_provision_enabled)
     .bind(pr_comment_enabled_default)
+    .bind(server_scan_enabled)
     .fetch_one(&state.pool)
     .await;
 
@@ -697,6 +709,7 @@ pub async fn create_github_installation(
                 "oidc_issuer_url": row.oidc_issuer_url,
                 "auto_provision_enabled": row.auto_provision_enabled,
                 "pr_comment_enabled_default": row.pr_comment_enabled_default,
+                "server_scan_enabled": row.server_scan_enabled,
             }),
         },
     )
@@ -858,6 +871,10 @@ pub async fn update_github_installation(
             .map_err(|err| ApiError::bad_request(err.to_string()))?;
     }
 
+    let server_scan_enabled = payload
+        .server_scan_enabled
+        .unwrap_or(existing.server_scan_enabled);
+
     if payload.verify_connection {
         let probe_key_bytes: zeroize::Zeroizing<Vec<u8>> = if let Some(new_key) = candidate_new_key
         {
@@ -880,9 +897,14 @@ pub async fn update_github_installation(
             .map_err(|err| ApiError::bad_request(format!("GitHub HTTP client error: {err}")))?;
         let api = GitHubApiClient::new(&api_base_url, http);
         let issuer = client_id.clone().unwrap_or_else(|| app_id.to_string());
-        api.verify_installation(&issuer, installation_id, &probe_key_bytes)
-            .await
-            .map_err(ApiError::connection_check_failed)?;
+        api.verify_installation_with_options(
+            &issuer,
+            installation_id,
+            &probe_key_bytes,
+            server_scan_enabled,
+        )
+        .await
+        .map_err(ApiError::connection_check_failed)?;
     }
 
     if let Some(new_key) = candidate_new_key {
@@ -952,12 +974,13 @@ pub async fn update_github_installation(
              oidc_allowed_owner_id = $13,
              auto_provision_enabled = $14,
              pr_comment_enabled_default = $15,
+             server_scan_enabled = $16,
              updated_at = now()
          WHERE id = $1 AND organization_id = $2
          RETURNING id, organization_id, name, app_id, client_id, installation_id, api_base_url,
                    private_key_secret_id, webhook_secret_id, custom_ca_pem,
                    oidc_issuer_url, oidc_audience, pinned_jwks_json, oidc_allowed_owner_id,
-                   auto_provision_enabled, pr_comment_enabled_default, created_at, updated_at",
+                   auto_provision_enabled, pr_comment_enabled_default, server_scan_enabled, created_at, updated_at",
     )
     .bind(existing.id)
     .bind(org.id)
@@ -974,6 +997,7 @@ pub async fn update_github_installation(
     .bind(oidc_allowed_owner_id)
     .bind(auto_provision_enabled)
     .bind(pr_comment_enabled_default)
+    .bind(server_scan_enabled)
     .fetch_one(&state.pool)
     .await?;
 
@@ -1011,6 +1035,8 @@ pub async fn update_github_installation(
                 "api_base_url": updated.api_base_url,
                 "auto_provision_enabled": updated.auto_provision_enabled,
                 "pr_comment_enabled_default": updated.pr_comment_enabled_default,
+                "server_scan_enabled": updated.server_scan_enabled,
+                "previous_server_scan_enabled": existing.server_scan_enabled,
             }),
         },
     )
@@ -1068,7 +1094,12 @@ pub async fn test_github_installation(
 
     let started = std::time::Instant::now();
     let result = api
-        .verify_installation(&issuer, existing.installation_id, &private_key_pem)
+        .verify_installation_with_options(
+            &issuer,
+            existing.installation_id,
+            &private_key_pem,
+            existing.server_scan_enabled,
+        )
         .await;
     #[allow(clippy::cast_possible_truncation)]
     let latency_ms = started.elapsed().as_millis() as u64;
@@ -1677,7 +1708,7 @@ pub async fn receive_github_webhook(
         "SELECT id, organization_id, name, app_id, client_id, installation_id, api_base_url,
                 private_key_secret_id, webhook_secret_id, custom_ca_pem,
                 oidc_issuer_url, oidc_audience, pinned_jwks_json, oidc_allowed_owner_id,
-                auto_provision_enabled, pr_comment_enabled_default, created_at, updated_at
+                auto_provision_enabled, pr_comment_enabled_default, server_scan_enabled, created_at, updated_at
          FROM github_installations
          WHERE id = $1",
     )
@@ -1808,7 +1839,7 @@ async fn find_installation(
         "SELECT id, organization_id, name, app_id, client_id, installation_id, api_base_url,
                 private_key_secret_id, webhook_secret_id, custom_ca_pem,
                 oidc_issuer_url, oidc_audience, pinned_jwks_json, oidc_allowed_owner_id,
-                auto_provision_enabled, pr_comment_enabled_default, created_at, updated_at
+                auto_provision_enabled, pr_comment_enabled_default, server_scan_enabled, created_at, updated_at
          FROM github_installations
          WHERE id = $1 AND organization_id = $2",
     )
@@ -1857,6 +1888,7 @@ async fn hydrate_installation(
         oidc_allowed_owner_id: row.oidc_allowed_owner_id,
         auto_provision_enabled: row.auto_provision_enabled,
         pr_comment_enabled_default: row.pr_comment_enabled_default,
+        server_scan_enabled: row.server_scan_enabled,
         webhook_url,
         linked_projects_count,
         created_at: row.created_at,

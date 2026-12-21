@@ -90,6 +90,10 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
   await expect(form.getByRole("heading", { name: "Configurer l’accès" })).toBeFocused();
   await expect(form).toContainText("Scope requis : api");
   await expect(form).toContainText("Developer");
+  const serverScanToggle = form.getByTestId("gitlab-server-scan-toggle");
+  await expect(serverScanToggle).not.toBeChecked();
+  await serverScanToggle.check();
+  await expect(form).toContainText("api + read_repository");
   await expect(name).toHaveCount(0);
   await next.click();
   await expect(token).toBeFocused();
@@ -124,9 +128,13 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
   await saveBtn.click();
   const createdResp = await created;
   expect(createdResp.status()).toBe(201);
-  const createdBody = (await createdResp.json()) as { id: string };
+  const createdBody = (await createdResp.json()) as { id: string; server_scan_enabled: boolean };
+  expect(createdBody.server_scan_enabled).toBe(true);
   await expect(name).toHaveValue("");
   await expect(page.getByTestId(`gitlab-conn-status-${createdBody.id}`)).toContainText("Connecté");
+  await expect(page.getByTestId(`gitlab-server-scan-badge-${createdBody.id}`)).toContainText(
+    "Analyse serveur active",
+  );
 
   // Clicking Tester runs the real POST .../test endpoint and surfaces failure on the card.
   const realTest = page.waitForResponse(
@@ -205,6 +213,10 @@ test("GitHub configuration verifies before saving, keeps the draft on failure, a
     publicKeyEncoding: { type: "spki", format: "pem" },
   });
   await privateKey.fill(testKey);
+  const ghServerScanToggle = wizard.getByTestId("gh-server-scan-toggle");
+  await expect(ghServerScanToggle).not.toBeChecked();
+  await ghServerScanToggle.check();
+  await expect(wizard).toContainText("contents:read");
   await next.click();
 
   // Valid PEM against unreachable GitHub API fails pre-save verification with 422.
@@ -224,10 +236,14 @@ test("GitHub configuration verifies before saving, keeps the draft on failure, a
   await submit.click();
   const savedResp = await saved;
   expect(savedResp.status()).toBe(201);
-  const savedBody = (await savedResp.json()) as { id: string };
+  const savedBody = (await savedResp.json()) as { id: string; server_scan_enabled: boolean };
+  expect(savedBody.server_scan_enabled).toBe(true);
   await expect(wizard.getByRole("heading", { name: "Identifier l’instance" })).toBeFocused();
   await expect(page.getByTestId("gh-installations-list").getByText("GitHub App", { exact: true })).toBeVisible();
   await expect(page.getByTestId(`gh-inst-status-${savedBody.id}`)).toContainText("Connecté");
+  await expect(page.getByTestId(`gh-server-scan-badge-${savedBody.id}`)).toContainText(
+    "Analyse serveur active",
+  );
 
   const realTest = page.waitForResponse(
     (response) =>

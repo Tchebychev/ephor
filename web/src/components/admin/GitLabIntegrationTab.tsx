@@ -71,6 +71,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
   const [autoProvision, setAutoProvision] = useState(false);
   const [allowedNamespacesCsv, setAllowedNamespacesCsv] = useState("");
   const [mrNoteDefault, setMrNoteDefault] = useState(true);
+  const [serverScanEnabled, setServerScanEnabled] = useState(false);
   const [connFeedback, setConnFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(
     null,
   );
@@ -128,6 +129,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
     setAutoProvision(false);
     setAllowedNamespacesCsv("");
     setMrNoteDefault(true);
+    setServerScanEnabled(false);
     setConnFeedback(null);
   }
 
@@ -146,6 +148,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
     setAutoProvision(conn.auto_provision_enabled);
     setAllowedNamespacesCsv(conn.allowed_namespace_ids.join(", "));
     setMrNoteDefault(conn.mr_note_enabled_default);
+    setServerScanEnabled(conn.server_scan_enabled);
     setConnFeedback(null);
   }
 
@@ -175,6 +178,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
           auto_provision_enabled: autoProvision,
           allowed_namespace_ids: allowedNs,
           mr_note_enabled_default: mrNoteDefault,
+          server_scan_enabled: serverScanEnabled,
           verify_connection: true,
         };
         if (accessToken.trim()) updatePayload.access_token = accessToken.trim();
@@ -197,6 +201,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
         auto_provision_enabled: autoProvision,
         allowed_namespace_ids: allowedNs,
         mr_note_enabled_default: mrNoteDefault,
+        server_scan_enabled: serverScanEnabled,
         verify_connection: true,
       };
       return api.createGitLabConnection(organization.slug, createPayload);
@@ -450,6 +455,19 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
                           Auto-provisioning CI actif
                         </span>
                       )}
+                      {conn.server_scan_enabled && (
+                        <span
+                          className="cc-chip"
+                          data-testid={`gitlab-server-scan-badge-${conn.id}`}
+                          style={{
+                            fontSize: 10.5,
+                            background: "var(--pil-sast-bg)",
+                            color: "var(--pil-sast-fg)",
+                          }}
+                        >
+                          Analyse serveur active
+                        </span>
+                      )}
                       <span className="cc-chip" style={{ fontSize: 10.5 }}>
                         MR Note défaut: {conn.mr_note_enabled_default ? "ON" : "OFF"}
                       </span>
@@ -571,13 +589,21 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
             {
               label: "Accès",
               heading: "Configurer l’accès",
-              help: (
+              help: serverScanEnabled ? (
+                <>
+                  L’analyse côté serveur est activée : créez un jeton avec le scope{" "}
+                  <code className="font-mono">api</code>, le scope{" "}
+                  <code className="font-mono">read_repository</code> (obligatoire sur les Group et
+                  Project Access Tokens pour le fetch Git HTTPS) et le rôle minimum{" "}
+                  <strong>Developer</strong>.
+                </>
+              ) : (
                 <>
                   Créez un jeton dédié (Service Account, PrAT ou GrAT) avec le scope{" "}
                   <code className="font-mono">api</code> et le rôle minimum{" "}
                   <strong>Developer</strong> (requis pour publier les Commit Statuses et les notes
                   de Merge Request ; aucun accès <code className="font-mono">read_repository</code>{" "}
-                  n’est nécessaire).
+                  n’est nécessaire en mode Push CI).
                 </>
               ),
               fields: (
@@ -613,17 +639,39 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
                       {editingId ? (
                         <>
                           Laissez vide pour conserver le jeton actuel. Scope requis :{" "}
-                          <code className="font-mono">api</code> (rôle <strong>Developer</strong>{" "}
-                          minimum).
+                          <code className="font-mono">api</code>
+                          {serverScanEnabled && (
+                            <>
+                              {" "}
+                              + <code className="font-mono">read_repository</code>
+                            </>
+                          )}{" "}
+                          (rôle <strong>Developer</strong> minimum).
                         </>
                       ) : (
                         <>
-                          Scope requis : <code className="font-mono">api</code> · Rôle minimum :{" "}
-                          <strong>Developer</strong> (chiffré à l’enregistrement).
+                          Scope requis : <code className="font-mono">api</code>
+                          {serverScanEnabled && (
+                            <>
+                              {" "}
+                              + <code className="font-mono">read_repository</code>
+                            </>
+                          )}{" "}
+                          · Rôle minimum : <strong>Developer</strong> (chiffré à l’enregistrement).
                         </>
                       )}
                     </small>
                   </div>
+                  <label className="cc-wizard-check">
+                    <input
+                      type="checkbox"
+                      data-testid="gitlab-server-scan-toggle"
+                      checked={serverScanEnabled}
+                      onChange={(e) => setServerScanEnabled(e.target.checked)}
+                    />
+                    Activer l’analyse côté serveur (permet les ScanJobs manuels et planifiés ; requiert{" "}
+                    <code className="font-mono">read_repository</code> sur les Group/Project Access Tokens)
+                  </label>
                 </>
               ),
             },

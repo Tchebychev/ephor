@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+use crate::integrations::gitlab::models::GitLabAuthKind;
 use crate::integrations::gitlab::DEFAULT_GITLAB_BASE_URL;
 use crate::net::{OutboundHttpClient, OutboundHttpConfig, OutboundHttpError};
 
@@ -249,6 +250,18 @@ impl GitLabClient {
     /// Verifies live connectivity, bot token authentication, required `api` scope (when exposed
     /// by GitLab's `/api/v4/personal_access_tokens/self` endpoint), and project listing access.
     pub async fn verify_connection(&self) -> Result<String, String> {
+        self.verify_connection_with_options(GitLabAuthKind::ServiceAccount, false)
+            .await
+    }
+
+    /// Verifies live connectivity, bot token authentication, required scopes (`api`, plus
+    /// `read_repository` for `group_token`/`project_token` when `require_server_scan` is enabled),
+    /// and project listing access.
+    pub async fn verify_connection_with_options(
+        &self,
+        auth_kind: GitLabAuthKind,
+        require_server_scan: bool,
+    ) -> Result<String, String> {
         let token_self_url = format!("{}/api/v4/personal_access_tokens/self", self.base_url);
         let token_resp = self
             .send_authenticated(Method::GET, &token_self_url, None)
@@ -256,6 +269,13 @@ impl GitLabClient {
             .map_err(|err| format!("Connexion à GitLab impossible : {err}"))?;
 
         let mut scope_confirmed = false;
+        let mut read_repo_confirmed = false;
+        let requires_read_repo_scope = require_server_scan
+            && matches!(
+                auth_kind,
+                GitLabAuthKind::GroupToken | GitLabAuthKind::ProjectToken
+            );
+
         match token_resp.status() {
             s if s.is_success() => {
                 if let Ok(info) = token_resp.json::<GitLabSelfTokenInfo>().await {
@@ -270,6 +290,19 @@ impl GitLabClient {
                             ));
                         }
                         scope_confirmed = true;
+                        if requires_read_repo_scope {
+                            let has_read_repo = info
+                                .scopes
+                                .iter()
+                                .any(|sc| sc == "read_repository" || sc == "write_repository");
+                            if !has_read_repo {
+                                let found = info.scopes.join(", ");
+                                return Err(format!(
+                                    "Scope GitLab « read_repository » manquant sur ce jeton (scopes détectés : {found}). Le scope « read_repository » est requis en plus de « api » pour l’analyse côté serveur sur un Group/Project Access Token."
+                                ));
+                            }
+                            read_repo_confirmed = true;
+                        }
                     }
                 }
             }
@@ -304,13 +337,19 @@ impl GitLabClient {
             .map_err(|err| format!("Échec de l’accès aux projets GitLab : {err}"))?;
 
         if scope_confirmed {
-            if projects.is_empty() {
-                Ok("Connexion GitLab vérifiée (scope « api » confirmé ; aucun projet membre trouvé pour ce bot).".to_string())
+            let scopes_label = if read_repo_confirmed {
+                "scopes « api » et « read_repository » confirmés"
             } else {
-                Ok(
-                    "Connexion GitLab vérifiée (scope « api » et accès aux projets confirmés)."
-                        .to_string(),
-                )
+                "scope « api » confirmé"
+            };
+            if projects.is_empty() {
+                Ok(format!(
+                    "Connexion GitLab vérifiée ({scopes_label} ; aucun projet membre trouvé pour ce bot)."
+                ))
+            } else {
+                Ok(format!(
+                    "Connexion GitLab vérifiée ({scopes_label} ; accès aux projets confirmé)."
+                ))
             }
         } else {
             Ok("Connexion GitLab et accès aux projets vérifiés.".to_string())

@@ -86,6 +86,8 @@ pub struct GitLabConnectionRow {
     pub allowed_namespace_ids_json: Value,
     /// Default setting for whether MR summary notes are posted on linked projects.
     pub mr_note_enabled_default: bool,
+    /// Opt-in flag enabling server-side `ScanJob` execution on linked projects (default `false`).
+    pub server_scan_enabled: bool,
     /// Creation timestamp (UTC).
     pub created_at: DateTime<Utc>,
     /// Last modification timestamp (UTC).
@@ -157,6 +159,8 @@ pub struct GitLabConnectionResponse {
     pub allowed_namespace_ids: Vec<i64>,
     /// Default setting for posting MR summary notes.
     pub mr_note_enabled_default: bool,
+    /// Whether opt-in server-side scanning (`ScanJob`) is enabled on this connection.
+    pub server_scan_enabled: bool,
     /// Relative incoming webhook path (`POST /api/v1/webhooks/gitlab/{id}`).
     pub webhook_path: String,
     /// Number of `ephor` projects currently linked to this GitLab connection.
@@ -168,6 +172,7 @@ pub struct GitLabConnectionResponse {
 }
 
 /// Request payload for `POST /api/v1/organizations/{org}/integrations/gitlab`.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Deserialize, ToSchema)]
 pub struct CreateGitLabConnectionRequest {
     /// Human-readable display name (e.g. `"GitLab Self-Managed Prod"`).
@@ -203,6 +208,9 @@ pub struct CreateGitLabConnectionRequest {
     /// Default setting for posting MR notes on linked projects (defaults to `true`).
     #[serde(default = "default_true")]
     pub mr_note_enabled_default: bool,
+    /// Opt-in flag enabling server-side scanning (`ScanJob`) for linked projects (defaults to `false`).
+    #[serde(default)]
+    pub server_scan_enabled: bool,
     /// When `true`, verifies live GitLab connectivity and token scope before saving.
     #[serde(default)]
     pub verify_connection: bool,
@@ -226,6 +234,7 @@ impl fmt::Debug for CreateGitLabConnectionRequest {
             .field("auto_provision_enabled", &self.auto_provision_enabled)
             .field("allowed_namespace_ids", &self.allowed_namespace_ids)
             .field("mr_note_enabled_default", &self.mr_note_enabled_default)
+            .field("server_scan_enabled", &self.server_scan_enabled)
             .field("verify_connection", &self.verify_connection)
             .finish()
     }
@@ -280,6 +289,9 @@ pub struct UpdateGitLabConnectionRequest {
     /// Updated default MR note toggle.
     #[serde(default)]
     pub mr_note_enabled_default: Option<bool>,
+    /// Updated opt-in flag enabling server-side scanning (`ScanJob`) for linked projects.
+    #[serde(default)]
+    pub server_scan_enabled: Option<bool>,
     /// When `true`, verifies live GitLab connectivity and token scope before saving.
     #[serde(default)]
     pub verify_connection: bool,
@@ -309,6 +321,7 @@ impl fmt::Debug for UpdateGitLabConnectionRequest {
             .field("auto_provision_enabled", &self.auto_provision_enabled)
             .field("allowed_namespace_ids", &self.allowed_namespace_ids)
             .field("mr_note_enabled_default", &self.mr_note_enabled_default)
+            .field("server_scan_enabled", &self.server_scan_enabled)
             .field("verify_connection", &self.verify_connection)
             .finish()
     }

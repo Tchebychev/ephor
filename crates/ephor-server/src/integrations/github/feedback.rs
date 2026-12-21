@@ -858,7 +858,7 @@ async fn load_installation_by_id(
         "SELECT id, organization_id, name, app_id, client_id, installation_id, api_base_url,
                 private_key_secret_id, webhook_secret_id, custom_ca_pem,
                 oidc_issuer_url, oidc_audience, pinned_jwks_json, oidc_allowed_owner_id,
-                auto_provision_enabled, pr_comment_enabled_default, created_at, updated_at
+                auto_provision_enabled, pr_comment_enabled_default, server_scan_enabled, created_at, updated_at
          FROM github_installations
          WHERE id = $1",
     )

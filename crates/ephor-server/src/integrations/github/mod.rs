@@ -69,6 +69,8 @@ pub struct GitHubInstallationRow {
     pub auto_provision_enabled: bool,
     /// Default PR summary comment toggle inherited by linked projects.
     pub pr_comment_enabled_default: bool,
+    /// Opt-in flag enabling server-side `ScanJob` execution on linked projects (default `false`).
+    pub server_scan_enabled: bool,
     /// Creation timestamp (UTC).
     pub created_at: DateTime<Utc>,
     /// Last modification timestamp (UTC).

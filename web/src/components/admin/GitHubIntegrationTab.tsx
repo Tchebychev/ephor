@@ -60,6 +60,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
   const [pinnedJwksText, setPinnedJwksText] = useState("");
   const [autoProvision, setAutoProvision] = useState(false);
   const [prCommentDefault, setPrCommentDefault] = useState(true);
+  const [serverScanEnabled, setServerScanEnabled] = useState(false);
   const [formFeedback, setFormFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [installationToDelete, setInstallationToDelete] =
     useState<GitHubInstallationResponse | null>(null);
@@ -124,6 +125,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
     setPinnedJwksText("");
     setAutoProvision(false);
     setPrCommentDefault(true);
+    setServerScanEnabled(false);
     setFormFeedback(null);
   }
 
@@ -144,6 +146,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
     setPinnedJwksText("");
     setAutoProvision(inst.auto_provision_enabled);
     setPrCommentDefault(inst.pr_comment_enabled_default);
+    setServerScanEnabled(inst.server_scan_enabled);
     setFormFeedback(null);
   }
 
@@ -189,6 +192,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
           clear_oidc_allowed_owner_id: !oidcAllowedOwnerId.trim(),
           auto_provision_enabled: autoProvision,
           pr_comment_enabled_default: prCommentDefault,
+          server_scan_enabled: serverScanEnabled,
           verify_connection: true,
         });
       }
@@ -212,6 +216,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
         oidc_allowed_owner_id: parsedOwnerId,
         auto_provision_enabled: autoProvision,
         pr_comment_enabled_default: prCommentDefault,
+        server_scan_enabled: serverScanEnabled,
         verify_connection: true,
       });
     },
@@ -449,13 +454,23 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
             {
               label: "Accès",
               heading: "Configurer l’accès",
-              help: (
+              help: serverScanEnabled ? (
+                <>
+                  L’analyse côté serveur est activée : permissions requises de la GitHub App :{" "}
+                  <code className="font-mono">checks:write</code>,{" "}
+                  <code className="font-mono">pull_requests:write</code>,{" "}
+                  <code className="font-mono">metadata:read</code> et{" "}
+                  <code className="font-mono">contents:read</code> (lecture seule du dépôt pour les
+                  ScanJobs serveur).
+                </>
+              ) : (
                 <>
                   Permissions minimales de la GitHub App :{" "}
                   <code className="font-mono">checks:write</code>,{" "}
                   <code className="font-mono">pull_requests:write</code>,{" "}
                   <code className="font-mono">metadata:read</code> (aucun accès{" "}
-                  <code className="font-mono">contents</code> ni GitHub Advanced Security requis).
+                  <code className="font-mono">contents</code> ni GitHub Advanced Security requis en
+                  mode Push CI).
                 </>
               ),
               fields: (
@@ -511,6 +526,16 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
                       {editingId ? "Laissez vide pour conserver la clé actuelle." : "Collez la clé de la GitHub App. Elle est chiffrée à l’enregistrement."}
                     </small>
                   </div>
+                  <label className="cc-wizard-check">
+                    <input
+                      type="checkbox"
+                      data-testid="gh-server-scan-toggle"
+                      checked={serverScanEnabled}
+                      onChange={(e) => setServerScanEnabled(e.target.checked)}
+                    />
+                    Activer l’analyse côté serveur (permet les ScanJobs manuels et planifiés ; requiert{" "}
+                    <code className="font-mono">contents:read</code>)
+                  </label>
                 </>
               ),
             },
@@ -670,6 +695,18 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
                       {inst.has_pinned_jwks && <span className="cc-chip">JWKS Hors-ligne</span>}
                       {inst.auto_provision_enabled && (
                         <span className="cc-chip">Auto-provision OIDC</span>
+                      )}
+                      {inst.server_scan_enabled && (
+                        <span
+                          className="cc-chip"
+                          data-testid={`gh-server-scan-badge-${inst.id}`}
+                          style={{
+                            background: "var(--pil-sast-bg)",
+                            color: "var(--pil-sast-fg)",
+                          }}
+                        >
+                          Analyse serveur active
+                        </span>
                       )}
                     </div>
                     <ConnectionCheckDetail
