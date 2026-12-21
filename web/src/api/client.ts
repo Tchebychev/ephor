@@ -33,6 +33,7 @@ import type {
   ImportGitHubRepositoriesResponse,
   ImportGitLabProjectsRequest,
   ImportGitLabProjectsResponse,
+  IntegrationHealthResponse,
   LdapLoginRequest,
   LdapProviderResponse,
   LdapTestConnectionResponse,
@@ -458,6 +459,13 @@ export const api = {
     return apiRequest<AlertEventResponse>(
       `/api/v1/alerts/${encodeURIComponent(alertId)}/comments`,
       { method: "POST", body: { body } },
+    );
+  },
+
+  // Integration health
+  listIntegrationHealth(org: string): Promise<IntegrationHealthResponse[]> {
+    return apiRequest<IntegrationHealthResponse[]>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/health`,
     );
   },
 

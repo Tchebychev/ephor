@@ -27,6 +27,8 @@ import {
   ConnectionStatusBadge,
   type ConnectionCheckState,
 } from "./ConnectionStatusBadge";
+import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
+import { useIntegrationHealth } from "./useIntegrationHealth";
 
 const POSITIVE_ID_PATTERN = "[0-9]*[1-9][0-9]*";
 const positiveId = new RegExp(`^${POSITIVE_ID_PATTERN}$`);
@@ -79,6 +81,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
     queryKey: ["github-installations", organization.slug],
     queryFn: () => api.listGitHubInstallations(organization.slug),
   });
+  const integrationHealth = useIntegrationHealth(organization.slug);
 
   const installations = installationsQuery.data ?? [];
   const activeInstallation =
@@ -239,6 +242,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
           : `Installation « ${saved.name} » vérifiée et enregistrée (clé privée chiffrée AEAD).`,
       });
       void queryClient.invalidateQueries({ queryKey: ["github-installations", organization.slug] });
+      void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
     },
     onError: (err) => {
       setFormFeedback({
@@ -266,6 +270,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
         return next;
       });
       void queryClient.invalidateQueries({ queryKey: ["github-installations", organization.slug] });
+      void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
     },
     onError: (err) => {
       setInstallationToDelete(null);
@@ -681,6 +686,12 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
                       <ConnectionStatusBadge
                         check={check}
                         testId={`gh-inst-status-${inst.id}`}
+                      />
+                      <IntegrationHealthBadge
+                        health={integrationHealth.healthById.get(inst.id)}
+                        loading={integrationHealth.isLoading}
+                        unavailable={integrationHealth.unavailable}
+                        testId={`github-health-${inst.id}`}
                       />
                       <span className="font-mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
                         App #{inst.app_id} · Inst #{inst.installation_id}

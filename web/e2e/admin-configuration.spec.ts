@@ -55,6 +55,8 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
   await page.route(/\/integrations\/gitlab\/[^/]+\/projects\?/, (route) =>
     route.fulfill({ json: [] }),
   );
+  let healthRows: Array<Record<string, unknown>> = [];
+  await page.route(/\/integrations\/health$/, (route) => route.fulfill({ json: healthRows }));
   const endpoint = `${server.baseUrl}/api/v1/organizations/${server.orgSlug}/integrations/gitlab`;
   let creations = 0;
   page.on("request", (request) => {
@@ -135,6 +137,22 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
   await expect(page.getByTestId(`gitlab-server-scan-badge-${createdBody.id}`)).toContainText(
     "Analyse serveur active",
   );
+
+  healthRows = [
+    {
+      provider: "gitlab",
+      integration_id: createdBody.id,
+      name: "GitLab configuration test",
+      status: "failing",
+      last_checked_at: new Date().toISOString(),
+      last_success_at: new Date(Date.now() - 3_600_000).toISOString(),
+      consecutive_failures: 2,
+    },
+  ];
+  await page.reload();
+  await expect(page.getByTestId("admin-page")).toBeVisible();
+  await expect(page.getByTestId(`gitlab-conn-status-${createdBody.id}`)).toContainText("Non testé");
+  await expect(page.getByTestId(`gitlab-health-${createdBody.id}`)).toContainText("En échec");
 
   // Clicking Tester runs the real POST .../test endpoint and surfaces failure on the card.
   const realTest = page.waitForResponse(
@@ -509,6 +527,10 @@ test("Webhook setup requires a subscription before showing the one-time signing 
   const response = await saved;
   expect(response.status()).toBe(201);
   expect(response.request().postDataJSON()).toMatchObject({ subscribed_events: ["alert.triaged"] });
+  const createdBody = (await response.json()) as { webhook: { id: string } };
+  await expect(page.getByTestId(`webhook-health-${createdBody.webhook.id}`)).toContainText(
+    "En attente",
+  );
   const banner = page.getByTestId("one-time-webhook-secret-banner");
   await expect(banner).toBeVisible();
   await expect(banner.getByRole("heading")).toBeFocused();

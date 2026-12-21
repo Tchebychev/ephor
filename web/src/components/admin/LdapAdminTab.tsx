@@ -27,6 +27,8 @@ import {
   ConnectionStatusBadge,
   type ConnectionCheckState,
 } from "./ConnectionStatusBadge";
+import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
+import { useIntegrationHealth } from "./useIntegrationHealth";
 
 interface GroupMappingDraft {
   ldap_group: string;
@@ -141,6 +143,7 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
     queryKey: ["ldap-providers", organization.slug],
     queryFn: () => api.listLdapProviders(organization.slug),
   });
+  const integrationHealth = useIntegrationHealth(organization.slug);
 
   const teamsQuery = useQuery({
     queryKey: ["teams", organization.slug],
@@ -217,6 +220,7 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
           : `Fournisseur LDAP « ${saved.display_name} » vérifié et créé (mot de passe bind chiffré AES-256-GCM).`,
       );
       void queryClient.invalidateQueries({ queryKey: ["ldap-providers", organization.slug] });
+      void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
       void queryClient.invalidateQueries({ queryKey: ["auth-modes"] });
     },
     onError: (err) => {
@@ -242,6 +246,7 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
         return next;
       });
       void queryClient.invalidateQueries({ queryKey: ["ldap-providers", organization.slug] });
+      void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
       void queryClient.invalidateQueries({ queryKey: ["auth-modes"] });
     },
     onError: (err) => {
@@ -461,6 +466,14 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
                           check={check}
                           testId={`ldap-conn-status-${p.slug}`}
                         />
+                        {p.enabled && (
+                          <IntegrationHealthBadge
+                            health={integrationHealth.healthById.get(p.id)}
+                            loading={integrationHealth.isLoading}
+                            unavailable={integrationHealth.unavailable}
+                            testId={`ldap-health-${p.id}`}
+                          />
+                        )}
                       </div>
                     </td>
                     <td style={{ padding: "8px", color: "var(--text-muted)", fontSize: 11.5 }}>

@@ -25,6 +25,8 @@ import type {
 } from "../../types/domain";
 import { formatTimestamp } from "../../types/domain";
 import { AdminWizard } from "./AdminWizard";
+import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
+import { useIntegrationHealth } from "./useIntegrationHealth";
 
 const ALL_WEBHOOK_EVENTS: { id: WebhookEventType; label: string }[] = [
   { id: "scan.completed", label: "scan.completed" },
@@ -82,6 +84,7 @@ export function WebhooksTab({ organization }: AdminTabProps) {
     queryKey: ["webhooks", organization.slug],
     queryFn: () => api.listWebhooks(organization.slug),
   });
+  const integrationHealth = useIntegrationHealth(organization.slug);
 
   const projectsQuery = useQuery({
     queryKey: ["projects", organization.slug],
@@ -127,6 +130,7 @@ export function WebhooksTab({ organization }: AdminTabProps) {
       setFormError(null);
       setActionMessage(null);
       void queryClient.invalidateQueries({ queryKey: ["webhooks", organization.slug] });
+      void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
     },
     onError: (err) => {
       setFormError(
@@ -149,6 +153,7 @@ export function WebhooksTab({ organization }: AdminTabProps) {
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["webhooks", organization.slug] });
+      void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
     },
     onError: (err) => {
       setActionMessage({
@@ -179,6 +184,7 @@ export function WebhooksTab({ organization }: AdminTabProps) {
         setCopiedSecret(false);
       }
       void queryClient.invalidateQueries({ queryKey: ["webhooks", organization.slug] });
+      void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
     },
     onError: (err) => {
       setActionMessage({
@@ -196,6 +202,7 @@ export function WebhooksTab({ organization }: AdminTabProps) {
       }
       setActionMessage({ kind: "ok", text: "Webhook supprimé." });
       void queryClient.invalidateQueries({ queryKey: ["webhooks", organization.slug] });
+      void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
     },
     onError: (err) => {
       setActionMessage({
@@ -221,6 +228,7 @@ export function WebhooksTab({ organization }: AdminTabProps) {
         });
       }
       void queryClient.invalidateQueries({ queryKey: ["webhooks", organization.slug] });
+      void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
       void queryClient.invalidateQueries({
         queryKey: ["webhook-deliveries", organization.slug, delivery.webhook_id],
       });
@@ -242,6 +250,7 @@ export function WebhooksTab({ organization }: AdminTabProps) {
         text: `Livraison ${delivery.id} remise en file pour rejeu par le worker PostgreSQL.`,
       });
       void queryClient.invalidateQueries({ queryKey: ["webhooks", organization.slug] });
+      void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
       void queryClient.invalidateQueries({
         queryKey: ["webhook-deliveries", organization.slug, delivery.webhook_id],
       });
@@ -576,6 +585,14 @@ export function WebhooksTab({ organization }: AdminTabProps) {
                         >
                           {wh.enabled ? "Actif" : "Désactivé"}
                         </span>
+                        {wh.enabled && (
+                          <IntegrationHealthBadge
+                            health={integrationHealth.healthById.get(wh.id)}
+                            loading={integrationHealth.isLoading}
+                            unavailable={integrationHealth.unavailable}
+                            testId={`webhook-health-${wh.id}`}
+                          />
+                        )}
                         {wh.pending_deliveries > 0 && (
                           <span
                             className="cc-badge"

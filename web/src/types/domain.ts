@@ -35,6 +35,9 @@ export type EffectiveAlertBucket = components["schemas"]["EffectiveAlertBucket"]
 export type GitHubImportableRepoResponse = components["schemas"]["GitHubImportableRepoResponse"];
 export type GitHubInstallationResponse = components["schemas"]["GitHubInstallationResponse"];
 export type GitHubProjectLinkResponse = components["schemas"]["GitHubProjectLinkResponse"];
+export type IntegrationHealthProvider = components["schemas"]["IntegrationHealthProvider"];
+export type IntegrationHealthResponse = components["schemas"]["IntegrationHealthResponse"];
+export type IntegrationHealthStatus = components["schemas"]["IntegrationHealthStatus"];
 export type ImportGitHubRepoItem = components["schemas"]["ImportGitHubRepoItem"];
 export type ImportGitHubRepositoriesRequest =
   components["schemas"]["ImportGitHubRepositoriesRequest"];

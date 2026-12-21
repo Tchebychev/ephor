@@ -25,6 +25,8 @@ import {
   ConnectionStatusBadge,
   type ConnectionCheckState,
 } from "./ConnectionStatusBadge";
+import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
+import { useIntegrationHealth } from "./useIntegrationHealth";
 
 const AUTH_KIND_LABELS: Record<GitLabAuthKind, string> = {
   service_account: "Service Account (Free+)",
@@ -81,6 +83,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
     queryKey: ["gitlab-connections", organization.slug],
     queryFn: () => api.listGitLabConnections(organization.slug),
   });
+  const integrationHealth = useIntegrationHealth(organization.slug);
 
   const connections = connectionsQuery.data ?? [];
   const importModalConnection =
@@ -195,6 +198,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
           : `Connexion « ${saved.display_name} » vérifiée et créée (chiffrée AEAD).`,
       });
       void queryClient.invalidateQueries({ queryKey: ["gitlab-connections", organization.slug] });
+      void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
     },
     onError: (err) => {
       const msg =
@@ -218,6 +222,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
       });
       setConnFeedback({ kind: "ok", text: "Connexion GitLab et secrets associés supprimés." });
       void queryClient.invalidateQueries({ queryKey: ["gitlab-connections", organization.slug] });
+      void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
     },
     onError: (err) => {
       setConnToDelete(null);
@@ -323,6 +328,12 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
                       <ConnectionStatusBadge
                         check={check}
                         testId={`gitlab-conn-status-${conn.id}`}
+                      />
+                      <IntegrationHealthBadge
+                        health={integrationHealth.healthById.get(conn.id)}
+                        loading={integrationHealth.isLoading}
+                        unavailable={integrationHealth.unavailable}
+                        testId={`gitlab-health-${conn.id}`}
                       />
                       <span className="cc-chip" style={{ fontSize: 11 }}>
                         {AUTH_KIND_LABELS[conn.auth_kind]}

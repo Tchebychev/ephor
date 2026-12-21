@@ -28,6 +28,8 @@ import {
   ConnectionStatusBadge,
   type ConnectionCheckState,
 } from "./ConnectionStatusBadge";
+import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
+import { useIntegrationHealth } from "./useIntegrationHealth";
 
 const ROLES: RbacRole[] = ["viewer", "developer", "security_lead", "admin"];
 
@@ -116,6 +118,7 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
     queryKey: ["oidc-providers", organization.slug],
     queryFn: () => oidcApi.listProviders(organization.slug),
   });
+  const integrationHealth = useIntegrationHealth(organization.slug);
 
   const teamsQuery = useQuery({
     queryKey: ["teams", organization.slug],
@@ -274,6 +277,7 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
       void queryClient.invalidateQueries({
         queryKey: ["oidc-providers", organization.slug],
       });
+      void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
       void queryClient.invalidateQueries({ queryKey: ["auth-modes"] });
       void queryClient.invalidateQueries({ queryKey: ["public-auth-providers"] });
     },
@@ -305,6 +309,7 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
       void queryClient.invalidateQueries({
         queryKey: ["oidc-providers", organization.slug],
       });
+      void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
       void queryClient.invalidateQueries({ queryKey: ["auth-modes"] });
       void queryClient.invalidateQueries({ queryKey: ["public-auth-providers"] });
     },
@@ -463,6 +468,14 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
                         {p.slug}
                       </code>
                       <ConnectionStatusBadge check={check} testId={`oidc-status-${p.slug}`} />
+                      {p.enabled && (
+                        <IntegrationHealthBadge
+                          health={integrationHealth.healthById.get(p.id)}
+                          loading={integrationHealth.isLoading}
+                          unavailable={integrationHealth.unavailable}
+                          testId={`oidc-health-${p.id}`}
+                        />
+                      )}
                       <span
                         className="cc-chip"
                         style={{
