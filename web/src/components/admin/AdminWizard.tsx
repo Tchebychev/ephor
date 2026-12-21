@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Check } from "lucide-react";
 
-interface WizardStep {
+export interface WizardStep {
   label: string;
   heading: string;
   help: ReactNode;
@@ -9,7 +9,7 @@ interface WizardStep {
   validate?: () => boolean;
 }
 
-interface AdminWizardProps {
+export interface AdminWizardProps {
   title: string;
   steps: readonly [WizardStep, ...WizardStep[]];
   saveLabel: string;

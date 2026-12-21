@@ -4,7 +4,6 @@ import {
   FolderSearch,
   GitBranch,
   Pencil,
-  PlugZap,
   Trash2,
 } from "lucide-react";
 
@@ -18,13 +17,8 @@ import type {
 } from "../../types/domain";
 import { effectiveOrgRole, roleSatisfies } from "../../types/domain";
 import { ConfirmDialog } from "../ConfirmDialog";
-import { AdminWizard } from "./AdminWizard";
+import { AdminWizardModal } from "./AdminWizardModal";
 import { GitLabProjectImportModal } from "./GitLabProjectImportModal";
-import {
-  ConnectionCheckDetail,
-  ConnectionStatusBadge,
-  type ConnectionCheckState,
-} from "./ConnectionStatusBadge";
 import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
 import { useIntegrationHealth } from "./useIntegrationHealth";
 
@@ -54,6 +48,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
 
   // Connection create / edit state (Admin)
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
   const [formVersion, setFormVersion] = useState(0);
   const [displayName, setDisplayName] = useState("");
   const [baseUrl, setBaseUrl] = useState("https://gitlab.com");
@@ -72,7 +67,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
     null,
   );
   const [connToDelete, setConnToDelete] = useState<GitLabConnectionResponse | null>(null);
-  const [connChecks, setConnChecks] = useState<Record<string, ConnectionCheckState>>({});
 
   const [importModalConnectionId, setImportModalConnectionId] = useState<string | null>(null);
   const [importFeedback, setImportFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(
@@ -91,6 +85,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
 
   function resetForm() {
     setFormVersion((version) => version + 1);
+    setEditorOpen(false);
     setEditingId(null);
     setDisplayName("");
     setBaseUrl("https://gitlab.com");
@@ -108,8 +103,14 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
     setConnFeedback(null);
   }
 
+  function openCreateForm() {
+    resetForm();
+    setEditorOpen(true);
+  }
+
   function startEdit(conn: GitLabConnectionResponse) {
     setFormVersion((version) => version + 1);
+    setEditorOpen(true);
     setEditingId(conn.id);
     setDisplayName(conn.display_name);
     setBaseUrl(conn.base_url);
@@ -184,13 +185,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
     onSuccess: (saved) => {
       const wasEdit = Boolean(editingId);
       resetForm();
-      setConnChecks((prev) => ({
-        ...prev,
-        [saved.id]: {
-          status: "ok",
-          message: "Connexion GitLab vérifiée à l'enregistrement.",
-        },
-      }));
       setConnFeedback({
         kind: "ok",
         text: wasEdit
@@ -215,11 +209,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
       setConnToDelete(null);
       if (editingId === id) resetForm();
       if (importModalConnectionId === id) setImportModalConnectionId(null);
-      setConnChecks((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
       setConnFeedback({ kind: "ok", text: "Connexion GitLab et secrets associés supprimés." });
       void queryClient.invalidateQueries({ queryKey: ["gitlab-connections", organization.slug] });
       void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
@@ -232,38 +221,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
       });
     },
   });
-
-  const testConnectionMutation = useMutation({
-    mutationFn: (conn: GitLabConnectionResponse) =>
-      api.testGitLabConnection(organization.slug, conn.id),
-    onMutate: (conn) => {
-      setConnChecks((prev) => ({ ...prev, [conn.id]: { status: "testing" } }));
-    },
-    onSuccess: (res, conn) => {
-      setConnChecks((prev) => ({
-        ...prev,
-        [conn.id]: res.ok
-          ? { status: "ok", message: res.message, latencyMs: res.latency_ms }
-          : { status: "error", message: res.message, latencyMs: res.latency_ms },
-      }));
-    },
-    onError: (err, conn) => {
-      setConnChecks((prev) => ({
-        ...prev,
-        [conn.id]: {
-          status: "error",
-          message:
-            err instanceof ApiClientError || err instanceof Error
-              ? err.message
-              : "Échec du test de connexion GitLab.",
-        },
-      }));
-    },
-  });
-
-  function resolveConnCheck(conn: GitLabConnectionResponse): ConnectionCheckState {
-    return connChecks[conn.id] ?? { status: "untested" };
-  }
 
   const configuredConnections = (
     <section className="cc-card" data-testid="gitlab-connections-list">
@@ -294,6 +251,16 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
             Commit Status + commentaire de synthèse sur les merge requests).
           </div>
         </div>
+        {isAdmin && (
+          <button
+            type="button"
+            className="cc-btn cc-btn-primary"
+            data-testid="open-gitlab-editor"
+            onClick={openCreateForm}
+          >
+            Ajouter une connexion
+          </button>
+        )}
       </div>
 
       {connections.length === 0 ? (
@@ -303,7 +270,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {connections.map((conn) => {
-            const check = resolveConnCheck(conn);
             return (
               <div
                 key={conn.id}
@@ -325,10 +291,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
                       <strong style={{ fontSize: 13.5, color: "var(--text-strong)" }}>
                         {conn.display_name}
                       </strong>
-                      <ConnectionStatusBadge
-                        check={check}
-                        testId={`gitlab-conn-status-${conn.id}`}
-                      />
                       <IntegrationHealthBadge
                         health={integrationHealth.healthById.get(conn.id)}
                         loading={integrationHealth.isLoading}
@@ -389,10 +351,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
                         {conn.mr_note_enabled_default ? "actif" : "inactif"}
                       </span>
                     </div>
-                    <ConnectionCheckDetail
-                      check={check}
-                      testId={`gitlab-conn-detail-${conn.id}`}
-                    />
                   </div>
 
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -410,16 +368,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
                     </button>
                     {isAdmin && (
                       <>
-                        <button
-                          type="button"
-                          className="cc-btn"
-                          data-testid={`gitlab-test-btn-${conn.id}`}
-                          onClick={() => testConnectionMutation.mutate(conn)}
-                          disabled={check.status === "testing" || saveConnectionMutation.isPending}
-                          title="Tester la connexion GitLab"
-                        >
-                          <PlugZap size={12} /> Tester
-                        </button>
                         <button
                           type="button"
                           className="cc-btn"
@@ -452,8 +400,11 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }} data-testid="gitlab-admin-tab">
       {isAdmin && (
-        <AdminWizard
+        <AdminWizardModal
           key={formVersion}
+          open={editorOpen}
+          onClose={resetForm}
+          modalTestId="gitlab-editor-modal"
           focusOnMount={formVersion > 0}
           testId="gitlab-connection-form-card"
           submitTestId="save-gitlab-connection-btn"
@@ -465,7 +416,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
             setConnFeedback(null);
             saveConnectionMutation.mutate();
           }}
-          onCancel={editingId ? resetForm : undefined}
+          onCancel={resetForm}
           feedback={connFeedback}
           steps={[
             {
@@ -685,7 +636,15 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
           ]}
         />
       )}
-
+      {!editorOpen && connFeedback && (
+        <p
+          className="cc-wizard-feedback"
+          role={connFeedback.kind === "err" ? "alert" : "status"}
+          data-testid="gitlab-save-feedback"
+        >
+          {connFeedback.text}
+        </p>
+      )}
       {configuredConnections}
 
       {importFeedback && (

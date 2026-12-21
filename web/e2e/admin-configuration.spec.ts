@@ -49,7 +49,7 @@ async function forwardVerifiedSavesToRealServer(page: Page, urlPattern: RegExp) 
   });
 }
 
-test("GitLab configuration verifies before saving, preserves stored token on edit, and exposes live test status", async ({
+test("GitLab configuration verifies before saving, preserves stored token on edit, and shows scheduled health", async ({
   page,
 }) => {
   await page.route(/\/integrations\/gitlab\/[^/]+\/projects\?/, (route) =>
@@ -64,6 +64,7 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
   });
 
   await loginToAdmin(page, "gitlab");
+  await page.getByTestId("open-gitlab-editor").click();
   const form = page.getByTestId("gitlab-connection-form-card");
   const name = form.getByRole("textbox", { name: "Nom d’affichage" });
   const baseUrl = form.getByLabel("URL de base GitLab", { exact: true });
@@ -72,12 +73,7 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
   const back = form.getByRole("button", { name: "Retour" });
 
   await expect(form.getByRole("heading", { name: "Identifier l’instance" })).toBeVisible();
-  const [gitlabFormBox, gitlabListBox] = await Promise.all([
-    form.boundingBox(),
-    page.getByTestId("gitlab-connections-list").boundingBox(),
-  ]);
-  assert(gitlabFormBox && gitlabListBox);
-  expect(gitlabFormBox.y + gitlabFormBox.height).toBeLessThan(gitlabListBox.y);
+  await expect(page.getByTestId("gitlab-editor-modal")).toBeVisible();
   await expect(baseUrl).toBeVisible();
   await expect(token).toHaveCount(0);
   await next.click();
@@ -132,8 +128,8 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
   expect(createdResp.status()).toBe(201);
   const createdBody = (await createdResp.json()) as { id: string; server_scan_enabled: boolean };
   expect(createdBody.server_scan_enabled).toBe(true);
-  await expect(name).toHaveValue("");
-  await expect(page.getByTestId(`gitlab-conn-status-${createdBody.id}`)).toContainText("Connecté");
+  await expect(page.getByTestId("gitlab-editor-modal")).toBeHidden();
+  await expect(page.getByTestId(`gitlab-health-${createdBody.id}`)).toContainText("En attente");
   await expect(page.getByTestId(`gitlab-server-scan-badge-${createdBody.id}`)).toContainText(
     "Analyse serveur active",
   );
@@ -151,22 +147,11 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
   ];
   await page.reload();
   await expect(page.getByTestId("admin-page")).toBeVisible();
-  await expect(page.getByTestId(`gitlab-conn-status-${createdBody.id}`)).toContainText("Non testé");
   await expect(page.getByTestId(`gitlab-health-${createdBody.id}`)).toContainText("En échec");
-
-  // Clicking Tester runs the real POST .../test endpoint and surfaces failure on the card.
-  const realTest = page.waitForResponse(
-    (response) =>
-      response.url() === `${endpoint}/${createdBody.id}/test` &&
-      response.request().method() === "POST",
-  );
-  await page.getByTestId(`gitlab-test-btn-${createdBody.id}`).click();
-  expect((await realTest).status()).toBe(200);
-  await expect(page.getByTestId(`gitlab-conn-status-${createdBody.id}`)).toContainText("Échec");
-  await expect(page.getByTestId(`gitlab-conn-detail-${createdBody.id}`)).toBeVisible();
 
   // Edit preserves the stored token while still sending verify_connection: true.
   await page.getByRole("button", { name: "Modifier", exact: true }).click();
+  await expect(page.getByTestId("gitlab-editor-modal")).toBeVisible();
   await expect(name).toHaveValue("GitLab configuration test");
   await name.fill("GitLab configuration updated");
   await next.click();
