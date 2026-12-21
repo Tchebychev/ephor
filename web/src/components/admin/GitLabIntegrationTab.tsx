@@ -1,14 +1,10 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  CheckCircle2,
-  Download,
+  FolderSearch,
   GitBranch,
   Pencil,
   PlugZap,
-  RefreshCw,
-  Search,
-  ShieldCheck,
   Trash2,
 } from "lucide-react";
 
@@ -17,13 +13,13 @@ import type { AdminTabProps } from "../../extensions/registry";
 import type {
   CreateGitLabConnectionRequest,
   GitLabAuthKind,
-  GitLabBrowseProject,
   GitLabConnectionResponse,
   UpdateGitLabConnectionRequest,
 } from "../../types/domain";
 import { effectiveOrgRole, roleSatisfies } from "../../types/domain";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { AdminWizard } from "./AdminWizard";
+import { GitLabProjectImportModal } from "./GitLabProjectImportModal";
 import {
   ConnectionCheckDetail,
   ConnectionStatusBadge,
@@ -39,17 +35,15 @@ const AUTH_KIND_LABELS: Record<GitLabAuthKind, string> = {
 function parseCsvIntegers(raw: string): number[] | null {
   const trimmed = raw.trim();
   if (!trimmed) return [];
-  const out: number[] = [];
+  const ids: number[] = [];
   for (const part of trimmed.split(",")) {
     const token = part.trim();
     if (!token) continue;
     const parsed = Number.parseInt(token, 10);
-    if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-      return null;
-    }
-    out.push(parsed);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) return null;
+    ids.push(parsed);
   }
-  return out;
+  return ids;
 }
 
 export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
@@ -78,18 +72,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
   const [connToDelete, setConnToDelete] = useState<GitLabConnectionResponse | null>(null);
   const [connChecks, setConnChecks] = useState<Record<string, ConnectionCheckState>>({});
 
-  // Guided Project Import state (Admin & SecurityLead)
-  const [selectedConnId, setSelectedConnId] = useState<string | null>(null);
-  const [searchInput, setSearchInput] = useState("");
-  const [submittedSearch, setSubmittedSearch] = useState("");
-  const [selectedIds, setSelectedIds] = useState<Record<number, boolean>>({});
-  const [importRequireProtected, setImportRequireProtected] = useState(false);
-  const [importMrNoteMode, setImportMrNoteMode] = useState<"inherit" | "enabled" | "disabled">(
-    "inherit",
-  );
-  const [importAllowedSourcesCsv, setImportAllowedSourcesCsv] = useState("");
-  const [importSubpath, setImportSubpath] = useState("");
-  const [importTriggerInitialScan, setImportTriggerInitialScan] = useState(true);
+  const [importModalConnectionId, setImportModalConnectionId] = useState<string | null>(null);
   const [importFeedback, setImportFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(
     null,
   );
@@ -100,21 +83,8 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
   });
 
   const connections = connectionsQuery.data ?? [];
-  const activeConn =
-    (selectedConnId ? connections.find((c) => c.id === selectedConnId) : undefined) ??
-    connections[0] ??
-    null;
-  const activeConnId = activeConn?.id ?? null;
-
-  const remoteProjectsQuery = useQuery({
-    queryKey: ["gitlab-remote-projects", organization.slug, activeConnId, submittedSearch],
-    queryFn: () =>
-      api.browseGitLabProjects(organization.slug, activeConnId!, {
-        search: submittedSearch || undefined,
-      }),
-    enabled: Boolean(activeConnId),
-    retry: false,
-  });
+  const importModalConnection =
+    connections.find((connection) => connection.id === importModalConnectionId) ?? null;
 
   function resetForm() {
     setFormVersion((version) => version + 1);
@@ -211,7 +181,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
     onSuccess: (saved) => {
       const wasEdit = Boolean(editingId);
       resetForm();
-      setSelectedConnId(saved.id);
       setConnChecks((prev) => ({
         ...prev,
         [saved.id]: {
@@ -241,7 +210,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
     onSuccess: (_data, id) => {
       setConnToDelete(null);
       if (editingId === id) resetForm();
-      if (selectedConnId === id) setSelectedConnId(null);
+      if (importModalConnectionId === id) setImportModalConnectionId(null);
       setConnChecks((prev) => {
         const next = { ...prev };
         delete next[id];
@@ -288,78 +257,8 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
   });
 
   function resolveConnCheck(conn: GitLabConnectionResponse): ConnectionCheckState {
-    const explicit = connChecks[conn.id];
-    if (explicit) return explicit;
-    if (conn.id === activeConnId) {
-      if (remoteProjectsQuery.isFetching) return { status: "testing" };
-      if (remoteProjectsQuery.isError) {
-        return {
-          status: "error",
-          message:
-            remoteProjectsQuery.error instanceof Error
-              ? remoteProjectsQuery.error.message
-              : "Impossible de joindre l'API GitLab.",
-        };
-      }
-      if (remoteProjectsQuery.isSuccess) return { status: "ok" };
-    }
-    return { status: "untested" };
+    return connChecks[conn.id] ?? { status: "untested" };
   }
-
-  const importMutation = useMutation({
-    mutationFn: async (chosenIds: number[]) => {
-      if (!activeConnId) throw new Error("Aucune connexion GitLab sélectionnée.");
-      const allowedSources = parseCsvIntegers(importAllowedSourcesCsv);
-      if (allowedSources === null) {
-        throw new Error(
-          "allowed_source_project_ids doit contenir des IDs numériques positifs séparés par des virgules.",
-        );
-      }
-      const mrNoteOverride =
-        importMrNoteMode === "inherit" ? null : importMrNoteMode === "enabled";
-
-      return api.importGitLabProjects(organization.slug, activeConnId, {
-        projects: chosenIds.map((id) => ({
-          gitlab_project_id: id,
-          subpath: importSubpath.trim() || null,
-          mr_note_enabled: mrNoteOverride,
-          require_protected_ref: importRequireProtected,
-          allowed_source_project_ids: allowedSources,
-        })),
-        trigger_initial_scan: Boolean(activeConn?.server_scan_enabled && importTriggerInitialScan),
-      });
-    },
-    onSuccess: (res) => {
-      setSelectedIds({});
-      const jobsCount = res.scan_job_ids?.length ?? 0;
-      setImportFeedback({
-        kind: "ok",
-        text:
-          jobsCount > 0
-            ? `${res.imported.length} projet(s) GitLab importé(s) et ${jobsCount} analyse(s) initiale(s) mise(s) en file.`
-            : `${res.imported.length} projet(s) GitLab importé(s) avec liaison project_id immuable.`,
-      });
-      void queryClient.invalidateQueries({ queryKey: ["projects", organization.slug] });
-      void queryClient.invalidateQueries({ queryKey: ["gitlab-connections", organization.slug] });
-      void queryClient.invalidateQueries({
-        queryKey: ["gitlab-remote-projects", organization.slug, activeConnId],
-      });
-    },
-    onError: (err) => {
-      setImportFeedback({
-        kind: "err",
-        text:
-          err instanceof ApiClientError || err instanceof Error
-            ? err.message
-            : "Échec de l'import GitLab.",
-      });
-    },
-  });
-
-  const remoteProjects: GitLabBrowseProject[] = remoteProjectsQuery.data ?? [];
-  const chosenProjectIds = Object.entries(selectedIds)
-    .filter(([, checked]) => checked)
-    .map(([id]) => Number.parseInt(id, 10));
 
   const configuredConnections = (
     <section className="cc-card" data-testid="gitlab-connections-list">
@@ -387,7 +286,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
           </h3>
           <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>
             100 % compatible dès GitLab Free / CE (Service Accounts, PrAT/GrAT, CI OIDC &amp;
-            Commit Status + MR Note sanitizée).
+            Commit Status + commentaire de synthèse sur les merge requests).
           </div>
         </div>
       </div>
@@ -399,14 +298,13 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {connections.map((conn) => {
-            const isSelected = conn.id === activeConnId;
             const check = resolveConnCheck(conn);
             return (
               <div
                 key={conn.id}
                 data-testid={`gitlab-conn-${conn.id}`}
                 style={{
-                  border: `1px solid ${isSelected ? "var(--accent)" : "var(--border-subtle)"}`,
+                  border: "1px solid var(--border-subtle)",
                   borderRadius: 8,
                   padding: "10px 12px",
                   background: "var(--bg-surface)",
@@ -475,8 +373,9 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
                           Analyse serveur active
                         </span>
                       )}
-                      <span className="cc-chip" style={{ fontSize: 10.5 }}>
-                        MR Note défaut: {conn.mr_note_enabled_default ? "ON" : "OFF"}
+                                <span className="cc-chip" style={{ fontSize: 10.5 }}>
+                                  Commentaire de synthèse MR par défaut :{" "}
+                        {conn.mr_note_enabled_default ? "actif" : "inactif"}
                       </span>
                     </div>
                     <ConnectionCheckDetail
@@ -488,14 +387,15 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     <button
                       type="button"
-                      className={`cc-btn ${isSelected ? "cc-btn-primary" : ""}`}
+                      className="cc-btn"
+                      data-testid={`open-connection-projects-${conn.id}`}
                       onClick={() => {
-                        setSelectedConnId(conn.id);
-                        setSelectedIds({});
                         setImportFeedback(null);
+                        setImportModalConnectionId(conn.id);
                       }}
+                      aria-label={`Parcourir les projets de ${conn.display_name}`}
                     >
-                      <Download size={12} /> {isSelected ? "Sélectionnée" : "Importer depuis"}
+                      <FolderSearch size={12} /> Parcourir les projets
                     </button>
                     {isAdmin && (
                       <>
@@ -747,7 +647,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
                           checked={mrNoteDefault}
                           onChange={(e) => setMrNoteDefault(e.target.checked)}
                         />
-                        Publier une note de synthèse par défaut sur les merge requests
+                        Publier un commentaire de synthèse par défaut sur les merge requests
                       </label>
                       <label className="cc-wizard-check">
                         <input
@@ -777,278 +677,30 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
 
       {configuredConnections}
 
-      <section className="cc-card" data-testid="gitlab-guided-import-card">
-        <div
+      {importFeedback && (
+        <p
+          role={importFeedback.kind === "err" ? "alert" : "status"}
+          data-testid="gitlab-import-feedback"
           style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: 10,
-            marginBottom: 12,
+            margin: 0,
+            fontSize: 12,
+            color: importFeedback.kind === "ok" ? "#34d399" : "#f87171",
           }}
         >
-          <div>
-            <h3
-              style={{
-                margin: 0,
-                fontSize: 14,
-                color: "var(--text-strong)",
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-              }}
-            >
-              <ShieldCheck size={15} /> Import guidé de projets GitLab
-            </h3>
-            <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>
-              Lie chaque projet sur son <span className="font-mono">project_id</span> numérique
-              immuable et configure sa branche par défaut et sa politique OIDC.
-            </div>
-          </div>
+          {importFeedback.text}
+        </p>
+      )}
 
-          {activeConnId && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                setSubmittedSearch(searchInput.trim());
-              }}
-              style={{ display: "flex", gap: 6, alignItems: "center" }}
-            >
-              <input
-                className="cc-input"
-                placeholder="Rechercher un dépôt GitLab..."
-                value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                style={{ width: 220 }}
-              />
-              <button type="submit" className="cc-btn">
-                <Search size={12} /> Filtrer
-              </button>
-              <button
-                type="button"
-                className="cc-btn"
-                onClick={() => void remoteProjectsQuery.refetch()}
-                disabled={remoteProjectsQuery.isFetching}
-              >
-                <RefreshCw size={12} /> Actualiser
-              </button>
-            </form>
-          )}
-        </div>
-
-        {!activeConnId ? (
-          <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-            Configurez ou sélectionnez une connexion GitLab ci-dessus pour parcourir et importer des
-            dépôts.
-          </div>
-        ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-                gap: 8,
-                padding: "10px 12px",
-                borderRadius: 8,
-                border: "1px solid var(--border-subtle)",
-                background: "var(--bg-surface)",
-              }}
-            >
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
-                MR Note (surcharge projet)
-                <select
-                  className="cc-input"
-                  value={importMrNoteMode}
-                  onChange={(e) =>
-                    setImportMrNoteMode(e.target.value as "inherit" | "enabled" | "disabled")
-                  }
-                >
-                  <option value="inherit">Hériter de la connexion</option>
-                  <option value="enabled">Activée</option>
-                  <option value="disabled">Désactivée</option>
-                </select>
-              </label>
-
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
-                Subpath monorepo (optionnel)
-                <input
-                  className="cc-input font-mono"
-                  placeholder="ex. services/api"
-                  value={importSubpath}
-                  onChange={(e) => setImportSubpath(e.target.value)}
-                />
-              </label>
-
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
-                Forks autorisés (`source_project_id` CSV)
-                <input
-                  className="cc-input font-mono"
-                  placeholder="Optionnel (bloqué par défaut)"
-                  value={importAllowedSourcesCsv}
-                  onChange={(e) => setImportAllowedSourcesCsv(e.target.value)}
-                />
-              </label>
-
-              <label
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  fontSize: 12,
-                  alignSelf: "end",
-                  paddingBottom: 6,
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={importRequireProtected}
-                  onChange={(e) => setImportRequireProtected(e.target.checked)}
-                />
-                Exiger <span className="font-mono">ref_protected</span> (OIDC)
-              </label>
-            </div>
-
-            {remoteProjectsQuery.isLoading ? (
-              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-                Chargement des projets depuis l&apos;API GitLab...
-              </div>
-            ) : remoteProjectsQuery.isError ? (
-              <div style={{ fontSize: 12.5, color: "#f87171" }}>
-                {remoteProjectsQuery.error instanceof ApiClientError
-                  ? remoteProjectsQuery.error.message
-                  : "Impossible d'interroger l'API GitLab."}
-              </div>
-            ) : remoteProjects.length === 0 ? (
-              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-                Aucun projet GitLab accessible trouvé.
-              </div>
-            ) : (
-              <>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
-                  <thead>
-                    <tr
-                      style={{
-                        borderBottom: "1px solid var(--border-subtle)",
-                        textAlign: "left",
-                      }}
-                    >
-                      <th style={{ padding: "7px 8px", width: 32 }} />
-                      <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>ID immuable</th>
-                      <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>
-                        Dépôt (`path_with_namespace`)
-                      </th>
-                      <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>
-                        Branche défaut
-                      </th>
-                      <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Statut</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {remoteProjects.map((rp) => (
-                      <tr
-                        key={rp.gitlab_project_id}
-                        style={{ borderBottom: "1px solid var(--border-row)" }}
-                      >
-                        <td style={{ padding: "8px" }}>
-                          <input
-                            type="checkbox"
-                            disabled={rp.already_imported}
-                            checked={Boolean(selectedIds[rp.gitlab_project_id])}
-                            onChange={(e) =>
-                              setSelectedIds((prev) => ({
-                                ...prev,
-                                [rp.gitlab_project_id]: e.target.checked,
-                              }))
-                            }
-                            aria-label={`Sélectionner ${rp.path_with_namespace}`}
-                          />
-                        </td>
-                        <td className="font-mono" style={{ padding: "8px" }}>
-                          #{rp.gitlab_project_id}
-                        </td>
-                        <td style={{ padding: "8px" }}>
-                          <div style={{ fontWeight: 600, color: "var(--text-strong)" }}>
-                            {rp.name}
-                          </div>
-                          <div
-                            className="font-mono"
-                            style={{ fontSize: 11, color: "var(--text-muted)" }}
-                          >
-                            {rp.path_with_namespace}
-                          </div>
-                        </td>
-                        <td className="font-mono" style={{ padding: "8px" }}>
-                          {rp.default_branch}
-                        </td>
-                        <td style={{ padding: "8px" }}>
-                          {rp.already_imported ? (
-                            <span
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: 4,
-                                fontSize: 11.5,
-                                color: "#34d399",
-                              }}
-                            >
-                              <CheckCircle2 size={13} /> Importé ({rp.linked_project_slug})
-                            </span>
-                          ) : (
-                            <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                              Disponible
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-
-                <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-                  {activeConn?.server_scan_enabled && (
-                    <label
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 6,
-                        fontSize: 12,
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        data-testid="gitlab-import-initial-scan"
-                        checked={importTriggerInitialScan}
-                        onChange={(e) => setImportTriggerInitialScan(e.target.checked)}
-                      />
-                      Lancer une analyse initiale sur la branche par défaut après l’import
-                    </label>
-                  )}
-                  <button
-                    type="button"
-                    className="cc-btn cc-btn-primary"
-                    data-testid="import-selected-gitlab-btn"
-                    disabled={chosenProjectIds.length === 0 || importMutation.isPending}
-                    onClick={() => importMutation.mutate(chosenProjectIds)}
-                  >
-                    <Download size={13} /> Importer la sélection ({chosenProjectIds.length})
-                  </button>
-                  {importFeedback && (
-                    <span
-                      style={{
-                        fontSize: 12,
-                        color: importFeedback.kind === "ok" ? "#34d399" : "#f87171",
-                      }}
-                    >
-                      {importFeedback.text}
-                    </span>
-                  )}
-                </div>
-              </>
-            )}
-          </div>
-        )}
-      </section>
+      {importModalConnection && (
+        <GitLabProjectImportModal
+          organization={organization}
+          connection={importModalConnection}
+          onClose={() => setImportModalConnectionId(null)}
+          onImported={(message) => {
+            setImportFeedback({ kind: "ok", text: message });
+          }}
+        />
+      )}
 
       <ConfirmDialog
         open={Boolean(connToDelete)}
