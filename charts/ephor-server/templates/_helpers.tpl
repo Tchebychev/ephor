@@ -73,6 +73,19 @@ Resolve OCI image reference honoring global.imageRegistry override for air-gappe
 {{- end -}}
 
 {{/*
+Resolve dedicated opt-in ephor-scanner OCI image reference honoring global.imageRegistry override.
+*/}}
+{{- define "ephor-server.scannerImage" -}}
+{{- $registry := .Values.global.imageRegistry | default .Values.scanner.image.registry -}}
+{{- $tag := .Values.scanner.image.tag | default .Chart.AppVersion -}}
+{{- if $registry -}}
+{{- printf "%s/%s:%s" (trimSuffix "/" $registry) .Values.scanner.image.repository $tag -}}
+{{- else -}}
+{{- printf "%s:%s" .Values.scanner.image.repository $tag -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Resolve dev-only bundled PostgreSQL image honoring global.imageRegistry override.
 */}}
 {{- define "ephor-server.devPostgresImage" -}}

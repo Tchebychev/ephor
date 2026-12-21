@@ -559,6 +559,7 @@ async fn manual_server_scan_e2e_full_history_secrets_subpath_ref_isolation_dedup
         outbound_ssrf_policy: loopback_policy(),
         run_worker: true,
         run_scanner: true,
+        enable_metrics_listener: true,
         scanner_engine_provider: Some(Arc::new(HybridTestEngineProvider)),
         scanner_work_dir: Some(work_dir.path().to_path_buf()),
         ..TestServerOptions::default()
@@ -960,6 +961,31 @@ async fn manual_server_scan_e2e_full_history_secrets_subpath_ref_isolation_dedup
         leftover.is_empty(),
         "ephemeral scan workspaces were not cleaned up: {leftover:?}"
     );
+
+    // 8. Verify internal Prometheus /metrics exposes dedicated ScanJob & OSV freshness metrics.
+    let metrics_url = format!(
+        "{}/metrics",
+        server.metrics_base_url().expect("metrics url")
+    );
+    let metrics_text = client
+        .get(&metrics_url)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        metrics_text.contains("ephor_scan_jobs_total{trigger=\"manual\",status=\"succeeded\"}"),
+        "missing ephor_scan_jobs_total metric:\n{metrics_text}"
+    );
+    assert!(
+        metrics_text.contains("ephor_scan_job_duration_seconds_count{status=\"succeeded\"}"),
+        "missing ephor_scan_job_duration_seconds histogram"
+    );
+    assert!(metrics_text.contains("ephor_scan_jobs_queued "));
+    assert!(metrics_text.contains("ephor_scan_jobs_running "));
+    assert!(metrics_text.contains("ephor_scanner_osv_db_last_sync_timestamp_seconds "));
 
     gl_handle.abort();
     wh_handle.abort();

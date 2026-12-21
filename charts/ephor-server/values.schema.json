@@ -94,6 +94,45 @@
         }
       }
     },
+    "scanner": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "replicaCount": { "type": "integer", "minimum": 1 },
+        "concurrency": { "type": "integer", "minimum": 1 },
+        "timeoutSecs": { "type": "integer", "minimum": 30 },
+        "maxWorkspaceBytes": { "type": "integer", "minimum": 1048576 },
+        "osvSyncIntervalSecs": {
+          "type": ["integer", "null"],
+          "minimum": 300
+        },
+        "image": {
+          "type": "object",
+          "properties": {
+            "registry": { "type": "string" },
+            "repository": { "type": "string", "minLength": 1 },
+            "tag": { "type": "string" },
+            "pullPolicy": {
+              "type": "string",
+              "enum": ["Always", "IfNotPresent", "Never"]
+            }
+          }
+        },
+        "workDir": {
+          "type": "object",
+          "properties": {
+            "sizeLimit": { "type": "string" }
+          }
+        },
+        "osvDb": {
+          "type": "object",
+          "properties": {
+            "existingClaim": { "type": "string" },
+            "readOnly": { "type": "boolean" }
+          }
+        }
+      }
+    },
     "standalone": {
       "type": "object",
       "properties": {

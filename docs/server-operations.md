@@ -30,9 +30,26 @@ When editing, leave a credential blank to keep the stored value. For OIDC, use t
 
 Required scopes and permissions on external providers:
 
-- **GitLab (Service Account, Project or Group Access Token):** scope `api` with at least the **Developer** role on target projects/groups (required to publish Commit Statuses via `POST /api/v4/projects/:id/statuses/:sha` and upsert Merge Request notes; `read_api` alone is insufficient and `read_repository` is not needed).
-- **GitHub App:** repository permissions `checks:write`, `pull_requests:write`, and `metadata:read` (no `contents` access and no GitHub Advanced Security required).
+- **GitLab (Service Account, Project or Group Access Token):** scope `api` with at least the **Developer** role on target projects/groups (required to publish Commit Statuses via `POST /api/v4/projects/:id/statuses/:sha` and upsert Merge Request notes; `read_api` alone is insufficient). When opt-in **server-side scanning (`server_scan_enabled`)** is enabled on a Group or Project Access Token, also grant `read_repository` for hardened Git-over-HTTP fetches.
+- **GitHub App:** repository permissions `checks:write`, `pull_requests:write`, and `metadata:read` (no GitHub Advanced Security required). When opt-in **server-side scanning (`server_scan_enabled`)** is enabled, also grant `contents:read` (read-only).
 - **SSO (OIDC):** `openid` (added automatically), plus `profile`, `email`, and `groups` (or your IdP's groups scope) when mapping IdP groups to teams and roles.
+
+### Opt-in server-side scanning (`--role scanner`)
+
+By default, `ephor-server` runs in **Push CI** mode with zero repository read permissions and a minimal distroless API image (`packaging/docker/Dockerfile.server`). To enable manual (**Analyser maintenant**), post-import, and 5-field POSIX cron scheduled (**ScanSchedule**, IANA timezones, ≥ 1 hour minimum interval) server-side scans (see [ADR 0008](./adr/0008-opt-in-server-side-scanning.md)):
+
+1. Deploy the dedicated non-root `ephor-scanner` OCI image (`packaging/docker/Dockerfile.scanner`, bundling `ephor-server`, `git`, `opengrep`, `osv-scanner`, curated rules, and pre-synced offline OSV databases):
+   ```bash
+   helm upgrade --install ephor-server ./charts/ephor-server \
+     --set scanner.enabled=true \
+     --set scanner.replicaCount=2 \
+     --set scanner.concurrency=2 \
+     --set scanner.timeoutSecs=900 \
+     --set scanner.maxWorkspaceBytes=2147483648
+   ```
+   For air-gapped clusters, mirror both `ephor-server` and `ephor-scanner` to your private registry (`global.imageRegistry`) and optionally mount a pre-synced OSV DB PVC (`scanner.osvDb.existingClaim`). Leave `scanner.osvSyncIntervalSecs` unset (`null`) for strictly offline execution, or set an interval in seconds in connected environments for opt-in atomic OSV DB refreshes.
+2. Under `--role all` (local development only), server-side scanning remains disabled by default; pass `--enable-scanner` explicitly if `git`, `opengrep`, and `osv-scanner` are installed locally.
+3. Enable **Activer l’analyse côté serveur** (`server_scan_enabled`) on each approved GitLab connection or GitHub installation. Every **ScanJob** performs an ephemeral hardened full-history Git fetch (`refs/heads/...` or `refs/tags/...`, hooks/symlinks/submodules disabled, HTTPS-only, in-memory credentials, private CA via `GIT_SSL_CAINFO`, guaranteed workspace purge), honors only the safe `ephor.toml` subset (`exclude`, confined `baseline`, `suppressions` — ignoring `[[plugins]]`, external rule paths, `[server]`, and `scan.pillars`), and feeds results through standard **ScanRun** correlation and outbound webhooks.
 
 ### Scoped and personal API tokens
 
@@ -191,6 +208,10 @@ helm upgrade --install ephor-server ./charts/ephor-server \
   - `ephor_jobs_pending`, `ephor_jobs_dead_letter`, `ephor_jobs_oldest_pending_seconds`
   - `ephor_scans_ingested_total{format,status}`
   - `ephor_outbound_errors_total{target}`
+  - `ephor_scan_jobs_total{trigger,status}`
+  - `ephor_scan_job_duration_seconds_{bucket,sum,count}{status}`
+  - `ephor_scan_jobs_queued`, `ephor_scan_jobs_running`
+  - `ephor_scanner_osv_db_last_sync_timestamp_seconds`
 
 Recommended Prometheus alerts:
 

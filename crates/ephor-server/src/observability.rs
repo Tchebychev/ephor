@@ -57,6 +57,9 @@ const HTTP_DURATION_BUCKETS: &[f64] = &[
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
 
+/// `ScanJob` wall-clock execution duration buckets in seconds.
+const SCAN_JOB_DURATION_BUCKETS: &[f64] = &[1.0, 5.0, 15.0, 30.0, 60.0, 180.0, 300.0, 600.0, 900.0];
+
 /// Maximum accepted client-supplied `X-Request-Id` length to prevent log abuse.
 const MAX_REQUEST_ID_LEN: usize = 128;
 
@@ -76,6 +79,16 @@ pub fn record_scan_ingested(format: &str, status: &str) {
 /// Records an outbound integration/webhook delivery error on the global metrics registry.
 pub fn record_outbound_error(target: &str) {
     global_metrics().record_outbound_error(target);
+}
+
+/// Records a completed/failed/cancelled server-side `ScanJob` event and its wall-clock duration.
+pub fn record_scan_job_finished(trigger: &str, status: &str, duration_secs: f64) {
+    global_metrics().record_scan_job_finished(trigger, status, duration_secs);
+}
+
+/// Records the latest offline OSV vulnerability database freshness timestamp (Unix epoch seconds).
+pub fn set_scanner_osv_db_last_sync_timestamp(unix_secs: u64) {
+    global_metrics().set_scanner_osv_db_last_sync_timestamp(unix_secs);
 }
 
 /// Guard holding an optional OpenTelemetry [`SdkTracerProvider`] so spans flush cleanly on shutdown.
@@ -283,12 +296,39 @@ impl HistogramState {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+struct ScanJobHistogramState {
+    bucket_counts: [u64; SCAN_JOB_DURATION_BUCKETS.len()],
+    count: u64,
+    sum: f64,
+}
+
+impl ScanJobHistogramState {
+    fn observe(&mut self, seconds: f64) {
+        let value = if seconds.is_finite() && seconds >= 0.0 {
+            seconds
+        } else {
+            0.0
+        };
+        for (idx, bound) in SCAN_JOB_DURATION_BUCKETS.iter().enumerate() {
+            if value <= *bound {
+                self.bucket_counts[idx] = self.bucket_counts[idx].saturating_add(1);
+            }
+        }
+        self.count = self.count.saturating_add(1);
+        self.sum += value;
+    }
+}
+
 #[derive(Debug, Default)]
 struct MetricsStore {
     http_requests: BTreeMap<(String, String, u16), u64>,
     http_durations: BTreeMap<(String, String), HistogramState>,
     scans_ingested: BTreeMap<(String, String), u64>,
     outbound_errors: BTreeMap<String, u64>,
+    scan_jobs: BTreeMap<(String, String), u64>,
+    scan_job_durations: BTreeMap<String, ScanJobHistogramState>,
+    osv_db_last_sync_unix: u64,
 }
 
 /// Thread-safe Prometheus metrics registry rendered in text exposition format (`0.0.4`).
@@ -339,8 +379,33 @@ impl MetricsRegistry {
         *entry = entry.saturating_add(1);
     }
 
+    /// Records a server-side `ScanJob` outcome (`trigger`, `status`) and execution duration.
+    pub fn record_scan_job_finished(&self, trigger: &str, status: &str, duration_secs: f64) {
+        let Ok(mut store) = self.store.write() else {
+            return;
+        };
+        let key = (trigger.to_string(), status.to_string());
+        let entry = store.scan_jobs.entry(key).or_insert(0);
+        *entry = entry.saturating_add(1);
+
+        store
+            .scan_job_durations
+            .entry(status.to_string())
+            .or_default()
+            .observe(duration_secs);
+    }
+
+    /// Sets `ephor_scanner_osv_db_last_sync_timestamp_seconds`.
+    pub fn set_scanner_osv_db_last_sync_timestamp(&self, unix_secs: u64) {
+        let Ok(mut store) = self.store.write() else {
+            return;
+        };
+        store.osv_db_last_sync_unix = unix_secs;
+    }
+
     /// Renders all recorded counters, histograms, and live PostgreSQL pool/queue gauges in
     /// Prometheus text exposition format (`0.0.4`).
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub fn render_text(
         &self,
         pool_connections: u32,
@@ -348,6 +413,29 @@ impl MetricsRegistry {
         jobs_pending: i64,
         jobs_dead_letter: i64,
         jobs_oldest_pending_seconds: f64,
+    ) -> String {
+        self.render_text_with_scan_jobs(
+            pool_connections,
+            pool_idle,
+            jobs_pending,
+            jobs_dead_letter,
+            jobs_oldest_pending_seconds,
+            0,
+            0,
+        )
+    }
+
+    /// Renders all metrics including live `scan_jobs` queued/running gauges.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub fn render_text_with_scan_jobs(
+        &self,
+        pool_connections: u32,
+        pool_idle: usize,
+        jobs_pending: i64,
+        jobs_dead_letter: i64,
+        jobs_oldest_pending_seconds: f64,
+        scan_jobs_queued: i64,
+        scan_jobs_running: i64,
     ) -> String {
         let mut out = String::with_capacity(2048);
 
@@ -416,7 +504,66 @@ impl MetricsRegistry {
                     escape_label_value(target),
                 );
             }
+
+            out.push_str("# HELP ephor_scan_jobs_total Total server-side ScanJob outcomes by trigger and status.\n");
+            out.push_str("# TYPE ephor_scan_jobs_total counter\n");
+            for ((trigger, status), count) in &store.scan_jobs {
+                let _ = writeln!(
+                    out,
+                    "ephor_scan_jobs_total{{trigger=\"{}\",status=\"{}\"}} {count}",
+                    escape_label_value(trigger),
+                    escape_label_value(status),
+                );
+            }
+
+            out.push_str("# HELP ephor_scan_job_duration_seconds Server-side ScanJob execution duration in seconds.\n");
+            out.push_str("# TYPE ephor_scan_job_duration_seconds histogram\n");
+            for (status, hist) in &store.scan_job_durations {
+                let s = escape_label_value(status);
+                for (idx, bound) in SCAN_JOB_DURATION_BUCKETS.iter().enumerate() {
+                    let count = hist.bucket_counts[idx];
+                    let _ = writeln!(
+                        out,
+                        "ephor_scan_job_duration_seconds_bucket{{status=\"{s}\",le=\"{bound}\"}} {count}",
+                    );
+                }
+                let _ = writeln!(
+                    out,
+                    "ephor_scan_job_duration_seconds_bucket{{status=\"{s}\",le=\"+Inf\"}} {}",
+                    hist.count,
+                );
+                let _ = writeln!(
+                    out,
+                    "ephor_scan_job_duration_seconds_sum{{status=\"{s}\"}} {:.6}",
+                    hist.sum,
+                );
+                let _ = writeln!(
+                    out,
+                    "ephor_scan_job_duration_seconds_count{{status=\"{s}\"}} {}",
+                    hist.count,
+                );
+            }
+
+            out.push_str("# HELP ephor_scanner_osv_db_last_sync_timestamp_seconds Unix timestamp of latest local offline OSV database update.\n");
+            out.push_str("# TYPE ephor_scanner_osv_db_last_sync_timestamp_seconds gauge\n");
+            let _ = writeln!(
+                out,
+                "ephor_scanner_osv_db_last_sync_timestamp_seconds {}",
+                store.osv_db_last_sync_unix
+            );
         }
+
+        out.push_str(
+            "# HELP ephor_scan_jobs_queued Current number of queued server-side ScanJobs.\n",
+        );
+        out.push_str("# TYPE ephor_scan_jobs_queued gauge\n");
+        let _ = writeln!(out, "ephor_scan_jobs_queued {}", scan_jobs_queued.max(0));
+
+        out.push_str(
+            "# HELP ephor_scan_jobs_running Current number of running server-side ScanJobs.\n",
+        );
+        out.push_str("# TYPE ephor_scan_jobs_running gauge\n");
+        let _ = writeln!(out, "ephor_scan_jobs_running {}", scan_jobs_running.max(0));
 
         out.push_str(
             "# HELP ephor_db_pool_connections Current total connections in the PostgreSQL pool.\n",
@@ -495,6 +642,27 @@ struct QueueDepthSnapshot {
     oldest_pending_seconds: f64,
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct ScanJobsDepthSnapshot {
+    queued: i64,
+    running: i64,
+}
+
+async fn query_scan_jobs_depth(pool: &PgPool) -> ScanJobsDepthSnapshot {
+    let row: Result<ScanJobsDepthSnapshot, sqlx::Error> = sqlx::query_as(
+        "SELECT
+             COUNT(*) FILTER (WHERE status = 'queued')::bigint AS queued,
+             COUNT(*) FILTER (WHERE status = 'running')::bigint AS running
+         FROM scan_jobs",
+    )
+    .fetch_one(pool)
+    .await;
+    row.unwrap_or(ScanJobsDepthSnapshot {
+        queued: 0,
+        running: 0,
+    })
+}
+
 async fn query_queue_depth(pool: &PgPool) -> QueueDepthSnapshot {
     let row: Result<QueueDepthSnapshot, sqlx::Error> = sqlx::query_as(
         "SELECT
@@ -533,13 +701,16 @@ async fn metrics_handler(State(state): State<MetricsRouterState>) -> Response {
     let pool_connections = state.pool.size();
     let pool_idle = state.pool.num_idle();
     let queue = query_queue_depth(&state.pool).await;
+    let scan_jobs = query_scan_jobs_depth(&state.pool).await;
 
-    let body = state.registry.render_text(
+    let body = state.registry.render_text_with_scan_jobs(
         pool_connections,
         pool_idle,
         queue.pending,
         queue.dead_letter,
         queue.oldest_pending_seconds,
+        scan_jobs.queued,
+        scan_jobs.running,
     );
 
     (

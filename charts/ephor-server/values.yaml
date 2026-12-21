@@ -116,6 +116,46 @@ worker:
   affinity: {}
   extraEnv: []
 
+# Opt-in isolated server-side scanner Deployment (`--role scanner`, ADR 0008).
+# Disabled by default so Push-only deployments never deploy git or external scan engines.
+scanner:
+  enabled: false
+  replicaCount: 1
+  image:
+    registry: ghcr.io
+    repository: tchebychev/ephor-scanner
+    tag: ""
+    pullPolicy: IfNotPresent
+  concurrency: 2
+  timeoutSecs: 900
+  maxWorkspaceBytes: 2147483648
+  # Optional periodic OSV vulnerability DB sync interval in seconds (omit/null for strictly offline air-gapped mode).
+  osvSyncIntervalSecs: null
+  # Bounded ephemeral emptyDir mounted at /tmp/ephor-scans for hardened temporary clones.
+  workDir:
+    sizeLimit: 4Gi
+  # Optional PVC containing pre-synced offline OSV vulnerability databases for air-gapped clusters.
+  osvDb:
+    existingClaim: ""
+    readOnly: true
+  podAnnotations: {}
+  podLabels: {}
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 2000m
+      memory: 4Gi
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: ScheduleAnyway
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  extraEnv: []
+
 standalone:
   replicaCount: 1
   port: 8080

@@ -2,6 +2,7 @@
 //! Git fetch, and unified `ScanRun` ingestion; ADR 0008).
 
 pub mod git_fetch;
+pub mod osv_sync;
 pub mod runner;
 pub mod safe_config;
 pub mod schedule;

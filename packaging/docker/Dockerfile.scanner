@@ -1,0 +1,57 @@
+# Hardened air-gapped OCI image for isolated `--role scanner` workers (ADR 0008 / #72).
+# - Separate from the distroless API image (`Dockerfile.server`), keeping the public API tier free
+#   of `git` and external scan engine binaries.
+# - Runs non-root (UID/GID 65532) with readOnlyRootFilesystem compatibility when `/tmp/ephor-scans`
+#   is mounted as a bounded emptyDir volume.
+# - Bundles `ephor-server`, `git`, SHA-256 verified OpenGrep + OSV-Scanner binaries, curated Apache
+#   2.0 rules, and a pre-synced offline OSV vulnerability database so runtime scans work under
+#   `--network=none` against internal/air-gapped Git servers.
+
+FROM rust:1-bookworm AS rust-builder
+WORKDIR /src
+COPY Cargo.toml Cargo.lock* ./
+COPY crates ./crates
+COPY ephor.example.toml ./
+COPY rules/secrets/gitleaks.toml ./rules/secrets/gitleaks.toml
+RUN cargo build --release --bin ephor --bin ephor-server
+
+FROM debian:bookworm-slim AS runtime
+LABEL org.opencontainers.image.title="ephor-scanner" \
+      org.opencontainers.image.description="Isolated opt-in air-gapped AppSec scanner worker for ephor Server (SAST, SCA, Secrets)." \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.source="https://github.com/Tchebychev/ephor"
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 65532 --system ephor \
+    && useradd --uid 65532 --gid 65532 --system --home-dir /nonexistent --shell /usr/sbin/nologin ephor
+
+ENV EPHOR_ROLE=scanner \
+    EPHOR_CACHE_DIR=/opt/ephor/cache \
+    EPHOR_RULES_DIR=/opt/ephor/rules \
+    EPHOR_SCANNER_CACHE_DIR=/opt/ephor/cache \
+    EPHOR_SCANNER_RULES_DIR=/opt/ephor/rules \
+    EPHOR_SCANNER_WORK_DIR=/tmp/ephor-scans \
+    EPHOR_METRICS_BIND=0.0.0.0:9090 \
+    PATH="/opt/ephor/cache/bin:${PATH}"
+
+RUN mkdir -p /opt/ephor/cache/bin /opt/ephor/cache/osv-db /opt/ephor/rules /tmp/ephor-scans \
+    && chown -R 65532:65532 /opt/ephor /tmp/ephor-scans
+
+COPY --from=rust-builder --chown=65532:65532 /src/target/release/ephor /usr/local/bin/ephor
+COPY --from=rust-builder --chown=65532:65532 /src/target/release/ephor-server /usr/local/bin/ephor-server
+COPY --chown=65532:65532 rules /opt/ephor/rules
+
+# Download SHA-256 verified pinned engines + pre-sync offline OSV databases at build time,
+# then verify 100% offline readiness so runtime containers work under `--network=none`.
+RUN ephor setup \
+    && ephor doctor \
+    && chmod -R a+rX /opt/ephor \
+    && chown -R 65532:65532 /opt/ephor /tmp/ephor-scans
+
+EXPOSE 9090
+USER 65532:65532
+
+ENTRYPOINT ["/usr/local/bin/ephor-server"]
+CMD ["serve", "--role", "scanner"]

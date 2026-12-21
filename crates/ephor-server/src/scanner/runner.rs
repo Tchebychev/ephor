@@ -19,7 +19,9 @@ use crate::ingestion::redaction::{
     sanitize_finding_for_persistence, sanitize_suppressed_for_persistence,
 };
 use crate::ingestion::{ScanFormat, ScanRunMode, INGEST_SCAN_MAX_ATTEMPTS, JOB_TYPE_INGEST_SCAN};
+use crate::observability::record_scan_job_finished;
 use crate::scanner::git_fetch::{fetch_repo_reference, resolve_scm_git_target};
+use crate::scanner::osv_sync::{record_existing_osv_db_freshness, run_periodic_osv_sync};
 use crate::scanner::safe_config::load_safe_repo_config;
 use crate::scanner::{ScanJobRow, ScannerContext, JOB_TYPE_EXECUTE_SCAN_JOB};
 use crate::worker::{
@@ -42,8 +44,16 @@ pub async fn run_scanner_loop(
         concurrency,
         timeout_secs = ctx.config.job_timeout.as_secs(),
         max_workspace_bytes = ctx.config.max_workspace_bytes,
+        osv_sync_enabled = ctx.config.osv_sync_interval.is_some(),
         "starting isolated PostgreSQL SKIP LOCKED scanner loop"
     );
+
+    record_existing_osv_db_freshness(ctx.config.cache_dir.as_deref());
+    let osv_sync_task = ctx.config.osv_sync_interval.map(|interval| {
+        let cache_dir = ctx.config.cache_dir.clone();
+        let sync_shutdown = shutdown.clone();
+        tokio::spawn(run_periodic_osv_sync(cache_dir, interval, sync_shutdown))
+    });
 
     let mut active_tasks = tokio::task::JoinSet::new();
 
@@ -104,6 +114,9 @@ pub async fn run_scanner_loop(
     }
 
     while active_tasks.join_next().await.is_some() {}
+    if let Some(sync_handle) = osv_sync_task {
+        let _ = sync_handle.await;
+    }
     tracing::info!(worker_id = %ctx.config.worker_id, "scanner loop stopped cleanly");
     Ok(())
 }
@@ -278,6 +291,11 @@ async fn execute_scan_job(
     let _ = timer_handle.await;
 
     if timed_out.load(std::sync::atomic::Ordering::SeqCst) {
+        record_scan_job_finished(
+            &scan_job.trigger_kind,
+            "timeout",
+            started.elapsed().as_secs_f64(),
+        );
         return Err(ScanJobExecError::Permanent(format!(
             "Délai maximal d’exécution dépassé ({} s).",
             ctx.config.job_timeout.as_secs()
@@ -286,6 +304,11 @@ async fn execute_scan_job(
 
     match pipeline_res {
         Ok(scan_run_id) => {
+            record_scan_job_finished(
+                &scan_job.trigger_kind,
+                "succeeded",
+                started.elapsed().as_secs_f64(),
+            );
             tracing::info!(
                 %scan_job_id,
                 %scan_run_id,
@@ -293,6 +316,27 @@ async fn execute_scan_job(
                 "server ScanJob completed and enqueued for correlation"
             );
             Ok(())
+        }
+        Err(ScanJobExecError::Cancelled) => {
+            record_scan_job_finished(
+                &scan_job.trigger_kind,
+                "cancelled",
+                started.elapsed().as_secs_f64(),
+            );
+            Err(ScanJobExecError::Cancelled)
+        }
+        Err(ScanJobExecError::Permanent(reason)) => {
+            let status_label = if reason.contains("quota") {
+                "quota_exceeded"
+            } else {
+                "failed"
+            };
+            record_scan_job_finished(
+                &scan_job.trigger_kind,
+                status_label,
+                started.elapsed().as_secs_f64(),
+            );
+            Err(ScanJobExecError::Permanent(reason))
         }
         Err(err) => Err(err),
     }
