@@ -36,6 +36,7 @@ use crate::middleware::SessionUser;
 use crate::net::SsrfPolicy;
 use crate::rbac::{require_org_role, RbacRole};
 use crate::routes::projects::{hydrate_project, ProjectRow};
+use crate::routes::ConnectionTestResponse;
 use crate::state::AppState;
 
 /// Maximum incoming GitLab webhook payload size (5 MiB).
@@ -174,6 +175,21 @@ pub async fn create_gitlab_connection(
         return Err(ApiError::bad_request(
             "oidc_audience must be at most 256 characters",
         ));
+    }
+
+    if payload.verify_connection {
+        let http = build_connection_http_client(&state.outbound_http_base, extra_ca_pem.as_deref())
+            .map_err(|err| ApiError::bad_request(format!("GitLab HTTP client error: {err}")))?;
+        let probe_client = GitLabClient::new(
+            base_url.clone(),
+            Zeroizing::new(access_token.to_string()),
+            http,
+        )
+        .map_err(map_gitlab_client_error)?;
+        probe_client
+            .verify_connection()
+            .await
+            .map_err(ApiError::connection_check_failed)?;
     }
 
     let token_secret_id = store_encrypted_secret(
@@ -388,12 +404,42 @@ pub async fn update_gitlab_connection(
         None => existing.oidc_audience.clone(),
     };
 
-    if let Some(new_token) = payload
+    let candidate_new_token = payload
         .access_token
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+        .filter(|s| !s.is_empty());
+
+    if payload.verify_connection {
+        let probe_token = if let Some(tok) = candidate_new_token {
+            Zeroizing::new(tok.to_string())
+        } else {
+            let keyring = require_keyring(&state)?;
+            let decrypted = load_encrypted_secret(
+                &state.pool,
+                keyring,
+                org.id,
+                SECRET_PURPOSE_GITLAB_TOKEN,
+                existing.token_secret_id,
+            )
+            .await?
+            .ok_or_else(|| ApiError::internal("GitLab bot token secret missing"))?;
+            Zeroizing::new(
+                String::from_utf8(decrypted.to_vec())
+                    .map_err(|_| ApiError::internal("decrypted GitLab token is not valid UTF-8"))?,
+            )
+        };
+        let http = build_connection_http_client(&state.outbound_http_base, extra_ca_pem.as_deref())
+            .map_err(|err| ApiError::bad_request(format!("GitLab HTTP client error: {err}")))?;
+        let probe_client = GitLabClient::new(base_url.clone(), probe_token, http)
+            .map_err(map_gitlab_client_error)?;
+        probe_client
+            .verify_connection()
+            .await
+            .map_err(ApiError::connection_check_failed)?;
+    }
+
+    if let Some(new_token) = candidate_new_token {
         let keyring = require_keyring(&state)?;
         update_encrypted_secret(
             &state.pool,
@@ -596,6 +642,74 @@ pub async fn delete_gitlab_connection(
     .await;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Tests live connectivity, bot authentication, and required `api` scope on a saved GitLab
+/// connection (`Admin` only, recorded in `AuditLog`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/organizations/{org}/integrations/gitlab/{id}/test",
+    tag = "gitlab",
+    params(
+        ("org" = String, Path, description = "Organization slug or UUID"),
+        ("id" = Uuid, Path, description = "GitLab connection UUID"),
+    ),
+    responses(
+        (status = 200, description = "GitLab connection test result", body = ConnectionTestResponse),
+        (status = 400, description = "Encryption key not configured", body = ApiErrorBody),
+        (status = 403, description = "Admin role required", body = ApiErrorBody),
+        (status = 404, description = "Organization or connection not found", body = ApiErrorBody),
+    )
+)]
+pub async fn test_gitlab_connection(
+    State(state): State<AppState>,
+    SessionUser(session): SessionUser,
+    Path((org_ref, connection_id)): Path<(String, Uuid)>,
+) -> ApiResult<Json<ConnectionTestResponse>> {
+    let org = db::find_organization(&state.pool, &org_ref).await?;
+    require_org_role(&state.pool, session.user.id, org.id, RbacRole::Admin).await?;
+    let connection = find_connection(&state.pool, org.id, connection_id).await?;
+    let client = build_gitlab_client_for_connection(&state, &connection).await?;
+
+    let started = std::time::Instant::now();
+    let result = client.verify_connection().await;
+    #[allow(clippy::cast_possible_truncation)]
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    let outcome = match result {
+        Ok(message) => ConnectionTestResponse {
+            ok: true,
+            message,
+            latency_ms,
+        },
+        Err(message) => ConnectionTestResponse {
+            ok: false,
+            message,
+            latency_ms,
+        },
+    };
+
+    let target_id = connection.id.to_string();
+    let _ = audit::record_event(
+        &state.pool,
+        AuditEvent {
+            organization_id: org.id,
+            actor_user_id: Some(session.user.id),
+            actor_label: &session.user.email,
+            action: "gitlab.connection.tested",
+            target_type: "gitlab_connection",
+            target_id: Some(&target_id),
+            metadata: json!({
+                "display_name": connection.display_name,
+                "base_url": connection.base_url,
+                "ok": outcome.ok,
+                "latency_ms": outcome.latency_ms,
+            }),
+        },
+    )
+    .await;
+
+    Ok(Json(outcome))
 }
 
 /// Browses remote GitLab projects accessible to a configured connection (`Admin` or `SecurityLead`).

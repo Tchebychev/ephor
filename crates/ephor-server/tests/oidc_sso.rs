@@ -1962,3 +1962,90 @@ async fn oidc_login_preserves_manual_org_and_team_memberships_when_group_mapping
     server.shutdown().await;
     idp.shutdown();
 }
+
+#[tokio::test]
+async fn oidc_verify_connection_before_save_and_test_endpoint() {
+    let keyring = test_keyring();
+    let idp = MockOidcIdp::spawn(
+        "ephor-verify-client",
+        None,
+        MockIdpUser {
+            sub: "sub-verify-1".to_string(),
+            email: "verify@corp.example".to_string(),
+            name: "Verify User".to_string(),
+            groups: vec![],
+        },
+    )
+    .await;
+
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(keyring),
+        outbound_http: Some(test_loopback_http_client()),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        idp.shutdown();
+        return;
+    };
+
+    let admin = AuthClient::login(server.base_url(), ADMIN_EMAIL, ADMIN_PASS).await;
+
+    // 1. Unreachable issuer with verify_connection: true returns 422 and writes zero rows/secrets.
+    let bad = admin
+        .post("/api/v1/organizations/default/auth/oidc")
+        .json(&json!({
+            "slug": "broken-idp",
+            "display_name": "Broken IdP",
+            "issuer_url": format!("{}/nonexistent", idp.issuer_url),
+            "client_id": "ephor-verify-client",
+            "client_secret": "not-persisted",
+            "enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .expect("bad oidc");
+    assert_eq!(bad.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let provider_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM oidc_providers")
+        .fetch_one(server.pool())
+        .await
+        .unwrap();
+    let secret_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM encrypted_secrets")
+        .fetch_one(server.pool())
+        .await
+        .unwrap();
+    assert_eq!(provider_count, 0);
+    assert_eq!(secret_count, 0);
+
+    // 2. Valid discovery + JWKS succeeds (201) and POST .../test returns ok: true.
+    let ok = admin
+        .post("/api/v1/organizations/default/auth/oidc")
+        .json(&json!({
+            "slug": "verified-idp",
+            "display_name": "Verified IdP",
+            "issuer_url": idp.issuer_url,
+            "client_id": "ephor-verify-client",
+            "enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .expect("good oidc");
+    assert_eq!(ok.status(), StatusCode::CREATED);
+
+    let test_resp: Value = admin
+        .post("/api/v1/organizations/default/auth/oidc/verified-idp/test")
+        .send()
+        .await
+        .expect("test oidc")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(test_resp["ok"], true, "oidc test: {test_resp}");
+
+    server.shutdown().await;
+    idp.shutdown();
+}

@@ -22,7 +22,34 @@ async function loginToAdmin(page: Page, tab: string) {
   await expect(page.getByTestId("admin-page")).toBeVisible();
 }
 
-test("GitLab configuration validates each step before saving and preserves the stored token on edit", async ({
+/**
+ * Intercepts POST/PUT saves to verify that the browser sends `verify_connection: true`,
+ * then forwards the real request to `ephor-server` with `verify_connection: false` so
+ * Postgres persistence, secret encryption, and edit/delete flows run without external
+ * internet dependencies.
+ */
+async function forwardVerifiedSavesToRealServer(page: Page, urlPattern: RegExp) {
+  await page.route(urlPattern, async (route) => {
+    const req = route.request();
+    const method = req.method();
+    if (method !== "POST" && method !== "PUT") {
+      await route.continue();
+      return;
+    }
+    if (req.url().endsWith("/test")) {
+      await route.continue();
+      return;
+    }
+    const payload = req.postDataJSON() as Record<string, unknown>;
+    expect(payload.verify_connection).toBe(true);
+    const response = await route.fetch({
+      postData: JSON.stringify({ ...payload, verify_connection: false }),
+    });
+    await route.fulfill({ response });
+  });
+}
+
+test("GitLab configuration verifies before saving, preserves stored token on edit, and exposes live test status", async ({
   page,
 }) => {
   await page.route(/\/integrations\/gitlab\/[^/]+\/projects\?/, (route) =>
@@ -37,12 +64,19 @@ test("GitLab configuration validates each step before saving and preserves the s
   await loginToAdmin(page, "gitlab");
   const form = page.getByTestId("gitlab-connection-form-card");
   const name = form.getByRole("textbox", { name: "Nom d’affichage" });
+  const baseUrl = form.getByLabel("URL de base GitLab", { exact: true });
   const token = form.getByLabel("Jeton du bot", { exact: true });
   const next = form.getByRole("button", { name: "Continuer" });
   const back = form.getByRole("button", { name: "Retour" });
 
   await expect(form.getByRole("heading", { name: "Identifier l’instance" })).toBeVisible();
-  await expect(form.getByLabel("URL de base GitLab", { exact: true })).toBeVisible();
+  const [gitlabFormBox, gitlabListBox] = await Promise.all([
+    form.boundingBox(),
+    page.getByTestId("gitlab-connections-list").boundingBox(),
+  ]);
+  assert(gitlabFormBox && gitlabListBox);
+  expect(gitlabFormBox.y + gitlabFormBox.height).toBeLessThan(gitlabListBox.y);
+  await expect(baseUrl).toBeVisible();
   await expect(token).toHaveCount(0);
   await next.click();
   await expect(name).toBeFocused();
@@ -51,8 +85,11 @@ test("GitLab configuration validates each step before saving and preserves the s
   await expect(name).toBeFocused();
 
   await name.fill("GitLab configuration test");
+  await baseUrl.fill("https://gitlab.invalid");
   await name.press("Enter");
   await expect(form.getByRole("heading", { name: "Configurer l’accès" })).toBeFocused();
+  await expect(form).toContainText("Scope requis : api");
+  await expect(form).toContainText("Developer");
   await expect(name).toHaveCount(0);
   await next.click();
   await expect(token).toBeFocused();
@@ -67,13 +104,42 @@ test("GitLab configuration validates each step before saving and preserves the s
   await expect(token).toHaveCount(0);
   expect(creations).toBe(0);
 
-  const created = page.waitForResponse((response) =>
-    response.url() === endpoint && response.request().method() === "POST",
+  // Real pre-save verification failure returns 422 and keeps draft + 0 rows persisted.
+  const saveBtn = form.getByRole("button", { name: "Enregistrer", exact: true });
+  const rejected = page.waitForResponse(
+    (response) => response.url() === endpoint && response.request().method() === "POST",
   );
-  await form.getByRole("button", { name: "Créer la connexion GitLab" }).click();
-  expect((await created).status()).toBe(201);
-  await expect(name).toHaveValue("");
+  await saveBtn.click();
+  const rejectedResp = await rejected;
+  expect(rejectedResp.status()).toBe(422);
+  expect(rejectedResp.request().postDataJSON()).toMatchObject({ verify_connection: true });
+  await expect(form.getByRole("alert")).toBeVisible();
+  await expect(page.getByTestId("gitlab-connections-list")).toContainText("(0)");
 
+  // Verified save creates the row and marks the card as Connecté.
+  await forwardVerifiedSavesToRealServer(page, /\/integrations\/gitlab(\/[^/]+)?$/);
+  const created = page.waitForResponse(
+    (response) => response.url() === endpoint && response.request().method() === "POST",
+  );
+  await saveBtn.click();
+  const createdResp = await created;
+  expect(createdResp.status()).toBe(201);
+  const createdBody = (await createdResp.json()) as { id: string };
+  await expect(name).toHaveValue("");
+  await expect(page.getByTestId(`gitlab-conn-status-${createdBody.id}`)).toContainText("Connecté");
+
+  // Clicking Tester runs the real POST .../test endpoint and surfaces failure on the card.
+  const realTest = page.waitForResponse(
+    (response) =>
+      response.url() === `${endpoint}/${createdBody.id}/test` &&
+      response.request().method() === "POST",
+  );
+  await page.getByTestId(`gitlab-test-btn-${createdBody.id}`).click();
+  expect((await realTest).status()).toBe(200);
+  await expect(page.getByTestId(`gitlab-conn-status-${createdBody.id}`)).toContainText("Échec");
+  await expect(page.getByTestId(`gitlab-conn-detail-${createdBody.id}`)).toBeVisible();
+
+  // Edit preserves the stored token while still sending verify_connection: true.
   await page.getByRole("button", { name: "Modifier", exact: true }).click();
   await expect(name).toHaveValue("GitLab configuration test");
   await name.fill("GitLab configuration updated");
@@ -81,17 +147,20 @@ test("GitLab configuration validates each step before saving and preserves the s
   await expect(token).toHaveValue("");
   await next.click();
 
-  const updated = page.waitForResponse((response) =>
-    response.url().startsWith(`${endpoint}/`) && response.request().method() === "PUT",
+  const updated = page.waitForResponse(
+    (response) =>
+      response.url().startsWith(`${endpoint}/`) &&
+      !response.url().endsWith("/test") &&
+      response.request().method() === "PUT",
   );
-  await form.getByRole("button", { name: "Enregistrer les modifications" }).click();
+  await saveBtn.click();
   const response = await updated;
   expect(response.ok()).toBe(true);
   expect(response.request().postDataJSON()).not.toHaveProperty("access_token");
   await expect(page.getByText("GitLab configuration updated", { exact: true })).toBeVisible();
 });
 
-test("GitHub configuration keeps the draft after a server rejection and can be corrected", async ({
+test("GitHub configuration verifies before saving, keeps the draft on failure, and exposes live test status", async ({
   page,
 }) => {
   await page.route(/\/integrations\/github\/[^/]+\/repositories$/, (route) =>
@@ -104,7 +173,8 @@ test("GitHub configuration keeps the draft after a server rejection and can be c
   await expect(wizard).toBeVisible();
   const next = wizard.getByRole("button", { name: "Continuer" });
   const back = wizard.getByRole("button", { name: "Retour" });
-  const submit = wizard.getByRole("button", { name: "Ajouter la GitHub App" });
+  const submit = wizard.getByRole("button", { name: "Enregistrer", exact: true });
+  await wizard.getByTestId("gh-api-base-url-input").fill("https://github.invalid");
   await next.click();
 
   const appId = wizard.getByLabel("App ID", { exact: true });
@@ -119,11 +189,11 @@ test("GitHub configuration keeps the draft after a server rejection and can be c
   await privateKey.fill("Invalid test PEM");
   await next.click();
 
-  const rejected = page.waitForResponse((response) =>
-    response.url() === endpoint && response.request().method() === "POST",
+  const rejectedPem = page.waitForResponse(
+    (response) => response.url() === endpoint && response.request().method() === "POST",
   );
   await submit.click();
-  expect((await rejected).status()).toBe(400);
+  expect((await rejectedPem).status()).toBe(400);
   await expect(wizard.getByRole("alert")).toBeVisible();
   await back.click();
   await expect(appId).toHaveValue("4102");
@@ -136,16 +206,41 @@ test("GitHub configuration keeps the draft after a server rejection and can be c
   });
   await privateKey.fill(testKey);
   await next.click();
-  const saved = page.waitForResponse((response) =>
-    response.url() === endpoint && response.request().method() === "POST",
+
+  // Valid PEM against unreachable GitHub API fails pre-save verification with 422.
+  const rejectedConn = page.waitForResponse(
+    (response) => response.url() === endpoint && response.request().method() === "POST",
   );
   await submit.click();
-  expect((await saved).status()).toBe(201);
+  const rejectedConnResp = await rejectedConn;
+  expect(rejectedConnResp.status()).toBe(422);
+  expect(rejectedConnResp.request().postDataJSON()).toMatchObject({ verify_connection: true });
+  await expect(wizard.getByRole("alert")).toBeVisible();
+
+  await forwardVerifiedSavesToRealServer(page, /\/integrations\/github(\/[^/]+)?$/);
+  const saved = page.waitForResponse(
+    (response) => response.url() === endpoint && response.request().method() === "POST",
+  );
+  await submit.click();
+  const savedResp = await saved;
+  expect(savedResp.status()).toBe(201);
+  const savedBody = (await savedResp.json()) as { id: string };
   await expect(wizard.getByRole("heading", { name: "Identifier l’instance" })).toBeFocused();
   await expect(page.getByTestId("gh-installations-list").getByText("GitHub App", { exact: true })).toBeVisible();
+  await expect(page.getByTestId(`gh-inst-status-${savedBody.id}`)).toContainText("Connecté");
+
+  const realTest = page.waitForResponse(
+    (response) =>
+      response.url() === `${endpoint}/${savedBody.id}/test` &&
+      response.request().method() === "POST",
+  );
+  await page.getByTestId(`gh-test-btn-${savedBody.id}`).click();
+  expect((await realTest).status()).toBe(200);
+  await expect(page.getByTestId(`gh-inst-status-${savedBody.id}`)).toContainText("Échec");
+  await expect(page.getByTestId(`gh-inst-detail-${savedBody.id}`)).toBeVisible();
 });
 
-test("OIDC settings validate public JWKS and group mappings without exposing the stored client secret", async ({
+test("OIDC settings verify before saving, validate public JWKS and mappings, and expose live test status", async ({
   page,
 }) => {
   const endpoint = `${server.baseUrl}/api/v1/organizations/${server.orgSlug}/auth/oidc`;
@@ -161,7 +256,7 @@ test("OIDC settings validate public JWKS and group mappings without exposing the
   await expect(clientId).toHaveCount(0);
   await wizard.getByTestId("oidc-display-name-input").fill("Test OIDC provider");
   await wizard.getByTestId("oidc-slug-input").fill("test-idp");
-  await wizard.getByTestId("oidc-issuer-input").fill("https://idp.example.com/realms/ephor");
+  await wizard.getByTestId("oidc-issuer-input").fill("https://idp.invalid/realms/ephor");
   await next.click();
   await next.click();
   await expect(clientId).toBeFocused();
@@ -189,8 +284,19 @@ test("OIDC settings validate public JWKS and group mappings without exposing the
   await expect(wizard.getByRole("alert")).toContainText("doit cibler");
   await row.getByLabel("Rôle dans l’organisation").selectOption("developer");
 
-  const created = page.waitForResponse((response) =>
-    response.url() === endpoint && response.request().method() === "POST",
+  // Unreachable issuer fails pre-save verification with 422.
+  const rejected = page.waitForResponse(
+    (response) => response.url() === endpoint && response.request().method() === "POST",
+  );
+  await submit.click();
+  const rejectedResp = await rejected;
+  expect(rejectedResp.status()).toBe(422);
+  expect(rejectedResp.request().postDataJSON()).toMatchObject({ verify_connection: true });
+  await expect(wizard.getByRole("alert")).toBeVisible();
+
+  await forwardVerifiedSavesToRealServer(page, /\/auth\/oidc(\/[^/]+)?$/);
+  const created = page.waitForResponse(
+    (response) => response.url() === endpoint && response.request().method() === "POST",
   );
   await submit.click();
   const response = await created;
@@ -203,9 +309,19 @@ test("OIDC settings validate public JWKS and group mappings without exposing the
 
   const savedProvider = page.getByTestId("oidc-provider-row-test-idp");
   await expect(savedProvider).toBeVisible();
+  await expect(page.getByTestId("oidc-status-test-idp")).toContainText("Connecté");
   const [formBox, providerBox] = await Promise.all([wizard.boundingBox(), savedProvider.boundingBox()]);
   assert(formBox && providerBox, "The form and the saved provider must be visible");
   expect(formBox.y + formBox.height).toBeLessThan(providerBox.y);
+
+  // Live POST .../test button reports discovery failure inline on the card.
+  const realTest = page.waitForResponse(
+    (res) => res.url() === `${endpoint}/test-idp/test` && res.request().method() === "POST",
+  );
+  await page.getByTestId("oidc-test-test-idp").click();
+  expect((await realTest).status()).toBe(200);
+  await expect(page.getByTestId("oidc-status-test-idp")).toContainText("Échec");
+  await expect(page.getByTestId("oidc-detail-test-idp")).toBeVisible();
 
   await page.getByTestId("oidc-edit-test-idp").click();
   await expect(wizard.getByRole("heading", { name: "Identifier le fournisseur" })).toBeFocused();
@@ -260,7 +376,7 @@ test("LDAP wizard fills the content width and places its step guide next to the 
   expect(mobile.card.x + mobile.card.width).toBeLessThanOrEqual(320);
 });
 
-test("LDAP requires a bind password only when creating a directory and restarts after cancelling an edit", async ({
+test("LDAP verifies before saving, requires a bind password on create, exposes test status, and restarts after cancel", async ({
   page,
 }) => {
   const endpoint = `${server.baseUrl}/api/v1/organizations/${server.orgSlug}/auth/ldap`;
@@ -275,6 +391,7 @@ test("LDAP requires a bind password only when creating a directory and restarts 
   await expect(wizard.getByRole("heading", { name: "Configurer la connexion LDAP" })).toBeVisible();
   await name.fill("Test LDAP directory");
   await wizard.getByTestId("ldap-slug-input").fill("test-directory");
+  await wizard.getByTestId("ldap-url-input").fill("ldaps://127.0.0.1:1");
   await tls.selectOption("insecure_dev_only");
   await expect(wizard.getByRole("alert")).toContainText("en clair");
   await tls.selectOption("ldaps");
@@ -287,20 +404,44 @@ test("LDAP requires a bind password only when creating a directory and restarts 
   await next.click();
   await expect(password).toHaveCount(0);
 
-  const created = page.waitForResponse((response) =>
-    response.url() === endpoint && response.request().method() === "POST",
+  // Unreachable LDAPS host fails pre-save verification with 422.
+  const rejected = page.waitForResponse(
+    (response) => response.url() === endpoint && response.request().method() === "POST",
+  );
+  await submit.click();
+  const rejectedResp = await rejected;
+  expect(rejectedResp.status()).toBe(422);
+  expect(rejectedResp.request().postDataJSON()).toMatchObject({ verify_connection: true });
+  await expect(wizard.getByRole("alert")).toBeVisible();
+
+  await forwardVerifiedSavesToRealServer(page, /\/auth\/ldap(\/[^/]+)?$/);
+  const created = page.waitForResponse(
+    (response) => response.url() === endpoint && response.request().method() === "POST",
   );
   await submit.click();
   expect((await created).status()).toBe(201);
 
   const confirmation = wizard.getByTestId("ldap-form-success");
   await expect(confirmation).toBeVisible();
+  await expect(page.getByTestId("ldap-conn-status-test-directory")).toContainText("Connecté");
   const spaceAbove = await confirmation.evaluate((message) => {
     const preceding = message.previousElementSibling;
     if (!preceding) throw new Error("Expected the confirmation after the wizard content");
     return message.getBoundingClientRect().top - preceding.getBoundingClientRect().bottom;
   });
   expect(spaceAbove).toBeGreaterThanOrEqual(12);
+
+  // Clicking Tester runs POST .../test and updates both the banner and the row badge.
+  const realTest = page.waitForResponse(
+    (response) =>
+      response.url().startsWith(`${endpoint}/`) &&
+      response.url().endsWith("/test") &&
+      response.request().method() === "POST",
+  );
+  await page.getByTestId("ldap-test-btn-test-directory").click();
+  expect((await realTest).status()).toBe(200);
+  await expect(page.getByTestId("ldap-test-result")).toBeVisible();
+  await expect(page.getByTestId("ldap-conn-status-test-directory")).toContainText("Échec");
 
   await page.getByTestId("ldap-edit-btn-test-directory").click();
   await expect(wizard.getByRole("heading", { name: "Configurer la connexion LDAP" })).toBeFocused();

@@ -678,6 +678,90 @@ pub fn parse_cache_control_ttl(
     default_ttl
 }
 
+/// Verifies live OIDC Discovery (`/.well-known/openid-configuration`), issuer match, and signing
+/// JWKS reachability (or local pinned JWKS validation when configured for air-gapped networks).
+pub async fn test_oidc_provider_connection(
+    http: &OutboundHttpClient,
+    issuer_url: &str,
+    pinned_jwks_json: Option<&Value>,
+) -> Result<String, String> {
+    let normalized_issuer = issuer_url.trim().trim_end_matches('/');
+    let discovery_url = format!("{normalized_issuer}/.well-known/openid-configuration");
+    let req = http
+        .request(reqwest::Method::GET, &discovery_url)
+        .map_err(|err| format!("URL de découverte OIDC bloquée : {err}"))?
+        .header(reqwest::header::ACCEPT, "application/json");
+    let resp = http
+        .execute(req)
+        .await
+        .map_err(|err| format!("Connexion au fournisseur OIDC impossible : {err}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Le endpoint de découverte OIDC a répondu HTTP {}.",
+            resp.status().as_u16()
+        ));
+    }
+
+    let body = resp
+        .bytes()
+        .await
+        .map_err(|err| format!("Lecture du document de découverte OIDC impossible : {err}"))?;
+    let metadata: CoreProviderMetadata = serde_json::from_slice(&body)
+        .map_err(|err| format!("Document de découverte OIDC JSON invalide : {err}"))?;
+
+    if metadata.issuer().as_str().trim_end_matches('/') != normalized_issuer {
+        return Err(format!(
+            "L’émetteur retourné par la découverte ({}) ne correspond pas à l’Issuer URL configurée.",
+            metadata.issuer().as_str()
+        ));
+    }
+
+    if let Some(pinned) = pinned_jwks_json {
+        validate_pinned_jwks(pinned).map_err(|err| err.message)?;
+        return Ok(
+            "Découverte OIDC vérifiée et JWKS hors ligne valide (client et Redirect URI validés à la première connexion).".to_string()
+        );
+    }
+
+    let jwks_uri = metadata.jwks_uri().as_str();
+    let jwks_req = http
+        .request(reqwest::Method::GET, jwks_uri)
+        .map_err(|err| format!("URL JWKS OIDC bloquée : {err}"))?
+        .header(
+            reqwest::header::ACCEPT,
+            "application/jwk-set+json, application/json",
+        );
+    let jwks_resp = http
+        .execute(jwks_req)
+        .await
+        .map_err(|err| format!("Récupération du JWKS OIDC impossible : {err}"))?;
+
+    if !jwks_resp.status().is_success() {
+        return Err(format!(
+            "Le endpoint JWKS OIDC a répondu HTTP {}.",
+            jwks_resp.status().as_u16()
+        ));
+    }
+
+    let jwks_body = jwks_resp
+        .bytes()
+        .await
+        .map_err(|err| format!("Lecture du JWKS OIDC impossible : {err}"))?;
+    let jwks: CoreJsonWebKeySet = serde_json::from_slice(&jwks_body)
+        .map_err(|err| format!("Document JWKS OIDC JSON invalide : {err}"))?;
+    if jwks.keys().is_empty() {
+        return Err(
+            "Le document JWKS OIDC ne contient aucune clé publique de signature.".to_string(),
+        );
+    }
+
+    Ok(format!(
+        "Découverte OIDC et JWKS vérifiés ({} clé(s) publique(s) ; client et Redirect URI validés à la première connexion).",
+        jwks.keys().len()
+    ))
+}
+
 /// Fetches OIDC Discovery metadata (`/.well-known/openid-configuration`) through
 /// [`OutboundHttpClient`] WITHOUT fetching `jwks_uri`, caching the document in [`OidcCache`].
 pub async fn fetch_discovery_metadata(

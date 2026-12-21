@@ -32,6 +32,17 @@ pub struct HealthResponse {
     pub status: String,
 }
 
+/// Result returned by live connectivity test endpoints (`POST .../test`) for SCM and SSO integrations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ConnectionTestResponse {
+    /// Whether the upstream connection, authentication, and required permissions succeeded.
+    pub ok: bool,
+    /// Safe human-readable diagnostic summary (never includes secrets).
+    pub message: String,
+    /// Round-trip verification latency in milliseconds.
+    pub latency_ms: u64,
+}
+
 /// Response body returned by `GET /readyz`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ReadyResponse {

@@ -17,17 +17,19 @@ use zeroize::Zeroizing;
 
 use crate::audit::{self, AuditEvent};
 use crate::auth::ldap::{
-    test_ldap_connection_with_extra_ca, validate_attribute_name, validate_ca_cert_pem,
-    validate_group_filter_template, validate_group_mappings, validate_ldap_url_and_tls,
-    validate_non_empty_dn, validate_user_filter_template, LdapAuthProvider, LdapGroupMapping,
-    LdapProviderRecord, LdapProviderResponse, LdapTestConnectionResponse, LdapTlsMode,
-    PublicLdapProvider, DEFAULT_DISPLAY_NAME_ATTRIBUTE, DEFAULT_EMAIL_ATTRIBUTE,
-    DEFAULT_GROUP_ATTRIBUTE, DEFAULT_UID_ATTRIBUTE, DEFAULT_USER_FILTER_TEMPLATE,
-    LDAP_BIND_PASSWORD_PURPOSE,
+    test_ldap_connection_params, test_ldap_connection_with_extra_ca, validate_attribute_name,
+    validate_ca_cert_pem, validate_group_filter_template, validate_group_mappings,
+    validate_ldap_url_and_tls, validate_non_empty_dn, validate_user_filter_template,
+    LdapAuthProvider, LdapConnectionTestParams, LdapGroupMapping, LdapProviderRecord,
+    LdapProviderResponse, LdapTestConnectionResponse, LdapTlsMode, PublicLdapProvider,
+    DEFAULT_DISPLAY_NAME_ATTRIBUTE, DEFAULT_EMAIL_ATTRIBUTE, DEFAULT_GROUP_ATTRIBUTE,
+    DEFAULT_UID_ATTRIBUTE, DEFAULT_USER_FILTER_TEMPLATE, LDAP_BIND_PASSWORD_PURPOSE,
 };
 use crate::auth::session::{build_session_cookie_header, create_session};
 use crate::auth::{AuthError, AuthMethod};
-use crate::crypto::{delete_encrypted_secret, store_encrypted_secret, update_encrypted_secret};
+use crate::crypto::{
+    delete_encrypted_secret, load_encrypted_secret, store_encrypted_secret, update_encrypted_secret,
+};
 use crate::db;
 use crate::error::{ApiError, ApiErrorBody, ApiResult};
 use crate::middleware::SessionUser;
@@ -83,6 +85,9 @@ pub struct CreateLdapProviderRequest {
     /// Whether this provider is active (`true` by default).
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    /// When `true`, verifies live TLS, service bind, and base DN reachability before saving.
+    #[serde(default)]
+    pub verify_connection: bool,
 }
 
 impl fmt::Debug for CreateLdapProviderRequest {
@@ -105,6 +110,7 @@ impl fmt::Debug for CreateLdapProviderRequest {
             .field("group_filter", &self.group_filter)
             .field("group_mappings", &self.group_mappings)
             .field("enabled", &self.enabled)
+            .field("verify_connection", &self.verify_connection)
             .finish()
     }
 }
@@ -156,6 +162,9 @@ pub struct UpdateLdapProviderRequest {
     /// Whether this provider is enabled.
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    /// When `true`, verifies live TLS, service bind, and base DN reachability before saving.
+    #[serde(default)]
+    pub verify_connection: bool,
 }
 
 impl fmt::Debug for UpdateLdapProviderRequest {
@@ -180,6 +189,7 @@ impl fmt::Debug for UpdateLdapProviderRequest {
             .field("group_filter", &self.group_filter)
             .field("group_mappings", &self.group_mappings)
             .field("enabled", &self.enabled)
+            .field("verify_connection", &self.verify_connection)
             .finish()
     }
 }
@@ -337,6 +347,23 @@ pub async fn create_ldap_provider(
     let group_mappings = validate_group_mappings(&payload.group_mappings)?;
     let group_mappings_json = serde_json::to_value(&group_mappings).map_err(ApiError::internal)?;
 
+    if payload.verify_connection {
+        let outcome = test_ldap_connection_params(LdapConnectionTestParams {
+            url: &url,
+            tls_mode: payload.tls_mode,
+            ca_cert_pem: ca_cert_pem.as_deref(),
+            bind_dn: &bind_dn,
+            bind_password: Zeroizing::new(payload.bind_password.clone()),
+            user_base_dn: &user_base_dn,
+            extra_ca_certs_path: state.outbound_http_base.extra_ca_certs_path.as_deref(),
+            extra_ca_certs_pem: &state.outbound_http_base.extra_ca_certs_pem,
+        })
+        .await;
+        if !outcome.ok {
+            return Err(ApiError::connection_check_failed(outcome.message));
+        }
+    }
+
     let secret_id = store_encrypted_secret(
         &state.pool,
         keyring,
@@ -472,9 +499,48 @@ pub async fn update_ldap_provider(
     let group_mappings = validate_group_mappings(&payload.group_mappings)?;
     let group_mappings_json = serde_json::to_value(&group_mappings).map_err(ApiError::internal)?;
 
-    let password_rotated = if let Some(new_password) =
-        payload.bind_password.as_deref().filter(|p| !p.is_empty())
-    {
+    let candidate_new_password = payload.bind_password.as_deref().filter(|p| !p.is_empty());
+
+    if payload.verify_connection {
+        let probe_password = if let Some(new_pwd) = candidate_new_password {
+            Zeroizing::new(new_pwd.to_string())
+        } else {
+            let keyring = state.keyring.as_deref().ok_or_else(|| {
+                ApiError::bad_request(
+                    "AEAD encryption key is not configured; set EPHOR_ENCRYPTION_KEY",
+                )
+            })?;
+            let secret_bytes = load_encrypted_secret(
+                &state.pool,
+                keyring,
+                org.id,
+                LDAP_BIND_PASSWORD_PURPOSE,
+                existing.bind_password_secret_id,
+            )
+            .await?
+            .ok_or_else(|| ApiError::internal("LDAP service bind password secret not found"))?;
+            Zeroizing::new(
+                String::from_utf8(secret_bytes.to_vec())
+                    .map_err(|_| ApiError::internal("stored LDAP bind password is not UTF-8"))?,
+            )
+        };
+        let outcome = test_ldap_connection_params(LdapConnectionTestParams {
+            url: &url,
+            tls_mode: payload.tls_mode,
+            ca_cert_pem: ca_cert_pem.as_deref(),
+            bind_dn: &bind_dn,
+            bind_password: probe_password,
+            user_base_dn: &user_base_dn,
+            extra_ca_certs_path: state.outbound_http_base.extra_ca_certs_path.as_deref(),
+            extra_ca_certs_pem: &state.outbound_http_base.extra_ca_certs_pem,
+        })
+        .await;
+        if !outcome.ok {
+            return Err(ApiError::connection_check_failed(outcome.message));
+        }
+    }
+
+    let password_rotated = if let Some(new_password) = candidate_new_password {
         let keyring = state.keyring.as_deref().ok_or_else(|| {
             ApiError::bad_request("AEAD encryption key is not configured; set EPHOR_ENCRYPTION_KEY")
         })?;

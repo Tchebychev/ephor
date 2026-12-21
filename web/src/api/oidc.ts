@@ -1,5 +1,10 @@
 import { ApiClientError, getCsrfToken } from "./client";
-import type { ApiErrorBody, AuthMethod, RbacRole } from "../types/domain";
+import type {
+  ApiErrorBody,
+  AuthMethod,
+  ConnectionTestResponse,
+  RbacRole,
+} from "../types/domain";
 
 export interface GroupMappingRule {
   idp_group: string;
@@ -45,6 +50,7 @@ export interface CreateOidcProviderRequest {
   pinned_jwks_json?: Record<string, unknown> | null;
   group_mappings: GroupMappingRule[];
   enabled: boolean;
+  verify_connection?: boolean;
 }
 
 export interface UpdateOidcProviderRequest {
@@ -59,6 +65,7 @@ export interface UpdateOidcProviderRequest {
   clear_pinned_jwks?: boolean;
   group_mappings?: GroupMappingRule[] | null;
   enabled?: boolean | null;
+  verify_connection?: boolean;
 }
 
 const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -142,6 +149,13 @@ export const oidcApi = {
     return oidcRequest<void>(
       `/api/v1/organizations/${encodeURIComponent(org)}/auth/oidc/${encodeURIComponent(providerSlugOrId)}`,
       { method: "DELETE", voidResponse: true },
+    );
+  },
+
+  testProvider(org: string, providerSlugOrId: string): Promise<ConnectionTestResponse> {
+    return oidcRequest<ConnectionTestResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/auth/oidc/${encodeURIComponent(providerSlugOrId)}/test`,
+      { method: "POST" },
     );
   },
 };

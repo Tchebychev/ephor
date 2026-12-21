@@ -1711,6 +1711,182 @@ async fn spawn_custom_ca_https_gitlab_stub(
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
+async fn gitlab_verify_connection_before_save_checks_api_scope_and_test_endpoint() {
+    let app = Router::new()
+        .route(
+            "/api/v4/personal_access_tokens/self",
+            get(|headers: HeaderMap| async move {
+                let tok = headers
+                    .get("private-token")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                match tok {
+                    "glpat-good-api" => (
+                        StatusCode::OK,
+                        Json(json!({ "active": true, "revoked": false, "scopes": ["api"] })),
+                    ),
+                    "glpat-read-only" => (
+                        StatusCode::OK,
+                        Json(json!({ "active": true, "revoked": false, "scopes": ["read_api"] })),
+                    ),
+                    _ => (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({ "message": "401 Unauthorized" })),
+                    ),
+                }
+            }),
+        )
+        .route(
+            "/api/v4/projects",
+            get(|headers: HeaderMap| async move {
+                let tok = headers
+                    .get("private-token")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if tok == "glpat-good-api" {
+                    (
+                        StatusCode::OK,
+                        Json(json!([{
+                            "id": 9001,
+                            "name": "demo",
+                            "path": "demo",
+                            "path_with_namespace": "acme/demo",
+                            "default_branch": "main",
+                            "web_url": "http://127.0.0.1/acme/demo",
+                            "visibility": "private",
+                            "namespace": { "id": 10 }
+                        }])),
+                    )
+                } else {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({ "message": "401 Unauthorized" })),
+                    )
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_base = format!("http://{}", listener.local_addr().unwrap());
+    let mock_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        outbound_ssrf_policy: loopback_test_ssrf_policy(),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        mock_handle.abort();
+        return;
+    };
+
+    let http = reqwest::Client::new();
+    let (cookie, csrf) = login_session(&http, server.base_url(), ADMIN_EMAIL, ADMIN_PASS).await;
+    let url = format!(
+        "{}/api/v1/organizations/default/integrations/gitlab",
+        server.base_url()
+    );
+
+    // 1. Missing `api` scope (`read_api` only) rejected BEFORE saving with 422 and zero DB/secret writes.
+    let read_only = http
+        .post(&url)
+        .header("Cookie", &cookie)
+        .header("Origin", server.base_url())
+        .header("X-CSRF-Token", &csrf)
+        .json(&json!({
+            "display_name": "Read Only Token",
+            "base_url": mock_base,
+            "auth_kind": "service_account",
+            "access_token": "glpat-read-only",
+            "oidc_audience": "https://ephor.example",
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(read_only.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let ro_body: Value = read_only.json().await.unwrap();
+    assert!(
+        ro_body["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("read_api"),
+        "expected missing scope error, got {ro_body}"
+    );
+    let conn_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM gitlab_connections")
+        .fetch_one(server.pool())
+        .await
+        .unwrap();
+    let secret_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM encrypted_secrets")
+        .fetch_one(server.pool())
+        .await
+        .unwrap();
+    assert_eq!(conn_count, 0);
+    assert_eq!(secret_count, 0);
+
+    // 2. Bad token (401) also rejected BEFORE saving.
+    let bad = http
+        .post(&url)
+        .header("Cookie", &cookie)
+        .header("Origin", server.base_url())
+        .header("X-CSRF-Token", &csrf)
+        .json(&json!({
+            "display_name": "Bad Token",
+            "base_url": mock_base,
+            "auth_kind": "service_account",
+            "access_token": "glpat-wrong",
+            "oidc_audience": "https://ephor.example",
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 3. Valid `api` token succeeds (201) and POST .../test returns ok: true.
+    let ok_resp = http
+        .post(&url)
+        .header("Cookie", &cookie)
+        .header("Origin", server.base_url())
+        .header("X-CSRF-Token", &csrf)
+        .json(&json!({
+            "display_name": "Verified GitLab",
+            "base_url": mock_base,
+            "auth_kind": "service_account",
+            "access_token": "glpat-good-api",
+            "oidc_audience": "https://ephor.example",
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::CREATED);
+    let created: Value = ok_resp.json().await.unwrap();
+    let conn_id = created["id"].as_str().unwrap();
+
+    let test_resp: Value = http
+        .post(format!("{url}/{conn_id}/test"))
+        .header("Cookie", &cookie)
+        .header("Origin", server.base_url())
+        .header("X-CSRF-Token", &csrf)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(test_resp["ok"], true, "test response: {test_resp}");
+
+    mock_handle.abort();
+    server.shutdown().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn gitlab_oidc_pipeline_id_precedence_get_scan_rejection_jwk_validation_and_multi_instance_monorepo(
 ) {
     let oidc_key_a = ephemeral_rsa_key();

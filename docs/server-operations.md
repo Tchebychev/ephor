@@ -22,11 +22,17 @@ In the alert inspector, `~ À modifier` marks an excerpt that needs a change whe
 
 ### Guided administration setup
 
-Use the three-step assistant to create or edit a GitHub App, a GitLab connection, an OIDC provider, or an LDAP/AD directory. Outbound webhooks (destination, then events) and API tokens (scope, then permissions and expiration) use the same two-step layout. Steps and contextual help appear to the left of the fields on wide screens and above them on narrow screens. Use **Retour** to change earlier values without losing your draft; nothing is saved until you submit the final step (**Enregistrer** for LDAP and OIDC).
+Use the three-step assistant to create or edit a GitHub App, a GitLab connection, an OIDC provider, or an LDAP/AD directory. Outbound webhooks (destination, then events) and API tokens (scope, then permissions and expiration) use the same two-step layout. Steps and contextual help appear to the left of the fields on wide screens and above them on narrow screens. Use **Retour** to change earlier values without losing your draft; nothing is saved until you submit the final step (**Enregistrer**).
 
-On the SSO, LDAP, and API Tokens pages, the assistant appears above the list of configured entries.
+On all guided administration pages (GitHub, GitLab, SSO, LDAP, API Tokens, and Webhooks), the assistant appears above the list of configured entries.
 
-When editing, leave a credential blank to keep the stored value. For OIDC, use the explicit removal checkbox to delete the client secret. Save an LDAP configuration before testing its connection. A new webhook's signing secret and a new API token's raw value are shown only once after creation.
+When editing, leave a credential blank to keep the stored value. For OIDC, use the explicit removal checkbox to delete the client secret. From the web console, saving a GitLab, GitHub, OIDC, or LDAP/AD configuration sends `verify_connection: true` so the server validates connectivity, credentials, and required scopes/permissions before persisting anything (returning `422 Unprocessable Entity` on failure with no database or secret writes; API callers default to `verify_connection: false` for backward compatibility). Configured entries display a live connection status badge (**Connecté** / **Échec**) and a **Tester** button backed by `POST .../test` (`integrations/gitlab/{id}/test`, `integrations/github/{id}/test`, `auth/oidc/{provider}/test`, `auth/ldap/{provider}/test`). A new webhook's signing secret and a new API token's raw value are shown only once after creation.
+
+Required scopes and permissions on external providers:
+
+- **GitLab (Service Account, Project or Group Access Token):** scope `api` with at least the **Developer** role on target projects/groups (required to publish Commit Statuses via `POST /api/v4/projects/:id/statuses/:sha` and upsert Merge Request notes; `read_api` alone is insufficient and `read_repository` is not needed).
+- **GitHub App:** repository permissions `checks:write`, `pull_requests:write`, and `metadata:read` (no `contents` access and no GitHub Advanced Security required).
+- **SSO (OIDC):** `openid` (added automatically), plus `profile`, `email`, and `groups` (or your IdP's groups scope) when mapping IdP groups to teams and roles.
 
 ### Scoped and personal API tokens
 

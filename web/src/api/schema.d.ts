@@ -441,6 +441,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{org}/auth/oidc/{provider}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Tests live OIDC Discovery and JWKS resolution for a saved OIDC provider (`Admin` only, audited). */
+        post: operations["test_oidc_provider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{org}/integrations/github": {
         parameters: {
             query?: never;
@@ -532,6 +549,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{org}/integrations/github/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tests live connectivity, RS256 App JWT exchange, required GitHub App permissions, and repository
+         *     listing access on a saved GitHub installation (`Admin` only, recorded in `AuditLog`).
+         */
+        post: operations["test_github_installation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{org}/integrations/gitlab": {
         parameters: {
             query?: never;
@@ -599,6 +636,26 @@ export interface paths {
         get: operations["browse_gitlab_projects"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/integrations/gitlab/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tests live connectivity, bot authentication, and required `api` scope on a saved GitLab
+         *     connection (`Admin` only, recorded in `AuditLog`).
+         */
+        post: operations["test_gitlab_connection"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1651,6 +1708,18 @@ export interface components {
             /** @description Origin of the Git suppression (`inline`, `legacy_inline`, or `baseline`). */
             source: string;
         };
+        /** @description Result returned by live connectivity test endpoints (`POST .../test`) for SCM and SSO integrations. */
+        ConnectionTestResponse: {
+            /**
+             * Format: int64
+             * @description Round-trip verification latency in milliseconds.
+             */
+            latency_ms: number;
+            /** @description Safe human-readable diagnostic summary (never includes secrets). */
+            message: string;
+            /** @description Whether the upstream connection, authentication, and required permissions succeeded. */
+            ok: boolean;
+        };
         /** @description Request body for `POST /api/v1/alerts/{id}/comments`. */
         CreateAlertCommentRequest: {
             /** @description Non-empty collaborative comment text appended to the `AlertEvent` timeline. */
@@ -1716,6 +1785,8 @@ export interface components {
             pr_comment_enabled_default?: boolean | null;
             /** @description RSA private key PEM downloaded from GitHub App settings (encrypted via AEAD, write-only). */
             private_key_pem: string;
+            /** @description When `true`, verifies live GitHub App JWT exchange and repository access before saving. */
+            verify_connection?: boolean;
             /** @description Optional webhook HMAC-SHA256 secret (encrypted via AEAD, write-only). */
             webhook_secret?: string | null;
         };
@@ -1743,6 +1814,8 @@ export interface components {
             oidc_issuer_url?: string | null;
             /** @description Optional offline JWKS JSON (`{ "keys": [...] }`) for air-gapped OIDC verification. */
             pinned_jwks_json?: unknown;
+            /** @description When `true`, verifies live GitLab connectivity and token scope before saving. */
+            verify_connection?: boolean;
             /** @description Optional incoming webhook secret (supports Standard Webhooks signing secret or `X-Gitlab-Token`). */
             webhook_secret?: string | null;
         };
@@ -1782,6 +1855,8 @@ export interface components {
             user_base_dn: string;
             /** @description RFC 4515 filter template containing `{username}`. */
             user_filter_template?: string;
+            /** @description When `true`, verifies live TLS, service bind, and base DN reachability before saving. */
+            verify_connection?: boolean;
         };
         /** @description Request body for `POST /api/v1/organizations/{org}/users`. */
         CreateLocalUserRequest: {
@@ -1817,6 +1892,8 @@ export interface components {
             scopes?: string[] | null;
             /** @description Globally unique URL-safe slug (`/api/v1/auth/oidc/{slug}/login`). */
             slug: string;
+            /** @description When `true`, verifies live OIDC Discovery and JWKS before saving. */
+            verify_connection?: boolean;
         };
         /** @description Request body for `POST /api/v1/organizations`. */
         CreateOrganizationRequest: {
@@ -3047,6 +3124,8 @@ export interface components {
             pr_comment_enabled_default?: boolean | null;
             /** @description Optional replacement RSA private key PEM (write-only; omitted preserves existing key). */
             private_key_pem?: string | null;
+            /** @description When `true`, verifies live GitHub App JWT exchange and repository access before saving. */
+            verify_connection?: boolean;
             /** @description Optional replacement webhook HMAC secret (`""` clears existing secret). */
             webhook_secret?: string | null;
         };
@@ -3088,6 +3167,8 @@ export interface components {
             oidc_issuer_url?: string | null;
             /** @description Updated offline pinned JWKS JSON. */
             pinned_jwks_json?: unknown;
+            /** @description When `true`, verifies live GitLab connectivity and token scope before saving. */
+            verify_connection?: boolean;
             /** @description Optional rotated incoming webhook secret. */
             webhook_secret?: string | null;
         };
@@ -3125,6 +3206,8 @@ export interface components {
             user_base_dn: string;
             /** @description RFC 4515 filter template containing `{username}`. */
             user_filter_template?: string;
+            /** @description When `true`, verifies live TLS, service bind, and base DN reachability before saving. */
+            verify_connection?: boolean;
         };
         /** @description Request body for `PUT /api/v1/organizations/{org}/auth/oidc/{provider}`. */
         UpdateOidcProviderRequest: {
@@ -3150,6 +3233,8 @@ export interface components {
             pinned_jwks_json?: unknown;
             /** @description Updated OIDC scopes (`openid` is always ensured). */
             scopes?: string[] | null;
+            /** @description When `true`, verifies live OIDC Discovery and JWKS before saving. */
+            verify_connection?: boolean;
         };
         /** @description Request body for `PATCH /api/v1/organizations/{org}`. */
         UpdateOrganizationRequest: {
@@ -4822,6 +4907,49 @@ export interface operations {
             };
         };
     };
+    test_oidc_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description OIDC provider slug or UUID */
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OIDC provider connectivity test result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionTestResponse"];
+                };
+            };
+            /** @description Requires Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description OIDC provider not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
     list_github_installations: {
         parameters: {
             query?: never;
@@ -5199,6 +5327,58 @@ export interface operations {
             };
         };
     };
+    test_github_installation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description GitHub installation UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description GitHub installation connection test result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionTestResponse"];
+                };
+            };
+            /** @description Encryption key not configured */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Installation not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
     list_gitlab_connections: {
         parameters: {
             query?: never;
@@ -5496,6 +5676,58 @@ export interface operations {
                 };
             };
             /** @description Admin or SecurityLead role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or connection not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    test_gitlab_connection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description GitLab connection UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description GitLab connection test result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionTestResponse"];
+                };
+            };
+            /** @description Encryption key not configured */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Admin role required */
             403: {
                 headers: {
                     [name: string]: unknown;

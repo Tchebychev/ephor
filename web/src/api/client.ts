@@ -10,6 +10,7 @@ import type {
   AuditLogPageResponse,
   AuthMeResponse,
   AuthModeStatus,
+  ConnectionTestResponse,
   CreateApiTokenRequest,
   CreateGitHubInstallationRequest,
   CreateGitLabConnectionRequest,
@@ -604,6 +605,13 @@ export const api = {
     );
   },
 
+  testGitHubInstallation(org: string, installationId: string): Promise<ConnectionTestResponse> {
+    return apiRequest<ConnectionTestResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/github/${encodeURIComponent(installationId)}/test`,
+      { method: "POST" },
+    );
+  },
+
   listGitHubInstallationRepositories(
     org: string,
     installationId: string,
@@ -676,6 +684,13 @@ export const api = {
     return apiRequest<void>(
       `/api/v1/organizations/${encodeURIComponent(org)}/integrations/gitlab/${encodeURIComponent(connectionId)}`,
       { method: "DELETE", responseType: "void" },
+    );
+  },
+
+  testGitLabConnection(org: string, connectionId: string): Promise<ConnectionTestResponse> {
+    return apiRequest<ConnectionTestResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/gitlab/${encodeURIComponent(connectionId)}/test`,
+      { method: "POST" },
     );
   },
 

@@ -230,6 +230,10 @@ fn github_router() -> Router<AppState> {
                 .delete(routes::github::delete_github_installation),
         )
         .route(
+            "/api/v1/organizations/{org}/integrations/github/{id}/test",
+            post(routes::github::test_github_installation),
+        )
+        .route(
             "/api/v1/organizations/{org}/integrations/github/{id}/repositories",
             get(routes::github::list_github_installation_repositories),
         )
@@ -262,6 +266,10 @@ fn gitlab_router() -> Router<AppState> {
             "/api/v1/organizations/{org}/integrations/gitlab/{id}",
             put(routes::gitlab::update_gitlab_connection)
                 .delete(routes::gitlab::delete_gitlab_connection),
+        )
+        .route(
+            "/api/v1/organizations/{org}/integrations/gitlab/{id}/test",
+            post(routes::gitlab::test_gitlab_connection),
         )
         .route(
             "/api/v1/organizations/{org}/integrations/gitlab/{id}/projects",
@@ -300,6 +308,10 @@ fn oidc_router() -> Router<AppState> {
             get(routes::oidc::get_oidc_provider)
                 .put(routes::oidc::update_oidc_provider)
                 .delete(routes::oidc::delete_oidc_provider),
+        )
+        .route(
+            "/api/v1/organizations/{org}/auth/oidc/{provider}/test",
+            post(routes::oidc::test_oidc_provider),
         )
 }
 

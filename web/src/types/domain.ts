@@ -17,6 +17,7 @@ export type AuditLogPageResponse = components["schemas"]["AuditLogPageResponse"]
 export type AuthMeResponse = components["schemas"]["AuthMeResponse"];
 export type AuthMethod = components["schemas"]["AuthMethod"];
 export type AuthModeStatus = components["schemas"]["AuthModeStatus"];
+export type ConnectionTestResponse = components["schemas"]["ConnectionTestResponse"];
 export type CreateApiTokenRequest = components["schemas"]["CreateApiTokenRequest"];
 export type CreateGitHubInstallationRequest =
   components["schemas"]["CreateGitHubInstallationRequest"];

@@ -117,6 +117,16 @@ impl ApiError {
         }
     }
 
+    /// Returns `422 Unprocessable Entity` when an upstream integration connectivity check fails.
+    pub fn connection_check_failed(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code: "connection_check_failed",
+            message: message.into(),
+            retry_after_secs: None,
+        }
+    }
+
     /// Returns `413 Payload Too Large`.
     pub fn payload_too_large(message: impl Into<String>) -> Self {
         Self {

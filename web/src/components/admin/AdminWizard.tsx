@@ -13,6 +13,7 @@ interface AdminWizardProps {
   title: string;
   steps: readonly [WizardStep, ...WizardStep[]];
   saveLabel: string;
+  savingLabel?: string;
   saving: boolean;
   onSave: () => void;
   onCancel?: () => void;
@@ -26,6 +27,7 @@ export function AdminWizard({
   title,
   steps,
   saveLabel,
+  savingLabel = "Enregistrement…",
   saving,
   onSave,
   onCancel,
@@ -172,7 +174,7 @@ export function AdminWizard({
           disabled={saving}
           data-testid={last ? submitTestId : undefined}
         >
-          {saving ? "Enregistrement…" : last ? saveLabel : "Continuer"}
+          {saving ? savingLabel : last ? saveLabel : "Continuer"}
         </button>
       </footer>
     </form>

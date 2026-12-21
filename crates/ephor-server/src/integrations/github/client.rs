@@ -321,6 +321,8 @@ struct AccessTokenApiResponse {
     token: String,
     #[serde(default)]
     expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    permissions: HashMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -350,6 +352,91 @@ impl GitHubApiClient {
             api_base_url: api_base_url.trim().trim_end_matches('/').to_string(),
             http,
         }
+    }
+
+    /// Verifies live connectivity, RS256 App JWT exchange, required GitHub App permissions
+    /// (`checks:write`, `pull_requests:write`), and repository listing access.
+    pub async fn verify_installation(
+        &self,
+        issuer: &str,
+        installation_id: i64,
+        private_key_pem: &[u8],
+    ) -> Result<String, String> {
+        let app_jwt = generate_app_jwt(issuer, private_key_pem, Utc::now())
+            .map_err(|err| format!("Impossible de signer le JWT GitHub App : {err}"))?;
+
+        let url = format!(
+            "{}/app/installations/{installation_id}/access_tokens",
+            self.api_base_url
+        );
+        let builder = self
+            .http
+            .request(Method::POST, &url)
+            .map_err(|err| format!("URL API GitHub bloquée : {err}"))?
+            .header(ACCEPT, "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+            .header(AUTHORIZATION, format!("Bearer {app_jwt}"));
+
+        let parsed: AccessTokenApiResponse = self.send_json(builder).await.map_err(|err| match err {
+            GitHubClientError::ApiStatus { status: 401, .. } => {
+                "Authentification GitHub App refusée (HTTP 401) : vérifiez App ID / Client ID et la clé privée RSA.".to_string()
+            }
+            GitHubClientError::ApiStatus { status: 404, .. } => {
+                format!("Installation GitHub #{installation_id} introuvable (HTTP 404) : vérifiez Installation ID et l’URL de l’API.")
+            }
+            other => format!("Échec de l’échange de jeton GitHub App : {other}"),
+        })?;
+
+        let token = parsed.token.trim();
+        if token.is_empty() {
+            return Err("Réponse GitHub invalide : jeton d’installation vide.".to_string());
+        }
+
+        if !parsed.permissions.is_empty() {
+            let has_checks = parsed
+                .permissions
+                .get("checks")
+                .is_some_and(|v| v.eq_ignore_ascii_case("write"));
+            let has_prs = parsed
+                .permissions
+                .get("pull_requests")
+                .is_some_and(|v| v.eq_ignore_ascii_case("write"));
+            if !has_checks || !has_prs {
+                let mut missing = Vec::new();
+                if !has_checks {
+                    missing.push("checks:write");
+                }
+                if !has_prs {
+                    missing.push("pull_requests:write");
+                }
+                return Err(format!(
+                    "Permissions GitHub App insuffisantes : {} requis.",
+                    missing.join(", ")
+                ));
+            }
+        }
+
+        let probe_url = format!(
+            "{}/installation/repositories?per_page=1&page=1",
+            self.api_base_url
+        );
+        let probe_req = self
+            .http
+            .request(Method::GET, &probe_url)
+            .map_err(|err| format!("URL API GitHub bloquée : {err}"))?
+            .header(ACCEPT, "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+            .header(AUTHORIZATION, format!("Bearer {token}"));
+
+        let page: InstallationReposPage = self
+            .send_json(probe_req)
+            .await
+            .map_err(|err| format!("Échec de l’accès aux dépôts GitHub : {err}"))?;
+
+        let count = page.total_count.unwrap_or(page.repositories.len());
+        Ok(format!(
+            "Connexion GitHub App vérifiée ({count} dépôt(s) accessible(s))."
+        ))
     }
 
     /// Exchanges a short-lived `RS256` App JWT for an Installation Access Token.

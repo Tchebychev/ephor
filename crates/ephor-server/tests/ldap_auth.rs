@@ -1814,3 +1814,77 @@ async fn ldaps_honors_global_extra_ca_certs_without_per_provider_ca_cert_pem() {
 
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn ldap_verify_connection_before_save_blocks_bad_bind_and_accepts_valid_ldaps() {
+    let svc_dn = "cn=ephor-svc,ou=service,dc=corp,dc=local";
+    let svc_pass = ["Svc", "Verify", "Bind", "60!"].join("-");
+    let dir = MockDirectory::new(svc_dn, &svc_pass);
+    let directory = Arc::new(Mutex::new(dir));
+    let ldaps_mock = MockLdapServer::spawn(Arc::clone(&directory), MockTransport::Ldaps).await;
+
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        return;
+    };
+
+    let admin = AuthedClient::login_local(server.base_url(), ADMIN_EMAIL, ADMIN_PASS).await;
+
+    // 1. Wrong service bind password with verify_connection: true returns 422 and writes zero rows/secrets.
+    let bad = admin
+        .post("/api/v1/organizations/default/auth/ldap")
+        .json(&json!({
+            "slug": "bad-bind-ldap",
+            "display_name": "Bad Bind",
+            "url": ldaps_mock.ldaps_url(),
+            "tls_mode": "ldaps",
+            "ca_cert_pem": ldaps_mock.ca_cert_pem,
+            "bind_dn": svc_dn,
+            "bind_password": "wrong-bind-password",
+            "user_base_dn": "ou=people,dc=corp,dc=local",
+            "enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .expect("bad ldap create");
+    assert_eq!(bad.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let ldap_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ldap_providers")
+        .fetch_one(server.pool())
+        .await
+        .unwrap();
+    let secret_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM encrypted_secrets")
+        .fetch_one(server.pool())
+        .await
+        .unwrap();
+    assert_eq!(ldap_count, 0);
+    assert_eq!(secret_count, 0);
+
+    // 2. Valid bind password succeeds with 201 Created.
+    let good = admin
+        .post("/api/v1/organizations/default/auth/ldap")
+        .json(&json!({
+            "slug": "verified-ldaps",
+            "display_name": "Verified LDAPS",
+            "url": ldaps_mock.ldaps_url(),
+            "tls_mode": "ldaps",
+            "ca_cert_pem": ldaps_mock.ca_cert_pem,
+            "bind_dn": svc_dn,
+            "bind_password": svc_pass,
+            "user_base_dn": "ou=people,dc=corp,dc=local",
+            "enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .expect("good ldap create");
+    assert_eq!(good.status(), StatusCode::CREATED);
+
+    server.shutdown().await;
+}

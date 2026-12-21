@@ -34,6 +34,7 @@ use crate::integrations::github::{
 use crate::middleware::SessionUser;
 use crate::rbac::{require_org_role, RbacRole};
 use crate::routes::projects::{find_project, ProjectRow};
+use crate::routes::ConnectionTestResponse;
 use crate::state::AppState;
 
 /// Non-secret API representation of a configured GitHub App / GHES installation.
@@ -122,6 +123,9 @@ pub struct CreateGitHubInstallationRequest {
     /// Enable 1 idempotent PR summary comment by default on linked projects (default `true`).
     #[serde(default)]
     pub pr_comment_enabled_default: Option<bool>,
+    /// When `true`, verifies live GitHub App JWT exchange and repository access before saving.
+    #[serde(default)]
+    pub verify_connection: bool,
 }
 
 impl std::fmt::Debug for CreateGitHubInstallationRequest {
@@ -147,6 +151,7 @@ impl std::fmt::Debug for CreateGitHubInstallationRequest {
                 "pr_comment_enabled_default",
                 &self.pr_comment_enabled_default,
             )
+            .field("verify_connection", &self.verify_connection)
             .finish()
     }
 }
@@ -202,6 +207,9 @@ pub struct UpdateGitHubInstallationRequest {
     /// Updated default PR comment toggle.
     #[serde(default)]
     pub pr_comment_enabled_default: Option<bool>,
+    /// When `true`, verifies live GitHub App JWT exchange and repository access before saving.
+    #[serde(default)]
+    pub verify_connection: bool,
 }
 
 impl std::fmt::Debug for UpdateGitHubInstallationRequest {
@@ -556,6 +564,24 @@ pub async fn create_github_installation(
 
     let custom_ca_pem = validate_optional_ca_pem(payload.custom_ca_pem.as_deref())?;
 
+    if payload.verify_connection {
+        let http = state
+            .github
+            .build_http_client(custom_ca_pem.as_deref())
+            .map_err(|err| ApiError::bad_request(format!("GitHub HTTP client error: {err}")))?;
+        let api = GitHubApiClient::new(&api_base_url, http);
+        let issuer = client_id
+            .clone()
+            .unwrap_or_else(|| payload.app_id.to_string());
+        api.verify_installation(
+            &issuer,
+            payload.installation_id,
+            payload.private_key_pem.as_bytes(),
+        )
+        .await
+        .map_err(ApiError::connection_check_failed)?;
+    }
+
     let private_key_secret_id = store_encrypted_secret(
         &state.pool,
         keyring,
@@ -823,21 +849,53 @@ pub async fn update_github_installation(
         None => existing.custom_ca_pem.clone(),
     };
 
-    if let Some(ref new_key) = payload.private_key_pem {
-        if !new_key.trim().is_empty() {
-            validate_rsa_private_key_pem(new_key.as_bytes())
-                .map_err(|err| ApiError::bad_request(err.to_string()))?;
+    let candidate_new_key = payload
+        .private_key_pem
+        .as_deref()
+        .filter(|k| !k.trim().is_empty());
+    if let Some(new_key) = candidate_new_key {
+        validate_rsa_private_key_pem(new_key.as_bytes())
+            .map_err(|err| ApiError::bad_request(err.to_string()))?;
+    }
+
+    if payload.verify_connection {
+        let probe_key_bytes: zeroize::Zeroizing<Vec<u8>> = if let Some(new_key) = candidate_new_key
+        {
+            zeroize::Zeroizing::new(new_key.as_bytes().to_vec())
+        } else {
             let keyring = require_keyring(&state)?;
-            update_encrypted_secret(
+            load_encrypted_secret(
                 &state.pool,
                 keyring,
                 org.id,
                 SECRET_PURPOSE_GITHUB_PRIVATE_KEY,
                 existing.private_key_secret_id,
-                new_key.as_bytes(),
             )
-            .await?;
-        }
+            .await?
+            .ok_or_else(|| ApiError::internal("GitHub App private key secret missing"))?
+        };
+        let http = state
+            .github
+            .build_http_client(custom_ca_pem.as_deref())
+            .map_err(|err| ApiError::bad_request(format!("GitHub HTTP client error: {err}")))?;
+        let api = GitHubApiClient::new(&api_base_url, http);
+        let issuer = client_id.clone().unwrap_or_else(|| app_id.to_string());
+        api.verify_installation(&issuer, installation_id, &probe_key_bytes)
+            .await
+            .map_err(ApiError::connection_check_failed)?;
+    }
+
+    if let Some(new_key) = candidate_new_key {
+        let keyring = require_keyring(&state)?;
+        update_encrypted_secret(
+            &state.pool,
+            keyring,
+            org.id,
+            SECRET_PURPOSE_GITHUB_PRIVATE_KEY,
+            existing.private_key_secret_id,
+            new_key.as_bytes(),
+        )
+        .await?;
     }
 
     let mut webhook_secret_id = existing.webhook_secret_id;
@@ -959,6 +1017,97 @@ pub async fn update_github_installation(
     .await;
 
     Ok(Json(hydrate_installation(&state, updated).await?))
+}
+
+/// Tests live connectivity, RS256 App JWT exchange, required GitHub App permissions, and repository
+/// listing access on a saved GitHub installation (`Admin` only, recorded in `AuditLog`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/organizations/{org}/integrations/github/{id}/test",
+    tag = "github",
+    params(
+        ("org" = String, Path, description = "Organization slug or UUID"),
+        ("id" = Uuid, Path, description = "GitHub installation UUID"),
+    ),
+    responses(
+        (status = 200, description = "GitHub installation connection test result", body = ConnectionTestResponse),
+        (status = 400, description = "Encryption key not configured", body = ApiErrorBody),
+        (status = 403, description = "Requires Admin role", body = ApiErrorBody),
+        (status = 404, description = "Installation not found", body = ApiErrorBody),
+    )
+)]
+pub async fn test_github_installation(
+    State(state): State<AppState>,
+    SessionUser(session): SessionUser,
+    Path((org_ref, installation_uuid)): Path<(String, Uuid)>,
+) -> ApiResult<Json<ConnectionTestResponse>> {
+    let org = db::find_organization(&state.pool, &org_ref).await?;
+    require_org_role(&state.pool, session.user.id, org.id, RbacRole::Admin).await?;
+    let existing = find_installation(&state.pool, org.id, installation_uuid).await?;
+    let keyring = require_keyring(&state)?;
+
+    let private_key_pem = load_encrypted_secret(
+        &state.pool,
+        keyring,
+        org.id,
+        SECRET_PURPOSE_GITHUB_PRIVATE_KEY,
+        existing.private_key_secret_id,
+    )
+    .await?
+    .ok_or_else(|| ApiError::internal("GitHub App private key secret missing"))?;
+
+    let http = state
+        .github
+        .build_http_client(existing.custom_ca_pem.as_deref())
+        .map_err(|err| ApiError::bad_request(format!("GitHub HTTP client error: {err}")))?;
+    let api = GitHubApiClient::new(&existing.api_base_url, http);
+    let issuer = existing
+        .client_id
+        .clone()
+        .unwrap_or_else(|| existing.app_id.to_string());
+
+    let started = std::time::Instant::now();
+    let result = api
+        .verify_installation(&issuer, existing.installation_id, &private_key_pem)
+        .await;
+    #[allow(clippy::cast_possible_truncation)]
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    let outcome = match result {
+        Ok(message) => ConnectionTestResponse {
+            ok: true,
+            message,
+            latency_ms,
+        },
+        Err(message) => ConnectionTestResponse {
+            ok: false,
+            message,
+            latency_ms,
+        },
+    };
+
+    let target_id = existing.id.to_string();
+    let _ = audit::record_event(
+        &state.pool,
+        AuditEvent {
+            organization_id: org.id,
+            actor_user_id: Some(session.user.id),
+            actor_label: &session.user.email,
+            action: "github.installation.tested",
+            target_type: "github_installation",
+            target_id: Some(&target_id),
+            metadata: json!({
+                "name": existing.name,
+                "app_id": existing.app_id,
+                "installation_id": existing.installation_id,
+                "ok": outcome.ok,
+                "latency_ms": outcome.latency_ms,
+            }),
+        },
+    )
+    .await;
+
+    Ok(Json(outcome))
 }
 
 /// Deletes a GitHub / GHES App installation and its encrypted secrets (`Admin`).

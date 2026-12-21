@@ -5,6 +5,7 @@ import {
   Download,
   GitBranch,
   Pencil,
+  PlugZap,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -23,6 +24,11 @@ import type {
 import { effectiveOrgRole, roleSatisfies } from "../../types/domain";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { AdminWizard } from "./AdminWizard";
+import {
+  ConnectionCheckDetail,
+  ConnectionStatusBadge,
+  type ConnectionCheckState,
+} from "./ConnectionStatusBadge";
 
 const AUTH_KIND_LABELS: Record<GitLabAuthKind, string> = {
   service_account: "Service Account (Free+)",
@@ -69,6 +75,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
     null,
   );
   const [connToDelete, setConnToDelete] = useState<GitLabConnectionResponse | null>(null);
+  const [connChecks, setConnChecks] = useState<Record<string, ConnectionCheckState>>({});
 
   // Guided Project Import state (Admin & SecurityLead)
   const [selectedConnId, setSelectedConnId] = useState<string | null>(null);
@@ -168,6 +175,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
           auto_provision_enabled: autoProvision,
           allowed_namespace_ids: allowedNs,
           mr_note_enabled_default: mrNoteDefault,
+          verify_connection: true,
         };
         if (accessToken.trim()) updatePayload.access_token = accessToken.trim();
         if (webhookSecret.trim()) updatePayload.webhook_secret = webhookSecret.trim();
@@ -189,6 +197,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
         auto_provision_enabled: autoProvision,
         allowed_namespace_ids: allowedNs,
         mr_note_enabled_default: mrNoteDefault,
+        verify_connection: true,
       };
       return api.createGitLabConnection(organization.slug, createPayload);
     },
@@ -196,11 +205,18 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
       const wasEdit = Boolean(editingId);
       resetForm();
       setSelectedConnId(saved.id);
+      setConnChecks((prev) => ({
+        ...prev,
+        [saved.id]: {
+          status: "ok",
+          message: "Connexion GitLab vérifiée à l'enregistrement.",
+        },
+      }));
       setConnFeedback({
         kind: "ok",
         text: wasEdit
-          ? `Connexion « ${saved.display_name} » mise à jour.`
-          : `Connexion « ${saved.display_name} » créée et chiffrée (AEAD).`,
+          ? `Connexion « ${saved.display_name} » vérifiée et mise à jour.`
+          : `Connexion « ${saved.display_name} » vérifiée et créée (chiffrée AEAD).`,
       });
       void queryClient.invalidateQueries({ queryKey: ["gitlab-connections", organization.slug] });
     },
@@ -219,6 +235,11 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
       setConnToDelete(null);
       if (editingId === id) resetForm();
       if (selectedConnId === id) setSelectedConnId(null);
+      setConnChecks((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
       setConnFeedback({ kind: "ok", text: "Connexion GitLab et secrets associés supprimés." });
       void queryClient.invalidateQueries({ queryKey: ["gitlab-connections", organization.slug] });
     },
@@ -230,6 +251,53 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
       });
     },
   });
+
+  const testConnectionMutation = useMutation({
+    mutationFn: (conn: GitLabConnectionResponse) =>
+      api.testGitLabConnection(organization.slug, conn.id),
+    onMutate: (conn) => {
+      setConnChecks((prev) => ({ ...prev, [conn.id]: { status: "testing" } }));
+    },
+    onSuccess: (res, conn) => {
+      setConnChecks((prev) => ({
+        ...prev,
+        [conn.id]: res.ok
+          ? { status: "ok", message: res.message, latencyMs: res.latency_ms }
+          : { status: "error", message: res.message, latencyMs: res.latency_ms },
+      }));
+    },
+    onError: (err, conn) => {
+      setConnChecks((prev) => ({
+        ...prev,
+        [conn.id]: {
+          status: "error",
+          message:
+            err instanceof ApiClientError || err instanceof Error
+              ? err.message
+              : "Échec du test de connexion GitLab.",
+        },
+      }));
+    },
+  });
+
+  function resolveConnCheck(conn: GitLabConnectionResponse): ConnectionCheckState {
+    const explicit = connChecks[conn.id];
+    if (explicit) return explicit;
+    if (conn.id === activeConnId) {
+      if (remoteProjectsQuery.isFetching) return { status: "testing" };
+      if (remoteProjectsQuery.isError) {
+        return {
+          status: "error",
+          message:
+            remoteProjectsQuery.error instanceof Error
+              ? remoteProjectsQuery.error.message
+              : "Impossible de joindre l'API GitLab.",
+        };
+      }
+      if (remoteProjectsQuery.isSuccess) return { status: "ok" };
+    }
+    return { status: "untested" };
+  }
 
   const importMutation = useMutation({
     mutationFn: async (chosenIds: number[]) => {
@@ -281,67 +349,71 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
     .filter(([, checked]) => checked)
     .map(([id]) => Number.parseInt(id, 10));
 
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 18 }} data-testid="gitlab-admin-tab">
-      <section className="cc-card">
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-            marginBottom: 12,
-          }}
-        >
-          <div>
-            <h3
-              style={{
-                margin: 0,
-                fontSize: 14,
-                color: "var(--text-strong)",
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-              }}
-            >
-              <GitBranch size={15} /> Connexions GitLab &amp; Self-Managed CE/EE ({connections.length})
-            </h3>
-            <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>
-              100 % compatible dès GitLab Free / CE (Service Accounts, PrAT/GrAT, CI OIDC &amp;
-              Commit Status + MR Note sanitizée).
-            </div>
+  const configuredConnections = (
+    <section className="cc-card" data-testid="gitlab-connections-list">
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+          marginBottom: 12,
+        }}
+      >
+        <div>
+          <h3
+            style={{
+              margin: 0,
+              fontSize: 14,
+              color: "var(--text-strong)",
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+            }}
+          >
+            <GitBranch size={15} /> Connexions GitLab &amp; Self-Managed CE/EE ({connections.length})
+          </h3>
+          <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>
+            100 % compatible dès GitLab Free / CE (Service Accounts, PrAT/GrAT, CI OIDC &amp;
+            Commit Status + MR Note sanitizée).
           </div>
         </div>
+      </div>
 
-        {connections.length === 0 ? (
-          <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-            Aucune connexion GitLab configurée pour cette Organization.
-          </div>
-        ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {connections.map((conn) => {
-              const isSelected = conn.id === activeConnId;
-              return (
-                <div
-                  key={conn.id}
-                  data-testid={`gitlab-conn-${conn.id}`}
-                  style={{
-                    border: `1px solid ${isSelected ? "var(--accent)" : "var(--border-subtle)"}`,
-                    borderRadius: 8,
-                    padding: "10px 12px",
-                    background: "var(--bg-surface)",
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "flex-start",
+      {connections.length === 0 ? (
+        <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+          Aucune connexion GitLab configurée pour cette Organization.
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {connections.map((conn) => {
+            const isSelected = conn.id === activeConnId;
+            const check = resolveConnCheck(conn);
+            return (
+              <div
+                key={conn.id}
+                data-testid={`gitlab-conn-${conn.id}`}
+                style={{
+                  border: `1px solid ${isSelected ? "var(--accent)" : "var(--border-subtle)"}`,
+                  borderRadius: 8,
+                  padding: "10px 12px",
+                  background: "var(--bg-surface)",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "flex-start",
                     gap: 12,
                     flexWrap: "wrap",
                   }}
                 >
-                  <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 260 }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 260, flex: 1 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                       <strong style={{ fontSize: 13.5, color: "var(--text-strong)" }}>
                         {conn.display_name}
                       </strong>
+                      <ConnectionStatusBadge
+                        check={check}
+                        testId={`gitlab-conn-status-${conn.id}`}
+                      />
                       <span className="cc-chip" style={{ fontSize: 11 }}>
                         {AUTH_KIND_LABELS[conn.auth_kind]}
                       </span>
@@ -382,6 +454,10 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
                         MR Note défaut: {conn.mr_note_enabled_default ? "ON" : "OFF"}
                       </span>
                     </div>
+                    <ConnectionCheckDetail
+                      check={check}
+                      testId={`gitlab-conn-detail-${conn.id}`}
+                    />
                   </div>
 
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -398,6 +474,16 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
                     </button>
                     {isAdmin && (
                       <>
+                        <button
+                          type="button"
+                          className="cc-btn"
+                          data-testid={`gitlab-test-btn-${conn.id}`}
+                          onClick={() => testConnectionMutation.mutate(conn)}
+                          disabled={check.status === "testing" || saveConnectionMutation.isPending}
+                          title="Tester la connexion GitLab"
+                        >
+                          <PlugZap size={12} /> Tester
+                        </button>
                         <button
                           type="button"
                           className="cc-btn"
@@ -424,8 +510,11 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
             })}
           </div>
         )}
-      </section>
+    </section>
+  );
 
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 18 }} data-testid="gitlab-admin-tab">
       {isAdmin && (
         <AdminWizard
           key={formVersion}
@@ -433,7 +522,8 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
           testId="gitlab-connection-form-card"
           submitTestId="save-gitlab-connection-btn"
           title={editingId ? "Modifier la connexion GitLab" : "Ajouter une connexion GitLab"}
-          saveLabel={editingId ? "Enregistrer les modifications" : "Créer la connexion GitLab"}
+          saveLabel="Enregistrer"
+          savingLabel="Vérification…"
           saving={saveConnectionMutation.isPending}
           onSave={() => {
             setConnFeedback(null);
@@ -481,7 +571,15 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
             {
               label: "Accès",
               heading: "Configurer l’accès",
-              help: "Utilisez un jeton dédié à ephor, avec les permissions nécessaires sur les projets ou groupes à importer.",
+              help: (
+                <>
+                  Créez un jeton dédié (Service Account, PrAT ou GrAT) avec le scope{" "}
+                  <code className="font-mono">api</code> et le rôle minimum{" "}
+                  <strong>Developer</strong> (requis pour publier les Commit Statuses et les notes
+                  de Merge Request ; aucun accès <code className="font-mono">read_repository</code>{" "}
+                  n’est nécessaire).
+                </>
+              ),
               fields: (
                 <>
                   <label className="cc-wizard-field">
@@ -512,7 +610,18 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
                       autoComplete="off"
                     />
                     <small id="gitlab-bot-token-hint" className="cc-wizard-hint">
-                      {editingId ? "Laissez vide pour conserver le jeton actuel." : "Le jeton est chiffré à l’enregistrement."}
+                      {editingId ? (
+                        <>
+                          Laissez vide pour conserver le jeton actuel. Scope requis :{" "}
+                          <code className="font-mono">api</code> (rôle <strong>Developer</strong>{" "}
+                          minimum).
+                        </>
+                      ) : (
+                        <>
+                          Scope requis : <code className="font-mono">api</code> · Rôle minimum :{" "}
+                          <strong>Developer</strong> (chiffré à l’enregistrement).
+                        </>
+                      )}
                     </small>
                   </div>
                 </>
@@ -610,6 +719,8 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
           ]}
         />
       )}
+
+      {configuredConnections}
 
       <section className="cc-card" data-testid="gitlab-guided-import-card">
         <div

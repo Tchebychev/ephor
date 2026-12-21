@@ -5,6 +5,7 @@ import {
   Copy,
   Edit3,
   Lock,
+  PlugZap,
   Plus,
   Shield,
   Trash2,
@@ -22,6 +23,11 @@ import type { RbacRole } from "../../types/domain";
 import { roleLabel } from "../../types/domain";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { AdminWizard } from "./AdminWizard";
+import {
+  ConnectionCheckDetail,
+  ConnectionStatusBadge,
+  type ConnectionCheckState,
+} from "./ConnectionStatusBadge";
 
 const ROLES: RbacRole[] = ["viewer", "developer", "security_lead", "admin"];
 
@@ -104,6 +110,7 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [providerToDelete, setProviderToDelete] = useState<OidcProviderResponse | null>(null);
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
+  const [providerChecks, setProviderChecks] = useState<Record<string, ConnectionCheckState>>({});
 
   const providersQuery = useQuery({
     queryKey: ["oidc-providers", organization.slug],
@@ -231,6 +238,7 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
           clear_pinned_jwks: !offlineJwks,
           group_mappings: rules,
           enabled,
+          verify_connection: true,
         });
       }
 
@@ -245,15 +253,23 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
         pinned_jwks_json: offlineJwks ? pinnedJwksValue : null,
         group_mappings: rules,
         enabled,
+        verify_connection: true,
       });
     },
     onSuccess: (saved) => {
       const wasEdit = Boolean(editingSlug);
       resetForm();
+      setProviderChecks((prev) => ({
+        ...prev,
+        [saved.slug]: {
+          status: "ok",
+          message: "Connexion OIDC vérifiée à l'enregistrement.",
+        },
+      }));
       setFormNotice(
         wasEdit
-          ? `Fournisseur OIDC '${saved.display_name}' mis à jour.`
-          : `Fournisseur OIDC '${saved.display_name}' créé (client_secret chiffré en AEAD).`,
+          ? `Fournisseur OIDC '${saved.display_name}' vérifié et mis à jour.`
+          : `Fournisseur OIDC '${saved.display_name}' vérifié et créé (client_secret chiffré en AEAD).`,
       );
       void queryClient.invalidateQueries({
         queryKey: ["oidc-providers", organization.slug],
@@ -281,6 +297,11 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
       if (editingSlug === deletedSlug) {
         resetForm();
       }
+      setProviderChecks((prev) => {
+        const next = { ...prev };
+        delete next[deletedSlug];
+        return next;
+      });
       void queryClient.invalidateQueries({
         queryKey: ["oidc-providers", organization.slug],
       });
@@ -294,6 +315,37 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
           ? err.message
           : "Erreur lors de la suppression du fournisseur OIDC.",
       );
+    },
+  });
+
+  const testMutation = useMutation({
+    mutationFn: (provider: OidcProviderResponse) =>
+      oidcApi.testProvider(organization.slug, provider.slug),
+    onMutate: (provider) => {
+      setProviderChecks((prev) => ({
+        ...prev,
+        [provider.slug]: { status: "testing" },
+      }));
+    },
+    onSuccess: (res, provider) => {
+      setProviderChecks((prev) => ({
+        ...prev,
+        [provider.slug]: res.ok
+          ? { status: "ok", message: res.message, latencyMs: res.latency_ms }
+          : { status: "error", message: res.message, latencyMs: res.latency_ms },
+      }));
+    },
+    onError: (err, provider) => {
+      setProviderChecks((prev) => ({
+        ...prev,
+        [provider.slug]: {
+          status: "error",
+          message:
+            err instanceof ApiClientError || err instanceof Error
+              ? err.message
+              : "Échec du test du fournisseur OIDC.",
+        },
+      }));
     },
   });
 
@@ -379,6 +431,7 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {providers.map((p) => {
               const fullCallback = `${window.location.origin}${p.callback_path}`;
+              const check: ConnectionCheckState = providerChecks[p.slug] ?? { status: "untested" };
               return (
                 <div
                   key={p.id}
@@ -409,6 +462,7 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
                       <code className="font-mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
                         {p.slug}
                       </code>
+                      <ConnectionStatusBadge check={check} testId={`oidc-status-${p.slug}`} />
                       <span
                         className="cc-chip"
                         style={{
@@ -452,7 +506,16 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
                       )}
                     </div>
 
-                    <div style={{ display: "flex", gap: 6 }}>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="cc-btn"
+                        data-testid={`oidc-test-${p.slug}`}
+                        onClick={() => testMutation.mutate(p)}
+                        disabled={check.status === "testing" || saveMutation.isPending}
+                      >
+                        <PlugZap size={12} /> Tester
+                      </button>
                       <button
                         type="button"
                         className="cc-btn"
@@ -474,6 +537,7 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
                       </button>
                     </div>
                   </div>
+                  <ConnectionCheckDetail check={check} testId={`oidc-detail-${p.slug}`} />
 
                   <div
                     style={{
@@ -557,6 +621,7 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
         submitTestId="oidc-submit-btn"
         title={editingSlug ? `Modifier le fournisseur OIDC : ${editingSlug}` : "Ajouter un fournisseur OIDC"}
         saveLabel="Enregistrer"
+        savingLabel="Vérification…"
         saving={saveMutation.isPending}
         onSave={() => {
           setFormError(null);
@@ -666,16 +731,24 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
                     Supprimer le secret client stocké
                   </label>
                 )}
-                <label className="cc-wizard-field">
-                  <span>Scopes OIDC</span>
+                <div className="cc-wizard-field">
+                  <label htmlFor="oidc-scopes">Scopes OIDC</label>
                   <input
+                    id="oidc-scopes"
                     className="cc-input font-mono"
                     data-testid="oidc-scopes-input"
+                    aria-describedby="oidc-scopes-hint"
                     placeholder="openid profile email groups"
                     value={scopesText}
                     onChange={(e) => setScopesText(e.target.value)}
                   />
-                </label>
+                  <small id="oidc-scopes-hint" className="cc-wizard-hint">
+                    Requis : <code className="font-mono">openid</code> (ajouté automatiquement).
+                    Recommandés : <code className="font-mono">profile</code>,{" "}
+                    <code className="font-mono">email</code> et{" "}
+                    <code className="font-mono">groups</code> pour le mapping de rôles.
+                  </small>
+                </div>
               </>
             ),
           },

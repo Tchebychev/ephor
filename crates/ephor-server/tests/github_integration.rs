@@ -215,8 +215,12 @@ async fn stub_exchange_iat(
     let mut validation = Validation::new(Algorithm::RS256);
     validation.validate_aud = false;
     validation.set_issuer(&[guard.expected_app_iss.as_str()]);
-    let decoded = jsonwebtoken::decode::<Value>(jwt, decoding_key, &validation)
-        .expect("GitHub App RS256 JWT must validate cleanly against App public key");
+    let Ok(decoded) = jsonwebtoken::decode::<Value>(jwt, decoding_key, &validation) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "message": "A JSON web token could not be decoded" })),
+        );
+    };
 
     let iat = decoded.claims["iat"].as_i64().expect("iat claim");
     let exp = decoded.claims["exp"].as_i64().expect("exp claim");
@@ -2292,5 +2296,100 @@ async fn github_oidc_pr_isolation_get_scan_rejection_jwk_validation_and_multi_in
         .expect("upload inst B repo 42");
     assert_eq!(inst_b_up.status(), StatusCode::ACCEPTED);
 
+    server.shutdown().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn github_verify_connection_before_save_and_test_endpoint() {
+    let app_key = GeneratedRsaKey::generate();
+    let wrong_key = GeneratedRsaKey::generate();
+    let oidc_key = GeneratedRsaKey::generate();
+    let (stub_url, _stub, stub_handle) = spawn_github_stub(&app_key, &oidc_key, "k-verify").await;
+
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        outbound_ssrf_policy: test_loopback_policy(true),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        stub_handle.abort();
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login_as(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+    let url = format!("{base}/api/v1/organizations/default/integrations/github");
+
+    // 1. Wrong private key fails pre-save verification with 422 and zero DB/secret writes.
+    let bad = client
+        .post(&url)
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "name": "Wrong Key App",
+            "app_id": 123_456,
+            "installation_id": 7890,
+            "api_base_url": stub_url,
+            "private_key_pem": wrong_key.private_pem,
+            "oidc_audience": "https://ephor.corp.example",
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .expect("bad gh create");
+    assert_eq!(bad.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let inst_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM github_installations")
+        .fetch_one(server.pool())
+        .await
+        .unwrap();
+    let secret_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM encrypted_secrets")
+        .fetch_one(server.pool())
+        .await
+        .unwrap();
+    assert_eq!(inst_count, 0);
+    assert_eq!(secret_count, 0);
+
+    // 2. Valid key succeeds (201) and POST .../test returns ok: true.
+    let ok_resp = client
+        .post(&url)
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "name": "Verified GitHub App",
+            "app_id": 123_456,
+            "installation_id": 7890,
+            "api_base_url": stub_url,
+            "private_key_pem": app_key.private_pem,
+            "oidc_audience": "https://ephor.corp.example",
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .expect("good gh create");
+    assert_eq!(ok_resp.status(), StatusCode::CREATED);
+    let created: Value = ok_resp.json().await.expect("json");
+    let inst_id = created["id"].as_str().expect("id");
+
+    let test_resp: Value = client
+        .post(format!("{url}/{inst_id}/test"))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .send()
+        .await
+        .expect("test gh")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(test_resp["ok"], true, "test response: {test_resp}");
+
+    stub_handle.abort();
     server.shutdown().await;
 }

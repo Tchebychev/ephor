@@ -181,6 +181,16 @@ struct NoteBodyPayload<'a> {
     body: &'a str,
 }
 
+#[derive(Debug, Deserialize)]
+struct GitLabSelfTokenInfo {
+    #[serde(default)]
+    active: Option<bool>,
+    #[serde(default)]
+    revoked: Option<bool>,
+    #[serde(default)]
+    scopes: Vec<String>,
+}
+
 /// Authenticated GitLab REST API v4 client backed by [`OutboundHttpClient`].
 #[derive(Clone)]
 pub struct GitLabClient {
@@ -234,6 +244,77 @@ impl GitLabClient {
     pub fn with_conflict_retry_base_delay(mut self, delay: Duration) -> Self {
         self.conflict_retry_base_delay = delay;
         self
+    }
+
+    /// Verifies live connectivity, bot token authentication, required `api` scope (when exposed
+    /// by GitLab's `/api/v4/personal_access_tokens/self` endpoint), and project listing access.
+    pub async fn verify_connection(&self) -> Result<String, String> {
+        let token_self_url = format!("{}/api/v4/personal_access_tokens/self", self.base_url);
+        let token_resp = self
+            .send_authenticated(Method::GET, &token_self_url, None)
+            .await
+            .map_err(|err| format!("Connexion à GitLab impossible : {err}"))?;
+
+        let mut scope_confirmed = false;
+        match token_resp.status() {
+            s if s.is_success() => {
+                if let Ok(info) = token_resp.json::<GitLabSelfTokenInfo>().await {
+                    if info.revoked == Some(true) || info.active == Some(false) {
+                        return Err("Le jeton GitLab est inactif ou révoqué.".to_string());
+                    }
+                    if !info.scopes.is_empty() {
+                        if !info.scopes.iter().any(|sc| sc == "api") {
+                            let found = info.scopes.join(", ");
+                            return Err(format!(
+                                "Scope GitLab « api » manquant sur ce jeton (scopes détectés : {found}). Le scope « api » est requis pour publier les Commit Statuses et les notes de Merge Request."
+                            ));
+                        }
+                        scope_confirmed = true;
+                    }
+                }
+            }
+            StatusCode::UNAUTHORIZED => {
+                return Err(
+                    "Authentification GitLab refusée (HTTP 401) : vérifiez le jeton du bot."
+                        .to_string(),
+                );
+            }
+            StatusCode::FORBIDDEN => {
+                return Err(
+                    "Accès refusé par GitLab (HTTP 403) : vérifiez les permissions du jeton."
+                        .to_string(),
+                );
+            }
+            StatusCode::NOT_FOUND => {
+                // Older GitLab instances (< 16.0) do not expose /personal_access_tokens/self;
+                // fall back to probing /api/v4/projects below.
+            }
+            other => {
+                let err = extract_api_error(token_resp).await;
+                return Err(format!(
+                    "Erreur API GitLab (HTTP {}) : {err}",
+                    other.as_u16()
+                ));
+            }
+        }
+
+        let projects = self
+            .list_projects(None, 1, 1)
+            .await
+            .map_err(|err| format!("Échec de l’accès aux projets GitLab : {err}"))?;
+
+        if scope_confirmed {
+            if projects.is_empty() {
+                Ok("Connexion GitLab vérifiée (scope « api » confirmé ; aucun projet membre trouvé pour ce bot).".to_string())
+            } else {
+                Ok(
+                    "Connexion GitLab vérifiée (scope « api » et accès aux projets confirmés)."
+                        .to_string(),
+                )
+            }
+        } else {
+            Ok("Connexion GitLab et accès aux projets vérifiés.".to_string())
+        }
     }
 
     /// Lists GitLab projects accessible to the bot token (`GET /api/v4/projects`).

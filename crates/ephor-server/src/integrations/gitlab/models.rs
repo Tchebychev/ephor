@@ -203,6 +203,9 @@ pub struct CreateGitLabConnectionRequest {
     /// Default setting for posting MR notes on linked projects (defaults to `true`).
     #[serde(default = "default_true")]
     pub mr_note_enabled_default: bool,
+    /// When `true`, verifies live GitLab connectivity and token scope before saving.
+    #[serde(default)]
+    pub verify_connection: bool,
 }
 
 impl fmt::Debug for CreateGitLabConnectionRequest {
@@ -223,11 +226,13 @@ impl fmt::Debug for CreateGitLabConnectionRequest {
             .field("auto_provision_enabled", &self.auto_provision_enabled)
             .field("allowed_namespace_ids", &self.allowed_namespace_ids)
             .field("mr_note_enabled_default", &self.mr_note_enabled_default)
+            .field("verify_connection", &self.verify_connection)
             .finish()
     }
 }
 
 /// Request payload for `PUT /api/v1/organizations/{org}/integrations/gitlab/{id}`.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Default, Deserialize, ToSchema)]
 pub struct UpdateGitLabConnectionRequest {
     /// Updated display name.
@@ -275,6 +280,9 @@ pub struct UpdateGitLabConnectionRequest {
     /// Updated default MR note toggle.
     #[serde(default)]
     pub mr_note_enabled_default: Option<bool>,
+    /// When `true`, verifies live GitLab connectivity and token scope before saving.
+    #[serde(default)]
+    pub verify_connection: bool,
 }
 
 impl fmt::Debug for UpdateGitLabConnectionRequest {
@@ -301,6 +309,7 @@ impl fmt::Debug for UpdateGitLabConnectionRequest {
             .field("auto_provision_enabled", &self.auto_provision_enabled)
             .field("allowed_namespace_ids", &self.allowed_namespace_ids)
             .field("mr_note_enabled_default", &self.mr_note_enabled_default)
+            .field("verify_connection", &self.verify_connection)
             .finish()
     }
 }

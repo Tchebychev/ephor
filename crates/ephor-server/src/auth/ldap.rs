@@ -731,31 +731,62 @@ pub async fn test_ldap_connection(
     test_ldap_connection_with_extra_ca(pool, record, keyring, None, &[]).await
 }
 
-/// Tests live connectivity, TLS verification (`LDAPS`/`StartTLS`) including global
-/// `EPHOR_EXTRA_CA_CERTS`, service bind, and base DN reachability for an LDAP provider.
-pub async fn test_ldap_connection_with_extra_ca(
-    pool: &PgPool,
-    record: &LdapProviderRecord,
-    keyring: &KeyRing,
-    extra_ca_certs_path: Option<&Path>,
-    extra_ca_certs_pem: &[Vec<u8>],
-) -> ApiResult<LdapTestConnectionResponse> {
-    let tls_mode = record.parsed_tls_mode()?;
+/// Input parameters for live pre-save or saved LDAP connectivity verification.
+pub struct LdapConnectionTestParams<'a> {
+    /// Directory URL (`ldaps://...` or `ldap://...`).
+    pub url: &'a str,
+    /// Enforced TLS mode (`ldaps`, `starttls`, or `insecure_dev_only`).
+    pub tls_mode: LdapTlsMode,
+    /// Optional per-provider custom PEM CA certificate bundle.
+    pub ca_cert_pem: Option<&'a str>,
+    /// Service account bind DN.
+    pub bind_dn: &'a str,
+    /// Service account bind password (zeroized on drop).
+    pub bind_password: Zeroizing<String>,
+    /// User search base DN probed via a bounded `Scope::Base` search.
+    pub user_base_dn: &'a str,
+    /// Optional global CA bundle file path (`EPHOR_EXTRA_CA_CERTS`).
+    pub extra_ca_certs_path: Option<&'a Path>,
+    /// Optional global in-memory CA PEM bundles.
+    pub extra_ca_certs_pem: &'a [Vec<u8>],
+}
+
+impl fmt::Debug for LdapConnectionTestParams<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LdapConnectionTestParams")
+            .field("url", &self.url)
+            .field("tls_mode", &self.tls_mode)
+            .field("has_ca_cert_pem", &self.ca_cert_pem.is_some())
+            .field("bind_dn", &self.bind_dn)
+            .field("bind_password", &"[REDACTED]")
+            .field("user_base_dn", &self.user_base_dn)
+            .finish()
+    }
+}
+
+/// Tests live connectivity, TLS verification (`LDAPS`/`StartTLS`), service bind, and base DN
+/// reachability from unsaved or loaded parameters without writing to PostgreSQL.
+pub async fn test_ldap_connection_params(
+    params: LdapConnectionTestParams<'_>,
+) -> LdapTestConnectionResponse {
+    let tls_mode = params.tls_mode;
     let started = Instant::now();
 
     let result = async {
-        let mut ldap = connect_and_service_bind(
-            pool,
-            record,
-            keyring,
-            extra_ca_certs_path,
-            extra_ca_certs_pem,
+        let mut ldap = connect_and_service_bind_params(
+            params.url,
+            tls_mode,
+            params.ca_cert_pem,
+            params.bind_dn,
+            params.bind_password,
+            params.extra_ca_certs_path,
+            params.extra_ca_certs_pem,
         )
         .await?;
         let probe = ldap
             .with_search_options(SearchOptions::new().sizelimit(1).timelimit(5))
             .search(
-                &record.user_base_dn,
+                params.user_base_dn,
                 Scope::Base,
                 "(objectClass=*)",
                 vec!["dn"],
@@ -763,8 +794,6 @@ pub async fn test_ldap_connection_with_extra_ca(
             .await
             .map_err(|err| format!("base DN probe failed: {err}"))?;
         let _ = ldap.unbind().await;
-        // Accept rc=0 (success), rc=4 (sizeLimitExceeded), or rc=32 (noSuchObject when base DN
-        // is an OU container not returned as an entry) after authenticated bind succeeded.
         if !matches!(probe.1.rc, 0 | 4 | 32) {
             return Err(format!(
                 "base DN search returned LDAP result code {}",
@@ -782,19 +811,81 @@ pub async fn test_ldap_connection_with_extra_ca(
     let latency_ms = started.elapsed().as_millis() as u64;
 
     match result {
-        Ok(message) => Ok(LdapTestConnectionResponse {
+        Ok(message) => LdapTestConnectionResponse {
             ok: true,
             message,
             latency_ms,
             tls_mode,
-        }),
-        Err(message) => Ok(LdapTestConnectionResponse {
+        },
+        Err(message) => LdapTestConnectionResponse {
             ok: false,
             message,
             latency_ms,
             tls_mode,
-        }),
+        },
     }
+}
+
+/// Tests live connectivity, TLS verification (`LDAPS`/`StartTLS`) including global
+/// `EPHOR_EXTRA_CA_CERTS`, service bind, and base DN reachability for an LDAP provider.
+pub async fn test_ldap_connection_with_extra_ca(
+    pool: &PgPool,
+    record: &LdapProviderRecord,
+    keyring: &KeyRing,
+    extra_ca_certs_path: Option<&Path>,
+    extra_ca_certs_pem: &[Vec<u8>],
+) -> ApiResult<LdapTestConnectionResponse> {
+    let tls_mode = record.parsed_tls_mode()?;
+    let secret_bytes = match load_encrypted_secret(
+        pool,
+        keyring,
+        record.organization_id,
+        LDAP_BIND_PASSWORD_PURPOSE,
+        record.bind_password_secret_id,
+    )
+    .await
+    {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => {
+            return Ok(LdapTestConnectionResponse {
+                ok: false,
+                message: "LDAP service bind password secret not found".to_string(),
+                latency_ms: 0,
+                tls_mode,
+            });
+        }
+        Err(err) => {
+            return Ok(LdapTestConnectionResponse {
+                ok: false,
+                message: format!("failed to decrypt LDAP service bind password: {err}"),
+                latency_ms: 0,
+                tls_mode,
+            });
+        }
+    };
+    let bind_password = match String::from_utf8(secret_bytes.to_vec()) {
+        Ok(pwd) => Zeroizing::new(pwd),
+        Err(_) => {
+            return Ok(LdapTestConnectionResponse {
+                ok: false,
+                message: "stored LDAP bind password is not valid UTF-8".to_string(),
+                latency_ms: 0,
+                tls_mode,
+            });
+        }
+    };
+
+    Ok(test_ldap_connection_params(LdapConnectionTestParams {
+        url: &record.url,
+        tls_mode,
+        ca_cert_pem: record.ca_cert_pem.as_deref(),
+        bind_dn: &record.bind_dn,
+        bind_password,
+        user_base_dn: &record.user_base_dn,
+        extra_ca_certs_path,
+        extra_ca_certs_pem,
+    })
+    .await)
 }
 
 async fn connect_and_service_bind(
@@ -805,8 +896,6 @@ async fn connect_and_service_bind(
     extra_ca_certs_pem: &[Vec<u8>],
 ) -> Result<Ldap, String> {
     let tls_mode = record.parsed_tls_mode().map_err(|err| err.message)?;
-    let url = validate_ldap_url_and_tls(&record.url, tls_mode).map_err(|err| err.message)?;
-
     let secret_bytes = load_encrypted_secret(
         pool,
         keyring,
@@ -823,11 +912,34 @@ async fn connect_and_service_bind(
             .map_err(|_| "stored LDAP bind password is not valid UTF-8".to_string())?,
     );
 
+    connect_and_service_bind_params(
+        &record.url,
+        tls_mode,
+        record.ca_cert_pem.as_deref(),
+        &record.bind_dn,
+        bind_password,
+        extra_ca_certs_path,
+        extra_ca_certs_pem,
+    )
+    .await
+}
+
+async fn connect_and_service_bind_params(
+    raw_url: &str,
+    tls_mode: LdapTlsMode,
+    ca_cert_pem: Option<&str>,
+    bind_dn: &str,
+    bind_password: Zeroizing<String>,
+    extra_ca_certs_path: Option<&Path>,
+    extra_ca_certs_pem: &[Vec<u8>],
+) -> Result<Ldap, String> {
+    let url = validate_ldap_url_and_tls(raw_url, tls_mode).map_err(|err| err.message)?;
+
     let mut settings = LdapConnSettings::new().set_conn_timeout(DEFAULT_LDAP_CONNECT_TIMEOUT);
     match tls_mode {
         LdapTlsMode::Ldaps => {
             let tls_cfg = build_rustls_client_config_with_extra_ca(
-                record.ca_cert_pem.as_deref(),
+                ca_cert_pem,
                 extra_ca_certs_path,
                 extra_ca_certs_pem,
             )
@@ -836,7 +948,7 @@ async fn connect_and_service_bind(
         }
         LdapTlsMode::Starttls => {
             let tls_cfg = build_rustls_client_config_with_extra_ca(
-                record.ca_cert_pem.as_deref(),
+                ca_cert_pem,
                 extra_ca_certs_path,
                 extra_ca_certs_pem,
             )
@@ -854,7 +966,7 @@ async fn connect_and_service_bind(
     ldap3::drive!(conn);
 
     let bind_res = ldap
-        .simple_bind(&record.bind_dn, &bind_password)
+        .simple_bind(bind_dn, &bind_password)
         .await
         .map_err(|err| format!("LDAP service bind request failed: {err}"))?;
     drop(bind_password);

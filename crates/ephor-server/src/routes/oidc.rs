@@ -23,9 +23,10 @@ use crate::audit::{self, AuditEvent};
 use crate::auth::oidc::{
     decrypt_pkce_verifier, encrypt_pkce_verifier, extract_groups_from_claims,
     fetch_discovery_metadata, normalize_groups_claim, normalize_scopes, parse_scopes_string,
-    sanitize_redirect_to, validate_group_mappings, validate_pinned_jwks, verify_id_token,
-    DynamicOidcClient, GroupMappingRule, OidcAuthProvider, OidcProviderResponse, OidcProviderRow,
-    OutboundOidcHttpClient, PublicAuthProvider, OIDC_AUTH_STATE_TTL, OIDC_CLIENT_SECRET_PURPOSE,
+    sanitize_redirect_to, test_oidc_provider_connection, validate_group_mappings,
+    validate_pinned_jwks, verify_id_token, DynamicOidcClient, GroupMappingRule, OidcAuthProvider,
+    OidcProviderResponse, OidcProviderRow, OutboundOidcHttpClient, PublicAuthProvider,
+    OIDC_AUTH_STATE_TTL, OIDC_CLIENT_SECRET_PURPOSE,
 };
 use crate::auth::session::{
     build_session_cookie_header, create_session, generate_random_token, sha256_hex,
@@ -39,6 +40,7 @@ use crate::db;
 use crate::error::{ApiError, ApiErrorBody, ApiResult};
 use crate::middleware::SessionUser;
 use crate::rbac::{require_org_role, RbacRole};
+use crate::routes::ConnectionTestResponse;
 use crate::state::AppState;
 
 const fn default_enabled_true() -> bool {
@@ -74,6 +76,9 @@ pub struct CreateOidcProviderRequest {
     /// Whether this provider is active (defaults to `true`).
     #[serde(default = "default_enabled_true")]
     pub enabled: bool,
+    /// When `true`, verifies live OIDC Discovery and JWKS before saving.
+    #[serde(default)]
+    pub verify_connection: bool,
 }
 
 impl fmt::Debug for CreateOidcProviderRequest {
@@ -92,6 +97,7 @@ impl fmt::Debug for CreateOidcProviderRequest {
             .field("pinned_jwks_json", &self.pinned_jwks_json.is_some())
             .field("group_mappings_count", &self.group_mappings.len())
             .field("enabled", &self.enabled)
+            .field("verify_connection", &self.verify_connection)
             .finish()
     }
 }
@@ -132,6 +138,9 @@ pub struct UpdateOidcProviderRequest {
     /// Enable or disable this OIDC provider.
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// When `true`, verifies live OIDC Discovery and JWKS before saving.
+    #[serde(default)]
+    pub verify_connection: bool,
 }
 
 impl fmt::Debug for UpdateOidcProviderRequest {
@@ -151,6 +160,7 @@ impl fmt::Debug for UpdateOidcProviderRequest {
             .field("clear_pinned_jwks", &self.clear_pinned_jwks)
             .field("group_mappings_provided", &self.group_mappings.is_some())
             .field("enabled", &self.enabled)
+            .field("verify_connection", &self.verify_connection)
             .finish()
     }
 }
@@ -341,6 +351,7 @@ pub async fn get_oidc_provider(
         (status = 503, description = "Encryption key ring not configured", body = ApiErrorBody),
     )
 )]
+#[allow(clippy::too_many_lines)]
 pub async fn create_oidc_provider(
     State(state): State<AppState>,
     SessionUser(session): SessionUser,
@@ -361,6 +372,16 @@ pub async fn create_oidc_provider(
 
     if let Some(ref jwks) = payload.pinned_jwks_json {
         let _ = validate_pinned_jwks(jwks)?;
+    }
+
+    if payload.verify_connection {
+        test_oidc_provider_connection(
+            &state.outbound_http,
+            &issuer_url,
+            payload.pinned_jwks_json.as_ref(),
+        )
+        .await
+        .map_err(ApiError::connection_check_failed)?;
     }
 
     let client_secret_trimmed = payload
@@ -517,6 +538,12 @@ pub async fn update_oidc_provider(
     };
     let enabled = payload.enabled.unwrap_or(existing.enabled);
 
+    if payload.verify_connection {
+        test_oidc_provider_connection(&state.outbound_http, &issuer_url, pinned_jwks_json.as_ref())
+            .await
+            .map_err(ApiError::connection_check_failed)?;
+    }
+
     let new_secret_plain = payload
         .client_secret
         .as_deref()
@@ -634,6 +661,76 @@ pub async fn update_oidc_provider(
     .await;
 
     Ok(Json(updated.into_response()?))
+}
+
+/// Tests live OIDC Discovery and JWKS resolution for a saved OIDC provider (`Admin` only, audited).
+#[utoipa::path(
+    post,
+    path = "/api/v1/organizations/{org}/auth/oidc/{provider}/test",
+    tag = "auth",
+    params(
+        ("org" = String, Path, description = "Organization slug or UUID"),
+        ("provider" = String, Path, description = "OIDC provider slug or UUID"),
+    ),
+    responses(
+        (status = 200, description = "OIDC provider connectivity test result", body = ConnectionTestResponse),
+        (status = 403, description = "Requires Admin role", body = ApiErrorBody),
+        (status = 404, description = "OIDC provider not found", body = ApiErrorBody),
+    )
+)]
+pub async fn test_oidc_provider(
+    State(state): State<AppState>,
+    SessionUser(session): SessionUser,
+    Path((org_ref, provider_ref)): Path<(String, String)>,
+) -> ApiResult<Json<ConnectionTestResponse>> {
+    let org = db::find_organization(&state.pool, &org_ref).await?;
+    require_org_role(&state.pool, session.user.id, org.id, RbacRole::Admin).await?;
+    let existing = find_oidc_provider(&state.pool, org.id, &provider_ref).await?;
+
+    let started = std::time::Instant::now();
+    let result = test_oidc_provider_connection(
+        &state.outbound_http,
+        &existing.issuer_url,
+        existing.pinned_jwks_json.as_ref(),
+    )
+    .await;
+    #[allow(clippy::cast_possible_truncation)]
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    let outcome = match result {
+        Ok(message) => ConnectionTestResponse {
+            ok: true,
+            message,
+            latency_ms,
+        },
+        Err(message) => ConnectionTestResponse {
+            ok: false,
+            message,
+            latency_ms,
+        },
+    };
+
+    let target_id = existing.id.to_string();
+    let _ = audit::record_event(
+        &state.pool,
+        AuditEvent {
+            organization_id: org.id,
+            actor_user_id: Some(session.user.id),
+            actor_label: &session.user.email,
+            action: "oidc_provider.tested",
+            target_type: "oidc_provider",
+            target_id: Some(&target_id),
+            metadata: json!({
+                "slug": existing.slug,
+                "issuer_url": existing.issuer_url,
+                "ok": outcome.ok,
+                "latency_ms": outcome.latency_ms,
+            }),
+        },
+    )
+    .await;
+
+    Ok(Json(outcome))
 }
 
 /// Deletes an OIDC SSO provider and its encrypted `client_secret` (`Admin` only).
