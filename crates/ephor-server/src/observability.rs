@@ -605,6 +605,47 @@ fn escape_label_value(raw: &str) -> String {
     escaped
 }
 
+fn render_integration_health_metrics(
+    metrics: &[crate::integration_health::IntegrationHealthMetrics],
+) -> String {
+    let mut out = String::new();
+    out.push_str("# HELP ephor_integration_up Whether every configured connection for a provider is healthy or has at most one consecutive failure.\n");
+    out.push_str("# TYPE ephor_integration_up gauge\n");
+    for metric in metrics {
+        let _ = writeln!(
+            out,
+            "ephor_integration_up{{provider=\"{}\"}} {}",
+            escape_label_value(&metric.provider),
+            u8::from(metric.up),
+        );
+    }
+
+    out.push_str("# HELP ephor_integration_last_success_timestamp_seconds Oldest latest successful check or delivery across provider connections; 0 means at least one has no success.\n");
+    out.push_str("# TYPE ephor_integration_last_success_timestamp_seconds gauge\n");
+    for metric in metrics {
+        let _ = writeln!(
+            out,
+            "ephor_integration_last_success_timestamp_seconds{{provider=\"{}\"}} {}",
+            escape_label_value(&metric.provider),
+            metric.last_success_timestamp_seconds,
+        );
+    }
+
+    out.push_str("# HELP ephor_integration_connections Number of configured connections by provider and health status.\n");
+    out.push_str("# TYPE ephor_integration_connections gauge\n");
+    for metric in metrics {
+        for (status, count) in &metric.status_counts {
+            let _ = writeln!(
+                out,
+                "ephor_integration_connections{{provider=\"{}\",status=\"{}\"}} {count}",
+                escape_label_value(&metric.provider),
+                escape_label_value(status),
+            );
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone)]
 struct MetricsRouterState {
     pool: PgPool,
@@ -689,8 +730,24 @@ async fn metrics_handler(State(state): State<MetricsRouterState>) -> Response {
     let pool_idle = state.pool.num_idle();
     let queue = query_queue_depth(&state.pool).await;
     let scan_jobs = query_scan_jobs_depth(&state.pool).await;
+    let integration_health =
+        match crate::integration_health::load_integration_health_metrics(&state.pool).await {
+            Ok(metrics) => metrics,
+            Err(err) => {
+                tracing::error!(error = %err, "failed to collect integration health metrics");
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [(
+                        CONTENT_TYPE,
+                        HeaderValue::from_static("text/plain; charset=utf-8"),
+                    )],
+                    "integration health metrics unavailable",
+                )
+                    .into_response();
+            }
+        };
 
-    let body = state.registry.render_text_with_scan_jobs(
+    let mut body = state.registry.render_text_with_scan_jobs(
         pool_connections,
         pool_idle,
         queue.pending,
@@ -699,6 +756,7 @@ async fn metrics_handler(State(state): State<MetricsRouterState>) -> Response {
         scan_jobs.queued,
         scan_jobs.running,
     );
+    body.push_str(&render_integration_health_metrics(&integration_health));
 
     (
         StatusCode::OK,

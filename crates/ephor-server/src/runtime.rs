@@ -12,6 +12,7 @@ use crate::config::{Role, ServerConfig};
 use crate::crypto::{self, KeyRing, RotateStats};
 use crate::db;
 use crate::error::ServerResult;
+use crate::integration_health::run_periodic_integration_health_checks;
 use crate::integrations::github::GitHubRuntime;
 use crate::observability::{global_metrics, serve_metrics_on_listener};
 use crate::scanner::{runner::run_scanner_loop, ScannerContext};
@@ -117,7 +118,15 @@ pub async fn run_server(
             serve_http(config.bind, state, shutdown.clone()).await
         }
         Role::Worker => {
-            worker::run_worker_loop(pool.clone(), registry, worker_cfg, shutdown.clone()).await
+            run_worker_with_health_checks(
+                &config,
+                pool.clone(),
+                default_org,
+                registry,
+                worker_cfg,
+                shutdown.clone(),
+            )
+            .await
         }
         Role::Scanner => {
             let github_runtime = GitHubRuntime::from_server_config(&config)?;
@@ -161,6 +170,54 @@ pub async fn run_server(
 
     pool.close().await;
     run_result.and(metrics_result)
+}
+
+async fn run_worker_with_health_checks(
+    config: &ServerConfig,
+    pool: sqlx::PgPool,
+    default_organization: crate::db::Organization,
+    registry: Arc<JobRegistry>,
+    worker_config: WorkerConfig,
+    shutdown: CancellationToken,
+) -> ServerResult<()> {
+    let health_state = AppState::try_from_config(config, pool.clone(), default_organization)?;
+    let worker_pool = pool;
+    let worker_shutdown = shutdown.clone();
+    let mut worker_task = tokio::spawn(async move {
+        worker::run_worker_loop(worker_pool, registry, worker_config, worker_shutdown).await
+    });
+
+    let health_shutdown = shutdown.clone();
+    let mut health_task = tokio::spawn(async move {
+        run_periodic_integration_health_checks(health_state, health_shutdown).await
+    });
+
+    let (worker_result, health_result) = tokio::select! {
+        result = &mut worker_task => {
+            shutdown.cancel();
+            let health_result = (&mut health_task).await;
+            (result, health_result)
+        }
+        result = &mut health_task => {
+            shutdown.cancel();
+            let worker_result = (&mut worker_task).await;
+            (worker_result, result)
+        }
+    };
+
+    let worker_result = worker_result.map_err(|err| {
+        crate::error::ServerError::Io(std::io::Error::other(format!(
+            "worker task panicked: {err}"
+        )))
+    })?;
+    let health_result = health_result.map_err(|err| {
+        crate::error::ServerError::Io(std::io::Error::other(format!(
+            "integration health task panicked: {err}"
+        )))
+    })?;
+
+    worker_result?;
+    health_result
 }
 
 async fn spawn_metrics_listener(
@@ -207,6 +264,17 @@ async fn run_all_roles(
     let bound_addr = listener.local_addr()?;
     tracing::info!(%bound_addr, "HTTP API listening");
 
+    let health_state = state.clone();
+    let health_shutdown = shutdown.clone();
+    let health_task = tokio::spawn(async move {
+        let result =
+            run_periodic_integration_health_checks(health_state, health_shutdown.clone()).await;
+        if result.is_err() {
+            health_shutdown.cancel();
+        }
+        result
+    });
+
     let api_shutdown = shutdown.clone();
     let api_task = tokio::spawn(async move {
         let res = serve_http_on_listener(listener, state, api_shutdown.clone()).await;
@@ -252,7 +320,12 @@ async fn run_all_roles(
     } else {
         Ok(())
     };
-    api_res.and(worker_res).and(scanner_res)
+    let health_res = health_task.await.map_err(|err| {
+        crate::error::ServerError::Io(std::io::Error::other(format!(
+            "integration health task panicked: {err}"
+        )))
+    })?;
+    api_res.and(worker_res).and(scanner_res).and(health_res)
 }
 
 async fn serve_http(

@@ -2,13 +2,14 @@
 
 use axum::extract::{Path, State};
 use axum::Json;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::db;
 use crate::error::{ApiError, ApiErrorBody, ApiResult};
+use crate::integration_health::{derive_webhook_health_status, effective_active_health_status};
 use crate::middleware::SessionUser;
 use crate::rbac::{effective_org_role, RbacRole};
 use crate::state::AppState;
@@ -21,7 +22,7 @@ pub enum IntegrationHealthProvider {
     Github,
     /// GitLab.com or self-managed GitLab connection.
     Gitlab,
-    /// OpenID Connect identity provider.
+    /// `OpenID` Connect identity provider.
     Oidc,
     /// LDAP or Active Directory provider.
     Ldap,
@@ -69,7 +70,17 @@ pub enum IntegrationHealthStatus {
 }
 
 impl IntegrationHealthStatus {
-    fn parse(value: &str) -> ApiResult<Self> {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Healthy => "healthy",
+            Self::Degraded => "degraded",
+            Self::Failing => "failing",
+            Self::Stale => "stale",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> ApiResult<Self> {
         match value {
             "unknown" => Ok(Self::Unknown),
             "healthy" => Ok(Self::Healthy),
@@ -148,7 +159,30 @@ pub async fn list_integration_health(
         ));
     };
     let include_admin_only = role == RbacRole::Admin;
+    let now = Utc::now();
+    let mut health =
+        load_active_integration_health(&state.pool, org.id, include_admin_only, now).await?;
+    if include_admin_only {
+        health.extend(load_webhook_health(&state.pool, org.id, now).await?);
+    }
 
+    health.sort_by(|left, right| {
+        left.provider
+            .as_str()
+            .cmp(right.provider.as_str())
+            .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| left.integration_id.cmp(&right.integration_id))
+    });
+
+    Ok(Json(health))
+}
+
+async fn load_active_integration_health(
+    pool: &sqlx::PgPool,
+    organization_id: Uuid,
+    include_admin_only: bool,
+    now: DateTime<Utc>,
+) -> ApiResult<Vec<IntegrationHealthResponse>> {
     let rows: Vec<IntegrationHealthRow> = sqlx::query_as(
         "WITH configured AS (
              SELECT 'github'::text AS provider, id AS integration_id,
@@ -175,29 +209,26 @@ pub async fn list_integration_health(
                 COALESCE(h.consecutive_failures, 0) AS consecutive_failures
          FROM configured c
          LEFT JOIN integration_health_checks h
-           ON h.provider = c.provider AND h.integration_id = c.integration_id
+           ON h.provider = c.provider
+          AND h.integration_id = c.integration_id
+          AND h.source_updated_at = c.updated_at
          WHERE c.organization_id = $1
            AND ($2::boolean OR c.provider IN ('github', 'gitlab'))
          ORDER BY c.provider ASC, c.name ASC, c.integration_id ASC",
     )
-    .bind(org.id)
+    .bind(organization_id)
     .bind(include_admin_only)
-    .fetch_all(&state.pool)
+    .fetch_all(pool)
     .await?;
 
-    let now = Utc::now();
-    let mut health = rows
-        .into_iter()
+    rows.into_iter()
         .map(|row| {
             let provider = IntegrationHealthProvider::parse(&row.provider)?;
-            let mut status = IntegrationHealthStatus::parse(&row.status)?;
-            if status != IntegrationHealthStatus::Failing
-                && row
-                    .last_checked_at
-                    .is_some_and(|checked_at| checked_at < now - ChronoDuration::hours(3))
-            {
-                status = IntegrationHealthStatus::Stale;
-            }
+            let status = effective_active_health_status(
+                IntegrationHealthStatus::parse(&row.status)?,
+                row.last_checked_at,
+                now,
+            );
 
             Ok(IntegrationHealthResponse {
                 provider,
@@ -209,67 +240,65 @@ pub async fn list_integration_health(
                 consecutive_failures: row.consecutive_failures,
             })
         })
-        .collect::<ApiResult<Vec<_>>>()?;
+        .collect()
+}
 
-    if include_admin_only {
-        let webhooks: Vec<WebhookHealthRow> = sqlx::query_as(
-            "SELECT w.id AS integration_id,
-                    w.name,
-                    activity.last_attempt_at,
-                    activity.last_success_at,
-                    latest.status AS latest_status,
-                    previous.status AS previous_status
-             FROM outbound_webhooks w
-             LEFT JOIN LATERAL (
-                 SELECT MAX(created_at) AS last_attempt_at,
-                        MAX(delivered_at) AS last_success_at
-                 FROM webhook_deliveries
-                 WHERE webhook_id = w.id
-             ) activity ON TRUE
-             LEFT JOIN LATERAL (
-                 SELECT status
-                 FROM webhook_deliveries
-                 WHERE webhook_id = w.id AND status IN ('delivered', 'dead_letter')
-                 ORDER BY created_at DESC, id DESC
-                 LIMIT 1
-             ) latest ON TRUE
-             LEFT JOIN LATERAL (
-                 SELECT status
-                 FROM webhook_deliveries
-                 WHERE webhook_id = w.id AND status IN ('delivered', 'dead_letter')
-                 ORDER BY created_at DESC, id DESC
-                 LIMIT 1 OFFSET 1
-             ) previous ON TRUE
-             WHERE w.organization_id = $1 AND w.enabled = TRUE
-             ORDER BY w.name ASC, w.id ASC",
-        )
-        .bind(org.id)
-        .fetch_all(&state.pool)
-        .await?;
+async fn load_webhook_health(
+    pool: &sqlx::PgPool,
+    organization_id: Uuid,
+    now: DateTime<Utc>,
+) -> ApiResult<Vec<IntegrationHealthResponse>> {
+    // Legacy rows use their delivery record time until a real attempt has populated this field.
+    let rows: Vec<WebhookHealthRow> = sqlx::query_as(
+        "SELECT w.id AS integration_id,
+                w.name,
+                activity.last_attempt_at,
+                activity.last_success_at,
+                latest.status AS latest_status,
+                previous.status AS previous_status
+         FROM outbound_webhooks w
+         LEFT JOIN LATERAL (
+             SELECT GREATEST(
+                        MAX(last_attempt_at),
+                        MAX(COALESCE(delivered_at, created_at)) FILTER (
+                            WHERE last_attempt_at IS NULL
+                              AND (attempt_count > 0 OR status = 'dead_letter')
+                        )
+                    ) AS last_attempt_at,
+                    MAX(delivered_at) AS last_success_at
+             FROM webhook_deliveries
+             WHERE webhook_id = w.id
+         ) activity ON TRUE
+         LEFT JOIN LATERAL (
+             SELECT status
+             FROM webhook_deliveries
+             WHERE webhook_id = w.id AND status IN ('delivered', 'dead_letter')
+             ORDER BY created_at DESC, id DESC
+             LIMIT 1
+         ) latest ON TRUE
+         LEFT JOIN LATERAL (
+             SELECT status
+             FROM webhook_deliveries
+             WHERE webhook_id = w.id AND status IN ('delivered', 'dead_letter')
+             ORDER BY created_at DESC, id DESC
+             LIMIT 1 OFFSET 1
+         ) previous ON TRUE
+         WHERE w.organization_id = $1 AND w.enabled = TRUE
+         ORDER BY w.name ASC, w.id ASC",
+    )
+    .bind(organization_id)
+    .fetch_all(pool)
+    .await?;
 
-        health.extend(webhooks.into_iter().map(|row| {
-            let consecutive_failures = if row.latest_status.as_deref() == Some("dead_letter") {
-                if row.previous_status.as_deref() == Some("dead_letter") {
-                    2
-                } else {
-                    1
-                }
-            } else {
-                0
-            };
-            let status = if row
-                .last_attempt_at
-                .is_some_and(|attempted_at| attempted_at < now - ChronoDuration::days(7))
-            {
-                IntegrationHealthStatus::Stale
-            } else {
-                match (row.latest_status.as_deref(), consecutive_failures) {
-                    (Some("dead_letter"), 1) => IntegrationHealthStatus::Degraded,
-                    (Some("dead_letter"), _) => IntegrationHealthStatus::Failing,
-                    (Some("delivered"), _) => IntegrationHealthStatus::Healthy,
-                    _ => IntegrationHealthStatus::Unknown,
-                }
-            };
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let (status, consecutive_failures) = derive_webhook_health_status(
+                row.last_attempt_at,
+                row.latest_status.as_deref(),
+                row.previous_status.as_deref(),
+                now,
+            );
 
             IntegrationHealthResponse {
                 provider: IntegrationHealthProvider::Webhook,
@@ -280,16 +309,6 @@ pub async fn list_integration_health(
                 last_success_at: row.last_success_at,
                 consecutive_failures,
             }
-        }));
-    }
-
-    health.sort_by(|left, right| {
-        left.provider
-            .as_str()
-            .cmp(right.provider.as_str())
-            .then_with(|| left.name.cmp(&right.name))
-            .then_with(|| left.integration_id.cmp(&right.integration_id))
-    });
-
-    Ok(Json(health))
+        })
+        .collect())
 }

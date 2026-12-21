@@ -13,6 +13,7 @@ pub mod db;
 pub mod error;
 pub mod git_refs;
 pub mod ingestion;
+pub(crate) mod integration_health;
 pub mod integrations;
 pub mod middleware;
 pub mod net;

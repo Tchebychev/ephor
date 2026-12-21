@@ -158,24 +158,13 @@ fn api_v1_router() -> Router<AppState> {
             get(routes::projects::list_scanned_references),
         )
         .merge(scan_jobs_router())
+        .merge(tokens_router())
         .route(
             "/api/v1/organizations/{org}/projects/{project}/members/{user_id}",
             put(routes::projects::upsert_project_member)
                 .delete(routes::projects::remove_project_member),
         )
-        .route(
-            "/api/v1/organizations/{org}/tokens",
-            get(routes::tokens::list_api_tokens).post(routes::tokens::create_api_token),
-        )
-        .route(
-            "/api/v1/organizations/{org}/integrations/health",
-            get(routes::integration_health::list_integration_health),
-        )
-        .route(
-            "/api/v1/organizations/{org}/tokens/{token_id}",
-            delete(routes::tokens::revoke_api_token),
-        )
-        .route("/api/v1/tokens/self", get(routes::tokens::token_self))
+        .merge(integration_health_router())
         .route(
             "/api/v1/organizations/{org}/audit-logs",
             get(routes::audit::list_audit_logs),
@@ -249,6 +238,26 @@ fn webhooks_router() -> Router<AppState> {
             "/api/v1/organizations/{org}/webhooks/{id}/deliveries/{delivery_id}/replay",
             post(routes::webhooks::replay_webhook_delivery),
         )
+}
+
+fn integration_health_router() -> Router<AppState> {
+    Router::new().route(
+        "/api/v1/organizations/{org}/integrations/health",
+        get(routes::integration_health::list_integration_health),
+    )
+}
+
+fn tokens_router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/organizations/{org}/tokens",
+            get(routes::tokens::list_api_tokens).post(routes::tokens::create_api_token),
+        )
+        .route(
+            "/api/v1/organizations/{org}/tokens/{token_id}",
+            delete(routes::tokens::revoke_api_token),
+        )
+        .route("/api/v1/tokens/self", get(routes::tokens::token_self))
 }
 
 fn github_router() -> Router<AppState> {
