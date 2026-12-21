@@ -11,6 +11,7 @@ pub mod organizations;
 pub mod projects;
 pub mod retention;
 pub mod scan_jobs;
+pub mod scan_schedules;
 pub mod scans;
 pub mod teams;
 pub mod tokens;

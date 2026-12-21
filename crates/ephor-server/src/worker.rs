@@ -20,6 +20,7 @@ use crate::config::{
 use crate::error::{ServerError, ServerResult};
 use crate::integrations::github::oidc::purge_expired_oidc_jtis;
 use crate::retention::run_retention_sweep;
+use crate::scanner::schedule::tick_due_scan_schedules_at;
 use crate::triage::expire_accepted_risk_decisions;
 
 /// Maximum exponential backoff cap for retried jobs (1 hour).
@@ -314,6 +315,7 @@ pub async fn fail_claimed_job(
 
 /// Polls the PostgreSQL `jobs` table via `SKIP LOCKED` and dispatches claimed jobs into
 /// `registry` until `shutdown` is cancelled.
+#[allow(clippy::too_many_lines)]
 pub async fn run_worker_loop(
     pool: PgPool,
     registry: Arc<JobRegistry>,
@@ -393,6 +395,24 @@ pub async fn run_worker_loop(
                     error = %err,
                     "failed to purge expired OIDC jti replay rows"
                 );
+            }
+            match tick_due_scan_schedules_at(&pool, Utc::now()).await {
+                Ok(summary) if summary.schedules_processed > 0 => {
+                    tracing::info!(
+                        worker_id = %config.worker_id,
+                        schedules_processed = summary.schedules_processed,
+                        jobs_created = summary.jobs_created,
+                        "dispatched due cron ScanSchedules"
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::error!(
+                        worker_id = %config.worker_id,
+                        error = %err,
+                        "failed evaluating due ScanSchedules"
+                    );
+                }
             }
         }
 

@@ -20,6 +20,7 @@ import type {
   CreateOutboundWebhookRequest,
   CreateProjectRequest,
   CreateScanJobRequest,
+  CreateScanScheduleRequest,
   CreateTeamRequest,
   CreatedApiTokenResponse,
   CreatedOutboundWebhookResponse,
@@ -39,11 +40,14 @@ import type {
   Organization,
   OrganizationMemberResponse,
   OutboundWebhookResponse,
+  PreviewScanScheduleRequest,
+  PreviewScanScheduleResponse,
   ProjectResponse,
   PublicLdapProvider,
   QualityGateSeverity,
   RbacRole,
   ScanJobResponse,
+  ScanScheduleResponse,
   ScannedGitReferencesPage,
   Team,
   TeamDetailResponse,
@@ -55,6 +59,7 @@ import type {
   UpdateOrganizationRequest,
   UpdateOutboundWebhookRequest,
   UpdateProjectRequest,
+  UpdateScanScheduleRequest,
   UpdatedOutboundWebhookResponse,
   UserSummary,
   WebhookDeliveryListResponse,
@@ -758,6 +763,53 @@ export const api = {
     return apiRequest<ScanJobResponse>(
       `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/scan-jobs/${encodeURIComponent(jobId)}/cancel`,
       { method: "POST" },
+    );
+  },
+
+  // Cron ScanSchedules (ADR 0008 / #71)
+  listScanSchedules(org: string, project: string): Promise<ScanScheduleResponse[]> {
+    return apiRequest<ScanScheduleResponse[]>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/scan-schedules`,
+    );
+  },
+
+  createScanSchedule(
+    org: string,
+    project: string,
+    payload: CreateScanScheduleRequest,
+  ): Promise<ScanScheduleResponse> {
+    return apiRequest<ScanScheduleResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/scan-schedules`,
+      { method: "POST", body: payload },
+    );
+  },
+
+  updateScanSchedule(
+    org: string,
+    project: string,
+    scheduleId: string,
+    payload: UpdateScanScheduleRequest,
+  ): Promise<ScanScheduleResponse> {
+    return apiRequest<ScanScheduleResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/scan-schedules/${encodeURIComponent(scheduleId)}`,
+      { method: "PUT", body: payload },
+    );
+  },
+
+  deleteScanSchedule(org: string, project: string, scheduleId: string): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/scan-schedules/${encodeURIComponent(scheduleId)}`,
+      { method: "DELETE", responseType: "void" },
+    );
+  },
+
+  previewScanSchedule(
+    org: string,
+    payload: PreviewScanScheduleRequest,
+  ): Promise<PreviewScanScheduleResponse> {
+    return apiRequest<PreviewScanScheduleResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/scan-schedules/preview`,
+      { method: "POST", body: payload },
     );
   },
 };

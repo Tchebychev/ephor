@@ -842,6 +842,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{org}/projects/{project}/scan-schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists all `ScanSchedule`s configured for a `Project` (`Viewer+`). */
+        get: operations["list_scan_schedules"];
+        put?: never;
+        /** Creates a periodic cron `ScanSchedule` on a `Project` (`SecurityLead+`, audited). */
+        post: operations["create_scan_schedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/projects/{project}/scan-schedules/{schedule_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Updates an existing `ScanSchedule` (`SecurityLead+`, audited). */
+        put: operations["update_scan_schedule"];
+        post?: never;
+        /** Deletes a `ScanSchedule` (`SecurityLead+`, audited). */
+        delete: operations["delete_scan_schedule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{org}/retention": {
         parameters: {
             query?: never;
@@ -854,6 +890,26 @@ export interface paths {
         /** Updates the configured PostgreSQL retention policy for an `Organization` (`Admin` only, audited). */
         put: operations["update_retention_policy"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/scan-schedules/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validates a cron expression + IANA timezone and returns the next 5 nominal execution dates
+         *     (`SecurityLead+` at organization level or any project in the org).
+         */
+        post: operations["preview_scan_schedule"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2004,6 +2060,23 @@ export interface components {
              */
             ref_name?: string | null;
         };
+        /** @description Request payload for `POST /api/v1/organizations/{org}/projects/{project}/scan-schedules`. */
+        CreateScanScheduleRequest: {
+            /** @description 5-field POSIX cron expression (`minute hour dom month dow`, interval >= 1 hour). */
+            cron_expr: string;
+            /** @description Whether this schedule starts active (defaults to `true`). */
+            enabled?: boolean;
+            /** @description Optional pillar subset (`sast`, `sca`, `secrets`); defaults to all three pillars. */
+            pillars?: string[] | null;
+            ref_kind?: components["schemas"]["GitRefKind"] | null;
+            /**
+             * @description Optional short reference name (or qualified `refs/heads/...` / `refs/tags/...`).
+             *     Omit or pass empty string to track the project's `default_branch`.
+             */
+            ref_name?: string | null;
+            /** @description Optional IANA timezone identifier (defaults to `"UTC"`, e.g. `"Europe/Paris"`). */
+            timezone?: string | null;
+        };
         /** @description Request payload for `POST /api/v1/organizations/{org}/teams`. */
         CreateTeamRequest: {
             /** @description Human-readable team name. */
@@ -2733,6 +2806,22 @@ export interface components {
          * @enum {string}
          */
         PresenceState: "open" | "suppressed_in_code" | "fixed";
+        /** @description Request payload for `POST /api/v1/organizations/{org}/scan-schedules/preview`. */
+        PreviewScanScheduleRequest: {
+            /** @description 5-field POSIX cron expression to validate and preview. */
+            cron_expr: string;
+            /** @description Optional IANA timezone identifier (defaults to `"UTC"`). */
+            timezone?: string | null;
+        };
+        /** @description Response returned by `POST /api/v1/organizations/{org}/scan-schedules/preview`. */
+        PreviewScanScheduleResponse: {
+            /** @description Normalized 5-field cron expression. */
+            cron_expr: string;
+            /** @description Next 5 nominal execution timestamps in UTC (actual triggers add bounded anti-spike jitter). */
+            next_runs: string[];
+            /** @description Canonical IANA timezone identifier. */
+            timezone: string;
+        };
         /** @description API representation of a `Project` with its `TrackedBranch`es and effective Quality Gate threshold. */
         ProjectResponse: {
             /**
@@ -3075,6 +3164,63 @@ export interface components {
          * @enum {string}
          */
         ScanRunStatus: "queued" | "processing" | "completed" | "failed";
+        /** @description Public API representation of a `ScanSchedule`. */
+        ScanScheduleResponse: {
+            /**
+             * Format: date-time
+             * @description Creation timestamp (UTC).
+             */
+            created_at: string;
+            /** @description Validated 5-field POSIX cron expression. */
+            cron_expr: string;
+            /** @description Whether the schedule is active. */
+            enabled: boolean;
+            /** @description Effective canonical Git reference label (`refs/heads/...` or `refs/tags/...`, or `null` when following default branch dynamically). */
+            git_ref?: string | null;
+            /**
+             * Format: uuid
+             * @description Unique `ScanSchedule` UUID.
+             */
+            id: string;
+            /**
+             * Format: uuid
+             * @description UUID of the last `ScanJob` created by this schedule.
+             */
+            last_job_id?: string | null;
+            /**
+             * Format: date-time
+             * @description Timestamp of last scheduled dispatch (UTC).
+             */
+            last_run_at?: string | null;
+            /**
+             * Format: date-time
+             * @description Next planned execution timestamp (UTC, with bounded jitter).
+             */
+            next_run_at: string;
+            /**
+             * Format: uuid
+             * @description Owning organization UUID.
+             */
+            organization_id: string;
+            /** @description Pillars requested on each scheduled `ScanJob`. */
+            pillars: string[];
+            /**
+             * Format: uuid
+             * @description Owning project UUID.
+             */
+            project_id: string;
+            /** @description Target Git reference kind (`branch` or `tag`). */
+            ref_kind: components["schemas"]["GitRefKind"];
+            /** @description Optional explicit short reference name (`null` follows the project's `default_branch`). */
+            ref_short_name?: string | null;
+            /** @description Validated IANA timezone name. */
+            timezone: string;
+            /**
+             * Format: date-time
+             * @description Last update timestamp (UTC).
+             */
+            updated_at: string;
+        };
         /** @description Last successful non-PR scan for a branch or tag available in a project's inventory. */
         ScannedGitReference: {
             /** @description Full reference (`refs/heads/...` or `refs/tags/...`). */
@@ -3473,6 +3619,20 @@ export interface components {
              * @description Optional updated retention days for `Fixed` alerts (`1..=3650`).
              */
             fixed_alert_retention_days?: number | null;
+        };
+        /** @description Request payload for `PUT /api/v1/organizations/{org}/projects/{project}/scan-schedules/{schedule_id}`. */
+        UpdateScanScheduleRequest: {
+            /** @description Updated 5-field POSIX cron expression (interval >= 1 hour). */
+            cron_expr?: string | null;
+            /** @description Updated enabled/paused state. */
+            enabled?: boolean | null;
+            /** @description Updated pillar subset. */
+            pillars?: string[] | null;
+            ref_kind?: components["schemas"]["GitRefKind"] | null;
+            /** @description Updated short reference name (`""` resets to project's `default_branch`). */
+            ref_name?: string | null;
+            /** @description Updated IANA timezone identifier. */
+            timezone?: string | null;
         };
         /** @description Request payload for `PATCH /api/v1/organizations/{org}/teams/{team}`. */
         UpdateTeamRequest: {
@@ -6705,6 +6865,206 @@ export interface operations {
             };
         };
     };
+    list_scan_schedules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Project slug or UUID */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configured ScanSchedules for this project */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanScheduleResponse"][];
+                };
+            };
+            /** @description Requires Viewer+ role on project */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    create_scan_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Project slug or UUID */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateScanScheduleRequest"];
+            };
+        };
+        responses: {
+            /** @description ScanSchedule created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanScheduleResponse"];
+                };
+            };
+            /** @description Invalid cron expression, interval < 1h, timezone, or reference */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires SecurityLead+ role on project */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    update_scan_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Project slug or UUID */
+                project: string;
+                /** @description ScanSchedule UUID */
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateScanScheduleRequest"];
+            };
+        };
+        responses: {
+            /** @description ScanSchedule updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanScheduleResponse"];
+                };
+            };
+            /** @description Invalid cron expression, interval < 1h, timezone, or reference */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires SecurityLead+ role on project */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization, project, or schedule not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    delete_scan_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Project slug or UUID */
+                project: string;
+                /** @description ScanSchedule UUID */
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ScanSchedule deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires SecurityLead+ role on project */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization, project, or schedule not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
     get_retention_policy: {
         parameters: {
             query?: never;
@@ -6809,6 +7169,51 @@ export interface operations {
             };
             /** @description Organization not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    preview_scan_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewScanScheduleRequest"];
+            };
+        };
+        responses: {
+            /** @description Next 5 scheduled execution timestamps */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewScanScheduleResponse"];
+                };
+            };
+            /** @description Invalid cron expression, interval < 1h, or unknown timezone */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires SecurityLead+ role */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

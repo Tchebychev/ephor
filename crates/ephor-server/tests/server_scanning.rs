@@ -1861,3 +1861,303 @@ async fn scan_job_enforces_timeout_and_workspace_size_quotas_with_cleanup() {
     gl_handle.abort();
     s2.shutdown().await;
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn cron_scan_schedule_validation_rbac_ha_tick_unchanged_sha_rescan_and_opt_in_gate() {
+    use chrono::Duration as ChronoDuration;
+    use ephor_server::scanner::schedule::tick_due_scan_schedules_at;
+
+    let fixture = build_bare_git_fixture();
+    let bot_token = "glpat-schedule-test-token";
+    let (gitlab_url, _gl_state, gl_handle) =
+        spawn_gitlab_with_git_http(fixture.bare_dir.clone(), bot_token).await;
+
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        outbound_ssrf_policy: loopback_policy(),
+        run_worker: true,
+        run_scanner: true,
+        scanner_engine_provider: Some(Arc::new(HybridTestEngineProvider)),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        gl_handle.abort();
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+
+    // Create Developer and SecurityLead users for RBAC matrix checks.
+    for (email, pass, role) in [
+        (DEV_EMAIL, DEV_PASS, "developer"),
+        (
+            "seclead@scanner.test",
+            "StrongSecLead!2026",
+            "security_lead",
+        ),
+    ] {
+        let r = client
+            .post(format!("{base}/api/v1/organizations/default/users"))
+            .header(COOKIE, &admin.cookie)
+            .header(ORIGIN, base)
+            .header("X-CSRF-Token", &admin.csrf)
+            .json(&json!({
+                "email": email,
+                "password": pass,
+                "display_name": role,
+                "role": role
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::CREATED);
+    }
+    let dev = login(&client, base, DEV_EMAIL, DEV_PASS).await;
+    let sec_lead = login(&client, base, "seclead@scanner.test", "StrongSecLead!2026").await;
+
+    let conn: Value = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/gitlab"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "display_name": "Schedule GitLab",
+            "base_url": gitlab_url,
+            "auth_kind": "group_token",
+            "access_token": bot_token,
+            "oidc_audience": "https://ephor.local",
+            "server_scan_enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let conn_id = conn["id"].as_str().unwrap();
+
+    client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/gitlab/{conn_id}/import"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "projects": [{ "gitlab_project_id": 777, "slug": "sched-proj" }] }))
+        .send()
+        .await
+        .unwrap();
+
+    let sched_url =
+        format!("{base}/api/v1/organizations/default/projects/sched-proj/scan-schedules");
+    let preview_url = format!("{base}/api/v1/organizations/default/scan-schedules/preview");
+
+    // 1. Validation: reject sub-hour cron (`*/5 * * * *`) and invalid timezone.
+    let sub_hour = client
+        .post(&preview_url)
+        .header(COOKIE, &sec_lead.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &sec_lead.csrf)
+        .json(&json!({ "cron_expr": "*/5 * * * *", "timezone": "UTC" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sub_hour.status(), StatusCode::BAD_REQUEST);
+
+    let bad_tz = client
+        .post(&preview_url)
+        .header(COOKIE, &sec_lead.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &sec_lead.csrf)
+        .json(&json!({ "cron_expr": "0 */6 * * *", "timezone": "Mars/Olympus" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_tz.status(), StatusCode::BAD_REQUEST);
+
+    // Valid preview returns 5 upcoming runs.
+    let preview_ok: Value = client
+        .post(&preview_url)
+        .header(COOKIE, &sec_lead.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &sec_lead.csrf)
+        .json(&json!({ "cron_expr": "0 */6 * * *", "timezone": "Europe/Paris" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(preview_ok["next_runs"].as_array().unwrap().len(), 5);
+    assert_eq!(preview_ok["timezone"], "Europe/Paris");
+
+    // 2. RBAC: Developer cannot create schedules (403) but can list them (200); SecurityLead can CRUD.
+    let dev_create = client
+        .post(&sched_url)
+        .header(COOKIE, &dev.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &dev.csrf)
+        .json(&json!({ "cron_expr": "0 */6 * * *", "timezone": "Europe/Paris" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dev_create.status(), StatusCode::FORBIDDEN);
+
+    let dev_list = client
+        .get(&sched_url)
+        .header(COOKIE, &dev.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dev_list.status(), StatusCode::OK);
+
+    let created_resp = client
+        .post(&sched_url)
+        .header(COOKIE, &sec_lead.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &sec_lead.csrf)
+        .json(&json!({
+            "cron_expr": "0 */6 * * *",
+            "timezone": "Europe/Paris",
+            "pillars": ["sast", "sca", "secrets"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created_resp.status(), StatusCode::CREATED);
+    let schedule: Value = created_resp.json().await.unwrap();
+    let sched_id = schedule["id"].as_str().unwrap();
+    let next_run_1 =
+        chrono::DateTime::parse_from_rfc3339(schedule["next_run_at"].as_str().unwrap())
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+
+    // 3. HA tick at `next_run_1 + 1s` run concurrently by two simulated worker pods -> exactly 1 ScanJob!
+    let tick_time_1 = next_run_1 + ChronoDuration::seconds(1);
+    let (s_a, s_b) = tokio::join!(
+        tick_due_scan_schedules_at(server.pool(), tick_time_1),
+        tick_due_scan_schedules_at(server.pool(), tick_time_1),
+    );
+    let total_created = s_a.unwrap().jobs_created + s_b.unwrap().jobs_created;
+    assert_eq!(
+        total_created, 1,
+        "HA advisory lock must dispatch schedule exactly once"
+    );
+
+    let jobs_after_1: Value = client
+        .get(format!(
+            "{base}/api/v1/organizations/default/projects/sched-proj/scan-jobs"
+        ))
+        .header(COOKIE, &sec_lead.cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(jobs_after_1.as_array().unwrap().len(), 1);
+    let job_1_id = jobs_after_1[0]["id"].as_str().unwrap();
+    assert_eq!(jobs_after_1[0]["trigger_kind"], "schedule");
+    assert_eq!(jobs_after_1[0]["schedule_id"], sched_id);
+
+    let done_1 = wait_for_scan_job_terminal(&client, base, &sec_lead, "sched-proj", job_1_id).await;
+    assert_eq!(done_1["status"], "succeeded");
+    assert_eq!(done_1["resolved_commit_sha"], fixture.main_sha);
+
+    // 4. Advance clock past the updated `next_run_at` -> triggers a SECOND ScanJob even though commit SHA is UNCHANGED!
+    let sched_list: Value = client
+        .get(&sched_url)
+        .header(COOKIE, &sec_lead.cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let next_run_2 =
+        chrono::DateTime::parse_from_rfc3339(sched_list[0]["next_run_at"].as_str().unwrap())
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+    assert!(next_run_2 > next_run_1);
+
+    let tick_2 = tick_due_scan_schedules_at(server.pool(), next_run_2 + ChronoDuration::seconds(1))
+        .await
+        .unwrap();
+    assert_eq!(
+        tick_2.jobs_created, 1,
+        "must rescan even when commit SHA did not change"
+    );
+
+    let jobs_after_2: Value = client
+        .get(format!(
+            "{base}/api/v1/organizations/default/projects/sched-proj/scan-jobs"
+        ))
+        .header(COOKIE, &sec_lead.cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(jobs_after_2.as_array().unwrap().len(), 2);
+    let job_2_id = jobs_after_2[0]["id"].as_str().unwrap();
+    let done_2 = wait_for_scan_job_terminal(&client, base, &sec_lead, "sched-proj", job_2_id).await;
+    assert_eq!(done_2["status"], "succeeded");
+    assert_eq!(done_2["resolved_commit_sha"], fixture.main_sha);
+
+    // 5. Disabling `server_scan_enabled` on the GitLab connection stops due schedules from creating new ScanJobs.
+    let disable_resp = client
+        .put(format!(
+            "{base}/api/v1/organizations/default/integrations/gitlab/{conn_id}"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "server_scan_enabled": false, "verify_connection": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disable_resp.status(), StatusCode::OK);
+
+    let tick_3 = tick_due_scan_schedules_at(server.pool(), next_run_2 + ChronoDuration::hours(12))
+        .await
+        .unwrap();
+    assert_eq!(tick_3.jobs_created, 0);
+
+    // 6. SecurityLead updates & deletes the schedule cleanly.
+    let update_resp = client
+        .put(format!("{sched_url}/{sched_id}"))
+        .header(COOKIE, &sec_lead.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &sec_lead.csrf)
+        .json(&json!({ "enabled": false, "cron_expr": "0 3 * * 1" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(update_resp.status(), StatusCode::OK);
+    let updated_sched: Value = update_resp.json().await.unwrap();
+    assert_eq!(updated_sched["enabled"], false);
+    assert_eq!(updated_sched["cron_expr"], "0 3 * * 1");
+
+    let del_resp = client
+        .delete(format!("{sched_url}/{sched_id}"))
+        .header(COOKIE, &sec_lead.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &sec_lead.csrf)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), StatusCode::NO_CONTENT);
+
+    gl_handle.abort();
+    server.shutdown().await;
+}

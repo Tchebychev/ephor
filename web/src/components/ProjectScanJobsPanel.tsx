@@ -14,6 +14,7 @@ import {
 
 import { api, ApiClientError } from "../api/client";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { ProjectScanSchedulesSection } from "./ProjectScanSchedulesSection";
 import type {
   AuthMeResponse,
   Organization,
@@ -71,8 +72,10 @@ export function ProjectScanJobsPanel({
   const queryClient = useQueryClient();
   const projectRole = effectiveProjectRole(me, organization.id, project.id);
   const canTrigger = roleSatisfies(projectRole, "developer");
+  const canManageSchedules = roleSatisfies(projectRole, "security_lead");
 
   const [panelOpen, setPanelOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<"jobs" | "schedules">("jobs");
   const [refKind, setRefKind] = useState<"branch" | "tag">("branch");
   const [refName, setRefName] = useState("");
   const [selectedPillars, setSelectedPillars] = useState<Record<"sast" | "sca" | "secrets", boolean>>({
@@ -231,6 +234,35 @@ export function ProjectScanJobsPanel({
             gap: 10,
           }}
         >
+          <div style={{ display: "flex", gap: 6 }}>
+            <button
+              type="button"
+              className={`cc-btn ${activeTab === "jobs" ? "cc-btn-primary" : ""}`}
+              data-testid="project-scan-jobs-tab"
+              onClick={() => setActiveTab("jobs")}
+              style={{ padding: "3px 9px", fontSize: 11.5 }}
+            >
+              Historique des ScanJobs ({jobs.length})
+            </button>
+            <button
+              type="button"
+              className={`cc-btn ${activeTab === "schedules" ? "cc-btn-primary" : ""}`}
+              data-testid="project-scan-schedules-tab"
+              onClick={() => setActiveTab("schedules")}
+              style={{ padding: "3px 9px", fontSize: 11.5 }}
+            >
+              Planifications (Cron)
+            </button>
+          </div>
+
+          {activeTab === "schedules" ? (
+            <ProjectScanSchedulesSection
+              organization={organization}
+              project={project}
+              canManage={canManageSchedules}
+            />
+          ) : (
+            <>
           {canTrigger && project.server_scan_eligible && (
             <form
               data-testid="trigger-scan-job-form"
@@ -438,6 +470,8 @@ export function ProjectScanJobsPanel({
                 </tbody>
               </table>
             </div>
+          )}
+            </>
           )}
         </div>
       )}

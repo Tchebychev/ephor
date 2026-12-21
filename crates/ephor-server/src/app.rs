@@ -205,6 +205,20 @@ fn scan_jobs_router() -> Router<AppState> {
             "/api/v1/organizations/{org}/projects/{project}/scan-jobs/{job_id}/cancel",
             post(routes::scan_jobs::cancel_scan_job),
         )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/scan-schedules",
+            get(routes::scan_schedules::list_scan_schedules)
+                .post(routes::scan_schedules::create_scan_schedule),
+        )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/scan-schedules/{schedule_id}",
+            put(routes::scan_schedules::update_scan_schedule)
+                .delete(routes::scan_schedules::delete_scan_schedule),
+        )
+        .route(
+            "/api/v1/organizations/{org}/scan-schedules/preview",
+            post(routes::scan_schedules::preview_scan_schedule),
+        )
 }
 
 fn webhooks_router() -> Router<AppState> {
