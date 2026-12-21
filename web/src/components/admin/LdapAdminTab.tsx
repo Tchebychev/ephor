@@ -2,13 +2,10 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
-  CheckCircle2,
   Pencil,
-  PlugZap,
   Plus,
   Server,
   Trash2,
-  XCircle,
 } from "lucide-react";
 
 import { api, ApiClientError } from "../../api/client";
@@ -16,17 +13,12 @@ import type { AdminTabProps } from "../../extensions/registry";
 import type {
   LdapGroupMapping,
   LdapProviderResponse,
-  LdapTestConnectionResponse,
   LdapTlsMode,
   RbacRole,
 } from "../../types/domain";
 import { formatTimestamp } from "../../types/domain";
 import { ConfirmDialog } from "../ConfirmDialog";
-import { AdminWizard } from "./AdminWizard";
-import {
-  ConnectionStatusBadge,
-  type ConnectionCheckState,
-} from "./ConnectionStatusBadge";
+import { AdminWizardModal } from "./AdminWizardModal";
 import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
 import { useIntegrationHealth } from "./useIntegrationHealth";
 
@@ -127,17 +119,13 @@ function tlsBadgeStyle(mode: LdapTlsMode): { label: string; style: React.CSSProp
 
 export function LdapAdminTab({ organization }: AdminTabProps) {
   const queryClient = useQueryClient();
+  const [editorOpen, setEditorOpen] = useState(false);
   const [form, setForm] = useState<LdapFormState>(DEFAULT_FORM);
   const [formVersion, setFormVersion] = useState(0);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [providerToDelete, setProviderToDelete] = useState<LdapProviderResponse | null>(null);
-  const [testResult, setTestResult] = useState<{
-    slug: string;
-    result: LdapTestConnectionResponse;
-  } | null>(null);
-  const [providerChecks, setProviderChecks] = useState<Record<string, ConnectionCheckState>>({});
 
   const providersQuery = useQuery({
     queryKey: ["ldap-providers", organization.slug],
@@ -152,9 +140,20 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
 
   function loadForm(next: LdapFormState) {
     setFormVersion((version) => version + 1);
+    setEditorOpen(false);
     setForm(next);
     setFormError(null);
     setFormSuccess(null);
+  }
+
+  function openCreateForm() {
+    loadForm(DEFAULT_FORM);
+    setEditorOpen(true);
+  }
+
+  function openEditForm(provider: LdapProviderResponse) {
+    loadForm(providerToForm(provider));
+    setEditorOpen(true);
   }
 
   function updateForm(patch: Partial<LdapFormState>) {
@@ -207,13 +206,6 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
     onSuccess: (saved) => {
       const wasEdit = Boolean(form.editingId);
       loadForm(DEFAULT_FORM);
-      setProviderChecks((prev) => ({
-        ...prev,
-        [saved.id]: {
-          status: "ok",
-          message: "Bind LDAP vérifié à l'enregistrement.",
-        },
-      }));
       setFormSuccess(
         wasEdit
           ? `Fournisseur LDAP « ${saved.display_name} » vérifié et mis à jour.`
@@ -239,12 +231,6 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
     onSuccess: (_data, id) => {
       setProviderToDelete(null);
       if (form.editingId === id) loadForm(DEFAULT_FORM);
-      setTestResult(null);
-      setProviderChecks((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
       void queryClient.invalidateQueries({ queryKey: ["ldap-providers", organization.slug] });
       void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
       void queryClient.invalidateQueries({ queryKey: ["auth-modes"] });
@@ -254,46 +240,6 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
       setActionError(
         err instanceof ApiClientError ? err.message : "Erreur lors de la suppression du fournisseur.",
       );
-    },
-  });
-
-  const testMutation = useMutation({
-    mutationFn: async (provider: LdapProviderResponse) => {
-      const result = await api.testLdapProvider(organization.slug, provider.id);
-      return { id: provider.id, slug: provider.slug, result };
-    },
-    onMutate: (provider) => {
-      setActionError(null);
-      setProviderChecks((prev) => ({
-        ...prev,
-        [provider.id]: { status: "testing" },
-      }));
-    },
-    onSuccess: (payload) => {
-      setTestResult({ slug: payload.slug, result: payload.result });
-      setProviderChecks((prev) => ({
-        ...prev,
-        [payload.id]: payload.result.ok
-          ? {
-              status: "ok",
-              message: payload.result.message,
-              latencyMs: payload.result.latency_ms,
-            }
-          : {
-              status: "error",
-              message: payload.result.message,
-              latencyMs: payload.result.latency_ms,
-            },
-      }));
-    },
-    onError: (err, provider) => {
-      const msg =
-        err instanceof ApiClientError ? err.message : "Échec du test de connexion LDAP.";
-      setActionError(msg);
-      setProviderChecks((prev) => ({
-        ...prev,
-        [provider.id]: { status: "error", message: msg },
-      }));
     },
   });
 
@@ -328,52 +274,6 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
 
   const configuredDirectories = (
     <>
-      {testResult && (
-        <section
-          data-testid="ldap-test-result"
-          style={{
-            background: testResult.result.ok
-              ? "rgba(16, 185, 129, 0.12)"
-              : "rgba(239, 68, 68, 0.14)",
-            border: `1px solid ${
-              testResult.result.ok ? "rgba(16, 185, 129, 0.4)" : "rgba(239, 68, 68, 0.4)"
-            }`,
-            borderRadius: 8,
-            padding: 12,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            {testResult.result.ok ? (
-              <CheckCircle2 size={18} style={{ color: "#34d399", flexShrink: 0 }} />
-            ) : (
-              <XCircle size={18} style={{ color: "#f87171", flexShrink: 0 }} />
-            )}
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text-strong)" }}>
-                Test LDAP ({testResult.slug}) :{" "}
-                {testResult.result.ok ? "Connexion réussie" : "Échec de connexion"} ·{" "}
-                <span className="font-mono">{testResult.result.latency_ms} ms</span>
-              </div>
-              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                {testResult.result.message}
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="cc-btn"
-            onClick={() => setTestResult(null)}
-            style={{ padding: "4px 8px", fontSize: 11.5 }}
-          >
-            Fermer
-          </button>
-        </section>
-      )}
-
       <section className="cc-card" data-testid="ldap-providers-table">
         <div
           style={{
@@ -389,9 +289,19 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
               Annuaires LDAP / Active Directory ({providers.length})
             </h3>
           </div>
-          <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-            100% pure-Rust · `rustls` · Échappement RFC 4515 · Zéro auto-fusion par email
-          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+              100% pure-Rust · `rustls` · Échappement RFC 4515 · Zéro auto-fusion par email
+            </span>
+            <button
+              type="button"
+              className="cc-btn cc-btn-primary"
+              data-testid="open-ldap-editor"
+              onClick={openCreateForm}
+            >
+              Ajouter un annuaire
+            </button>
+          </div>
         </div>
 
         {providers.length === 0 ? (
@@ -414,9 +324,6 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
             <tbody>
               {providers.map((p) => {
                 const tlsBadge = tlsBadgeStyle(p.tls_mode);
-                const check: ConnectionCheckState = providerChecks[p.id] ?? {
-                  status: "untested",
-                };
                 return (
                   <tr
                     key={p.id}
@@ -462,10 +369,6 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
                         >
                           {p.enabled ? "Actif" : "Désactivé"}
                         </span>
-                        <ConnectionStatusBadge
-                          check={check}
-                          testId={`ldap-conn-status-${p.slug}`}
-                        />
                         {p.enabled && (
                           <IntegrationHealthBadge
                             health={integrationHealth.healthById.get(p.id)}
@@ -484,18 +387,8 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
                         <button
                           type="button"
                           className="cc-btn"
-                          data-testid={`ldap-test-btn-${p.slug}`}
-                          disabled={check.status === "testing" || saveMutation.isPending}
-                          onClick={() => testMutation.mutate(p)}
-                          style={{ padding: "4px 8px", fontSize: 11.5 }}
-                        >
-                          <PlugZap size={12} /> Tester
-                        </button>
-                        <button
-                          type="button"
-                          className="cc-btn"
                           data-testid={`ldap-edit-btn-${p.slug}`}
-                          onClick={() => loadForm(providerToForm(p))}
+                          onClick={() => openEditForm(p)}
                           disabled={saveMutation.isPending}
                           style={{ padding: "4px 8px", fontSize: 11.5 }}
                         >
@@ -526,8 +419,16 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }} data-testid="ldap-admin-tab">
-      <AdminWizard
+      {!editorOpen && formSuccess && (
+        <p className="cc-wizard-feedback" role="status" data-testid="ldap-save-feedback">
+          {formSuccess}
+        </p>
+      )}
+      <AdminWizardModal
         key={formVersion}
+        open={editorOpen}
+        onClose={() => loadForm(DEFAULT_FORM)}
+        modalTestId="ldap-editor-modal"
         focusOnMount={formVersion > 0}
         testId="ldap-provider-form"
         submitTestId="ldap-save-btn"
@@ -542,7 +443,7 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
           setFormSuccess(null);
           saveMutation.mutate();
         }}
-        onCancel={form.editingId ? () => loadForm(DEFAULT_FORM) : undefined}
+        onCancel={() => loadForm(DEFAULT_FORM)}
         feedback={
           formError
             ? { kind: "err", text: formError, testId: "ldap-form-error" }
@@ -554,7 +455,7 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
           {
             label: "Connexion",
             heading: "Configurer la connexion LDAP",
-            help: "Utilisez LDAPS ou StartTLS en production. La connexion est vérifiée à l’enregistrement et peut être retestée à tout moment depuis la liste.",
+            help: "Utilisez LDAPS ou StartTLS en production. La connexion est vérifiée à l’enregistrement; son état se met ensuite à jour avec la surveillance périodique.",
             fields: (
               <>
                 <label className="cc-wizard-field">

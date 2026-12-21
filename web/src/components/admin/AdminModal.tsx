@@ -36,9 +36,14 @@ export function AdminModal({
     const previousFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (!dialog.open) dialog.showModal();
-    closeButtonRef.current?.focus();
+    const focusFrame = window.requestAnimationFrame(() => {
+      if (!dialog.open) return;
+      const initialFocus = dialog.querySelector<HTMLElement>("[data-admin-modal-initial-focus]");
+      (initialFocus ?? closeButtonRef.current)?.focus();
+    });
 
     return () => {
+      window.cancelAnimationFrame(focusFrame);
       if (dialog.open) dialog.close();
       if (previousFocus?.isConnected) previousFocus.focus();
     };

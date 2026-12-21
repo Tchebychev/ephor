@@ -252,11 +252,14 @@ test("GitHub configuration verifies before saving, keeps the draft on failure, a
   );
 });
 
-test("OIDC settings verify before saving, validate public JWKS and mappings, and expose live test status", async ({
+test("OIDC settings verify before saving, validate public JWKS and mappings, and open editors in dialogs", async ({
   page,
 }) => {
   const endpoint = `${server.baseUrl}/api/v1/organizations/${server.orgSlug}/auth/oidc`;
+  await page.route(/\/integrations\/health$/, (route) => route.fulfill({ json: [] }));
   await loginToAdmin(page, "sso");
+  await page.getByTestId("open-oidc-editor").click();
+  await expect(page.getByTestId("oidc-editor-modal")).toBeVisible();
   const wizard = page.getByTestId("oidc-provider-form");
   const next = wizard.getByRole("button", { name: "Continuer" });
   const submit = wizard.getByRole("button", { name: "Enregistrer", exact: true });
@@ -319,23 +322,13 @@ test("OIDC settings verify before saving, validate public JWKS and mappings, and
     group_mappings: [{ idp_group: "test-engineering", org_role: "developer" }],
   });
 
+  await expect(page.getByTestId("oidc-editor-modal")).toBeHidden();
   const savedProvider = page.getByTestId("oidc-provider-row-test-idp");
   await expect(savedProvider).toBeVisible();
-  await expect(page.getByTestId("oidc-status-test-idp")).toContainText("Connecté");
-  const [formBox, providerBox] = await Promise.all([wizard.boundingBox(), savedProvider.boundingBox()]);
-  assert(formBox && providerBox, "The form and the saved provider must be visible");
-  expect(formBox.y + formBox.height).toBeLessThan(providerBox.y);
-
-  // Live POST .../test button reports discovery failure inline on the card.
-  const realTest = page.waitForResponse(
-    (res) => res.url() === `${endpoint}/test-idp/test` && res.request().method() === "POST",
-  );
-  await page.getByTestId("oidc-test-test-idp").click();
-  expect((await realTest).status()).toBe(200);
-  await expect(page.getByTestId("oidc-status-test-idp")).toContainText("Échec");
-  await expect(page.getByTestId("oidc-detail-test-idp")).toBeVisible();
+  await expect(page.getByTestId("oidc-test-test-idp")).toHaveCount(0);
 
   await page.getByTestId("oidc-edit-test-idp").click();
+  await expect(page.getByTestId("oidc-editor-modal")).toBeVisible();
   await expect(wizard.getByRole("heading", { name: "Identifier le fournisseur" })).toBeFocused();
   await expect(wizard.getByTestId("oidc-slug-input")).toBeDisabled();
   await next.click();
@@ -388,11 +381,14 @@ test("LDAP wizard fills the content width and places its step guide next to the 
   expect(mobile.card.x + mobile.card.width).toBeLessThanOrEqual(320);
 });
 
-test("LDAP verifies before saving, requires a bind password on create, exposes test status, and restarts after cancel", async ({
+test("LDAP verifies before saving, requires a bind password on create, and edits in a dialog", async ({
   page,
 }) => {
   const endpoint = `${server.baseUrl}/api/v1/organizations/${server.orgSlug}/auth/ldap`;
+  await page.route(/\/integrations\/health$/, (route) => route.fulfill({ json: [] }));
   await loginToAdmin(page, "ldap");
+  await page.getByTestId("open-ldap-editor").click();
+  await expect(page.getByTestId("ldap-editor-modal")).toBeVisible();
   const wizard = page.getByTestId("ldap-provider-form");
   const next = wizard.getByRole("button", { name: "Continuer" });
   const submit = wizard.getByRole("button", { name: "Enregistrer", exact: true });
@@ -431,31 +427,18 @@ test("LDAP verifies before saving, requires a bind password on create, exposes t
     (response) => response.url() === endpoint && response.request().method() === "POST",
   );
   await submit.click();
-  expect((await created).status()).toBe(201);
+  const createdResponse = await created;
+  expect(createdResponse.status()).toBe(201);
+  const createdBody = (await createdResponse.json()) as { id: string };
 
-  const confirmation = wizard.getByTestId("ldap-form-success");
+  await expect(page.getByTestId("ldap-editor-modal")).toBeHidden();
+  const confirmation = page.getByTestId("ldap-save-feedback");
   await expect(confirmation).toBeVisible();
-  await expect(page.getByTestId("ldap-conn-status-test-directory")).toContainText("Connecté");
-  const spaceAbove = await confirmation.evaluate((message) => {
-    const preceding = message.previousElementSibling;
-    if (!preceding) throw new Error("Expected the confirmation after the wizard content");
-    return message.getBoundingClientRect().top - preceding.getBoundingClientRect().bottom;
-  });
-  expect(spaceAbove).toBeGreaterThanOrEqual(12);
-
-  // Clicking Tester runs POST .../test and updates both the banner and the row badge.
-  const realTest = page.waitForResponse(
-    (response) =>
-      response.url().startsWith(`${endpoint}/`) &&
-      response.url().endsWith("/test") &&
-      response.request().method() === "POST",
-  );
-  await page.getByTestId("ldap-test-btn-test-directory").click();
-  expect((await realTest).status()).toBe(200);
-  await expect(page.getByTestId("ldap-test-result")).toBeVisible();
-  await expect(page.getByTestId("ldap-conn-status-test-directory")).toContainText("Échec");
+  await expect(page.getByTestId(`ldap-health-${createdBody.id}`)).toContainText("En attente");
+  await expect(page.getByTestId("ldap-test-btn-test-directory")).toHaveCount(0);
 
   await page.getByTestId("ldap-edit-btn-test-directory").click();
+  await expect(page.getByTestId("ldap-editor-modal")).toBeVisible();
   await expect(wizard.getByRole("heading", { name: "Configurer la connexion LDAP" })).toBeFocused();
   await expect(name).toHaveValue("Test LDAP directory");
   await next.click();
@@ -463,7 +446,8 @@ test("LDAP verifies before saving, requires a bind password on create, exposes t
   await next.click();
   await expect(submit).toBeVisible();
   await wizard.getByRole("button", { name: "Annuler" }).click();
-  await expect(name).toHaveValue("");
+  await expect(page.getByTestId("ldap-editor-modal")).toBeHidden();
+  await page.getByTestId("open-ldap-editor").click();
   await expect(wizard.getByTestId("ldap-slug-input")).toBeEnabled();
 });
 
@@ -477,6 +461,8 @@ test("Webhook setup requires a subscription before showing the one-time signing 
   });
 
   await loginToAdmin(page, "webhooks");
+  await page.getByTestId("open-webhook-editor").click();
+  await expect(page.getByTestId("webhook-editor-modal")).toBeVisible();
   const wizard = page.getByRole("form", { name: "Nouveau webhook sortant" });
   const name = wizard.getByLabel("Nom du webhook");
   const target = wizard.getByLabel("URL de destination");
@@ -509,10 +495,10 @@ test("Webhook setup requires a subscription before showing the one-time signing 
   await expect(page.getByTestId(`webhook-health-${createdBody.webhook.id}`)).toContainText(
     "En attente",
   );
+  await expect(page.getByTestId("webhook-editor-modal")).toBeHidden();
   const banner = page.getByTestId("one-time-webhook-secret-banner");
   await expect(banner).toBeVisible();
   await expect(banner.getByRole("heading")).toBeFocused();
-  await expect(name).toHaveValue("");
   await banner.getByTestId("dismiss-webhook-secret-banner").click();
   await expect(banner).toHaveCount(0);
   await page.reload();
@@ -548,20 +534,24 @@ test("API token wizard filters 1000 projects with virtualization and scopes perm
   });
 
   await loginToAdmin(page, "tokens");
+  await page.getByTestId("open-token-create-modal").click();
+  await expect(page.getByTestId("token-create-modal")).toBeVisible();
   const wizard = page.getByTestId("token-create-wizard");
   const table = page.getByTestId("tokens-table-card");
   await expect(wizard.getByRole("heading", { name: "Choisir le périmètre du jeton" })).toBeVisible();
 
-  // Variant B alignment: wizard matches table width and places steps left of fields.
-  const [wizardBox, tableBox, stepsBox, nameBox] = await Promise.all([
+  // The dialog stays within the viewport and keeps wizard navigation beside its fields.
+  const [modalBox, wizardBox, stepsBox, nameBox] = await Promise.all([
+    page.getByTestId("token-create-modal").boundingBox(),
     wizard.boundingBox(),
-    table.boundingBox(),
     wizard.getByRole("list", { name: "Étapes de configuration" }).boundingBox(),
     wizard.getByTestId("token-name-input").boundingBox(),
   ]);
-  assert(wizardBox && tableBox && stepsBox && nameBox);
-  expect(Math.abs(wizardBox.width - tableBox.width)).toBeLessThanOrEqual(1);
-  expect(wizardBox.y + wizardBox.height).toBeLessThan(tableBox.y);
+  const viewport = page.viewportSize();
+  assert(modalBox && wizardBox && stepsBox && nameBox && viewport);
+  expect(modalBox.x).toBeGreaterThanOrEqual(0);
+  expect(modalBox.x + modalBox.width).toBeLessThanOrEqual(viewport.width);
+  expect(wizardBox.width).toBeLessThanOrEqual(modalBox.width);
   expect(stepsBox.x + stepsBox.width).toBeLessThan(nameBox.x);
 
   // Scopes appear in order: Organisation -> Projet -> Personnel.

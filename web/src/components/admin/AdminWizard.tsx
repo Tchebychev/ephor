@@ -128,6 +128,7 @@ export function AdminWizard({
           <h3
             id={`${id}-step`}
             tabIndex={-1}
+            data-admin-modal-initial-focus
             ref={headingRef}
             aria-describedby={`${id}-progress ${id}-help`}
           >

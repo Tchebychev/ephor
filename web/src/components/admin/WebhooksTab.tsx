@@ -24,7 +24,7 @@ import type {
   WebhookEventType,
 } from "../../types/domain";
 import { formatTimestamp } from "../../types/domain";
-import { AdminWizard } from "./AdminWizard";
+import { AdminWizardModal } from "./AdminWizardModal";
 import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
 import { useIntegrationHealth } from "./useIntegrationHealth";
 
@@ -48,6 +48,7 @@ const SEVERITY_OPTIONS: { value: "" | QualityGateSeverity; label: string }[] = [
 export function WebhooksTab({ organization }: AdminTabProps) {
   const queryClient = useQueryClient();
 
+  const [createWizardOpen, setCreateWizardOpen] = useState(false);
   const [name, setName] = useState("");
   const [formVersion, setFormVersion] = useState(0);
   const [targetUrl, setTargetUrl] = useState("");
@@ -125,6 +126,7 @@ export function WebhooksTab({ organization }: AdminTabProps) {
       setCopiedSecret(false);
       setSelectedWebhookId(created.webhook.id);
       setFormVersion((version) => version + 1);
+      setCreateWizardOpen(false);
       setName("");
       setTargetUrl("");
       setFormError(null);
@@ -372,12 +374,30 @@ export function WebhooksTab({ organization }: AdminTabProps) {
         </div>
       )}
 
-      <AdminWizard
+      <div style={{ display: "flex", justifyContent: "flex-end" }}>
+        <button
+          type="button"
+          className="cc-btn cc-btn-primary"
+          data-testid="open-webhook-editor"
+          onClick={() => {
+            setFormError(null);
+            setCreateWizardOpen(true);
+          }}
+        >
+          Nouveau webhook
+        </button>
+      </div>
+
+      <AdminWizardModal
         key={formVersion}
+        open={createWizardOpen}
+        onClose={() => setCreateWizardOpen(false)}
+        modalTestId="webhook-editor-modal"
         submitTestId="create-webhook-btn"
         title="Nouveau webhook sortant"
         saveLabel="Créer le webhook"
         saving={createMutation.isPending}
+        onCancel={() => setCreateWizardOpen(false)}
         onSave={() => {
           if (selectedEvents.length === 0) {
             setFormError("Sélectionnez au moins un événement.");

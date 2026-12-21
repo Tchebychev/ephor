@@ -18,7 +18,7 @@ import {
   roleSatisfies,
 } from "../../types/domain";
 import { ConfirmDialog } from "../ConfirmDialog";
-import { AdminWizard } from "./AdminWizard";
+import { AdminWizardModal } from "./AdminWizardModal";
 import { TokenProjectPicker } from "./TokenProjectPicker";
 
 interface PermissionOption {
@@ -101,6 +101,7 @@ export function ApiTokensTab({ me, organization }: AdminTabProps) {
     : ["scans:read", "alerts:read"];
 
   const [formVersion, setFormVersion] = useState(0);
+  const [createWizardOpen, setCreateWizardOpen] = useState(false);
   const [name, setName] = useState("");
   const [scope, setScope] = useState<ApiTokenScope>(defaultScope);
   const [projectSlug, setProjectSlug] = useState("");
@@ -160,6 +161,7 @@ export function ApiTokensTab({ me, organization }: AdminTabProps) {
       setExpiresDate("");
       setFormError(null);
       setFormVersion((version) => version + 1);
+      setCreateWizardOpen(false);
       void queryClient.invalidateQueries({ queryKey: ["api-tokens", organization.slug] });
     },
     onError: (err) => {
@@ -306,13 +308,31 @@ export function ApiTokensTab({ me, organization }: AdminTabProps) {
         </section>
       )}
 
-      <AdminWizard
+      <div style={{ display: "flex", justifyContent: "flex-end" }}>
+        <button
+          type="button"
+          className="cc-btn cc-btn-primary"
+          data-testid="open-token-create-modal"
+          onClick={() => {
+            setFormError(null);
+            setCreateWizardOpen(true);
+          }}
+        >
+          Créer un jeton API
+        </button>
+      </div>
+
+      <AdminWizardModal
         key={formVersion}
+        open={createWizardOpen}
+        onClose={() => setCreateWizardOpen(false)}
+        modalTestId="token-create-modal"
         testId="token-create-wizard"
         submitTestId="create-token-btn"
         title="Créer un jeton API"
         saveLabel="Générer le jeton"
         saving={createMutation.isPending}
+        onCancel={() => setCreateWizardOpen(false)}
         onSave={() => {
           if (permissions.length === 0) {
             setFormError("Sélectionnez au moins une permission pour ce jeton.");

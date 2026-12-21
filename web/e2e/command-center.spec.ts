@@ -244,10 +244,14 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   // 7. Admin Views: Team CRUD, Project CRUD, One-Time API Token, and AuditLog
   await page.getByTestId("admin-nav-organizations").click();
   await expect(page.getByTestId("admin-page")).toBeVisible();
+  await page.getByTestId("open-teams-modal").click();
+  const teamsDialog = page.getByRole("dialog", { name: "Équipes" });
+  await expect(teamsDialog).toBeVisible();
   await page.getByTestId("team-slug-input").fill("appsec-core");
   await page.getByTestId("team-name-input").fill("AppSec Core");
   await page.getByTestId("create-team-btn").click();
-  await expect(page.getByTestId("team-item-appsec-core")).toBeVisible();
+  await expect(teamsDialog.getByTestId("team-item-appsec-core")).toBeVisible();
+  await teamsDialog.getByRole("button", { name: "Fermer" }).click();
 
   await page.getByTestId("admin-nav-projects").click();
   await page.getByTestId("project-slug-input").fill("checkout-web");
@@ -256,6 +260,7 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await expect(page.getByTestId("project-row-checkout-web")).toBeVisible();
 
   await page.getByTestId("admin-nav-tokens").click();
+  await page.getByTestId("open-token-create-modal").click();
   await page.getByTestId("token-name-input").fill("ci-e2e-runner");
   await page.getByTestId("token-scope-organization").check();
   await page.getByTestId("token-create-wizard").getByRole("button", { name: "Continuer" }).click();

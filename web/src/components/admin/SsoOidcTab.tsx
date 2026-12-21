@@ -5,7 +5,6 @@ import {
   Copy,
   Edit3,
   Lock,
-  PlugZap,
   Plus,
   Shield,
   Trash2,
@@ -22,12 +21,7 @@ import type { AdminTabProps } from "../../extensions/registry";
 import type { RbacRole } from "../../types/domain";
 import { roleLabel } from "../../types/domain";
 import { ConfirmDialog } from "../ConfirmDialog";
-import { AdminWizard } from "./AdminWizard";
-import {
-  ConnectionCheckDetail,
-  ConnectionStatusBadge,
-  type ConnectionCheckState,
-} from "./ConnectionStatusBadge";
+import { AdminWizardModal } from "./AdminWizardModal";
 import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
 import { useIntegrationHealth } from "./useIntegrationHealth";
 
@@ -94,6 +88,7 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
   const queryClient = useQueryClient();
 
   const [editingSlug, setEditingSlug] = useState<string | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
   const [formVersion, setFormVersion] = useState(0);
   const [slug, setSlug] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -112,7 +107,6 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [providerToDelete, setProviderToDelete] = useState<OidcProviderResponse | null>(null);
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
-  const [providerChecks, setProviderChecks] = useState<Record<string, ConnectionCheckState>>({});
 
   const providersQuery = useQuery({
     queryKey: ["oidc-providers", organization.slug],
@@ -127,6 +121,7 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
 
   function resetForm() {
     setFormVersion((version) => version + 1);
+    setEditorOpen(false);
     setEditingSlug(null);
     setSlug("");
     setDisplayName("");
@@ -144,8 +139,14 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
     setFormNotice(null);
   }
 
+  function openCreateForm() {
+    resetForm();
+    setEditorOpen(true);
+  }
+
   function startEdit(provider: OidcProviderResponse) {
     setFormVersion((version) => version + 1);
+    setEditorOpen(true);
     setEditingSlug(provider.slug);
     setSlug(provider.slug);
     setDisplayName(provider.display_name);
@@ -262,13 +263,6 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
     onSuccess: (saved) => {
       const wasEdit = Boolean(editingSlug);
       resetForm();
-      setProviderChecks((prev) => ({
-        ...prev,
-        [saved.slug]: {
-          status: "ok",
-          message: "Connexion OIDC vérifiée à l'enregistrement.",
-        },
-      }));
       setFormNotice(
         wasEdit
           ? `Fournisseur OIDC '${saved.display_name}' vérifié et mis à jour.`
@@ -301,11 +295,6 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
       if (editingSlug === deletedSlug) {
         resetForm();
       }
-      setProviderChecks((prev) => {
-        const next = { ...prev };
-        delete next[deletedSlug];
-        return next;
-      });
       void queryClient.invalidateQueries({
         queryKey: ["oidc-providers", organization.slug],
       });
@@ -320,37 +309,6 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
           ? err.message
           : "Erreur lors de la suppression du fournisseur OIDC.",
       );
-    },
-  });
-
-  const testMutation = useMutation({
-    mutationFn: (provider: OidcProviderResponse) =>
-      oidcApi.testProvider(organization.slug, provider.slug),
-    onMutate: (provider) => {
-      setProviderChecks((prev) => ({
-        ...prev,
-        [provider.slug]: { status: "testing" },
-      }));
-    },
-    onSuccess: (res, provider) => {
-      setProviderChecks((prev) => ({
-        ...prev,
-        [provider.slug]: res.ok
-          ? { status: "ok", message: res.message, latencyMs: res.latency_ms }
-          : { status: "error", message: res.message, latencyMs: res.latency_ms },
-      }));
-    },
-    onError: (err, provider) => {
-      setProviderChecks((prev) => ({
-        ...prev,
-        [provider.slug]: {
-          status: "error",
-          message:
-            err instanceof ApiClientError || err instanceof Error
-              ? err.message
-              : "Échec du test du fournisseur OIDC.",
-        },
-      }));
     },
   });
 
@@ -400,17 +358,14 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
               Les groupes IdP resynchronisent les Teams et rôles à chaque connexion.
             </div>
           </div>
-          {editingSlug && (
-            <button
-              type="button"
-              className="cc-btn"
-              data-testid="oidc-new-btn"
-              onClick={resetForm}
-              disabled={saveMutation.isPending}
-            >
-              <Plus size={13} /> Nouveau fournisseur
-            </button>
-          )}
+          <button
+            type="button"
+            className="cc-btn cc-btn-primary"
+            data-testid="open-oidc-editor"
+            onClick={openCreateForm}
+          >
+            <Plus size={13} /> Ajouter un fournisseur
+          </button>
         </div>
 
         {providersQuery.isLoading ? (
@@ -436,7 +391,6 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {providers.map((p) => {
               const fullCallback = `${window.location.origin}${p.callback_path}`;
-              const check: ConnectionCheckState = providerChecks[p.slug] ?? { status: "untested" };
               return (
                 <div
                   key={p.id}
@@ -467,7 +421,6 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
                       <code className="font-mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
                         {p.slug}
                       </code>
-                      <ConnectionStatusBadge check={check} testId={`oidc-status-${p.slug}`} />
                       {p.enabled && (
                         <IntegrationHealthBadge
                           health={integrationHealth.healthById.get(p.id)}
@@ -523,15 +476,6 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
                       <button
                         type="button"
                         className="cc-btn"
-                        data-testid={`oidc-test-${p.slug}`}
-                        onClick={() => testMutation.mutate(p)}
-                        disabled={check.status === "testing" || saveMutation.isPending}
-                      >
-                        <PlugZap size={12} /> Tester
-                      </button>
-                      <button
-                        type="button"
-                        className="cc-btn"
                         data-testid={`oidc-edit-${p.slug}`}
                         onClick={() => startEdit(p)}
                         disabled={saveMutation.isPending}
@@ -550,8 +494,6 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
                       </button>
                     </div>
                   </div>
-                  <ConnectionCheckDetail check={check} testId={`oidc-detail-${p.slug}`} />
-
                   <div
                     style={{
                       display: "grid",
@@ -627,8 +569,16 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
 
   return (
     <div data-testid="sso-oidc-tab" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-      <AdminWizard
+      {!editorOpen && formNotice && (
+        <p className="cc-wizard-feedback" role="status" data-testid="oidc-save-feedback">
+          {formNotice}
+        </p>
+      )}
+      <AdminWizardModal
         key={formVersion}
+        open={editorOpen}
+        onClose={resetForm}
+        modalTestId="oidc-editor-modal"
         focusOnMount={formVersion > 0}
         testId="oidc-provider-form"
         submitTestId="oidc-submit-btn"
@@ -641,7 +591,7 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
           setFormNotice(null);
           saveMutation.mutate();
         }}
-        onCancel={editingSlug ? resetForm : undefined}
+        onCancel={resetForm}
         feedback={
           formError
             ? { kind: "err", text: formError, testId: "oidc-form-error" }
