@@ -5,6 +5,7 @@ pub mod audit;
 pub mod auth;
 pub mod github;
 pub mod gitlab;
+pub mod integration_health;
 pub mod ldap;
 pub mod oidc;
 pub mod organizations;

@@ -662,6 +662,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{org}/integrations/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Lists health summaries for connections the caller is allowed to view.
+         * @description Organization `Admin`s see all providers; `SecurityLead`s see GitHub and GitLab only.
+         */
+        get: operations["list_integration_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{org}/members": {
         parameters: {
             query?: never;
@@ -2546,6 +2566,45 @@ export interface components {
             /** @description Branch name or full `refs/heads/...` / `refs/tags/...` reference. */
             ref_name?: string | null;
         };
+        /**
+         * @description Provider name used by the integration-health API and bounded Prometheus labels.
+         * @enum {string}
+         */
+        IntegrationHealthProvider: "github" | "gitlab" | "oidc" | "ldap" | "webhook";
+        /** @description Non-secret per-connection health summary. */
+        IntegrationHealthResponse: {
+            /**
+             * Format: int32
+             * @description Number of consecutive failed checks or dead-letter deliveries.
+             */
+            consecutive_failures: number;
+            /**
+             * Format: uuid
+             * @description Identifier of the configured connection or webhook.
+             */
+            integration_id: string;
+            /**
+             * Format: date-time
+             * @description Timestamp of the latest active check or webhook delivery attempt.
+             */
+            last_checked_at?: string | null;
+            /**
+             * Format: date-time
+             * @description Timestamp of the latest successful active check or webhook delivery.
+             */
+            last_success_at?: string | null;
+            /** @description Human-readable connection name. */
+            name: string;
+            /** @description Integration provider. */
+            provider: components["schemas"]["IntegrationHealthProvider"];
+            /** @description Current health status. */
+            status: components["schemas"]["IntegrationHealthStatus"];
+        };
+        /**
+         * @description Persisted or delivery-derived health status for a configured integration.
+         * @enum {string}
+         */
+        IntegrationHealthStatus: "unknown" | "healthy" | "degraded" | "failing" | "stale";
         /** @description Mapping rule translating an LDAP group (DN or CN) to an `ephor` `Team` and/or `Organization` role. */
         LdapGroupMapping: {
             /** @description LDAP group DN (e.g. `CN=AppSec,OU=Groups,DC=corp,DC=local`) or short CN (e.g. `appsec`). */
@@ -6093,6 +6152,47 @@ export interface operations {
                 };
             };
             /** @description Organization or connection not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    list_integration_health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Non-secret health status for visible integrations */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationHealthResponse"][];
+                };
+            };
+            /** @description Requires Organization SecurityLead or Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization not found */
             404: {
                 headers: {
                     [name: string]: unknown;

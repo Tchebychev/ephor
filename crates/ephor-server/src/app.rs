@@ -168,6 +168,10 @@ fn api_v1_router() -> Router<AppState> {
             get(routes::tokens::list_api_tokens).post(routes::tokens::create_api_token),
         )
         .route(
+            "/api/v1/organizations/{org}/integrations/health",
+            get(routes::integration_health::list_integration_health),
+        )
+        .route(
             "/api/v1/organizations/{org}/tokens/{token_id}",
             delete(routes::tokens::revoke_api_token),
         )
