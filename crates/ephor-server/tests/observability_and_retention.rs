@@ -380,6 +380,7 @@ async fn retention_policy_api_is_admin_only_validated_audited_and_in_openapi() {
     assert_eq!(default_body["ephemeral_scan_retention_days"], 90);
     assert_eq!(default_body["fixed_alert_retention_days"], 365);
     assert_eq!(default_body["audit_log_retention_days"], 365);
+    assert_eq!(default_body["revoked_api_token_retention_days"], 90);
 
     // Invalid bounds rejected with 400 Bad Request.
     let invalid_zero = client
@@ -395,6 +396,23 @@ async fn retention_policy_api_is_admin_only_validated_audited_and_in_openapi() {
         .await
         .expect("PUT invalid 0");
     assert_eq!(invalid_zero.status(), StatusCode::BAD_REQUEST);
+
+    let invalid_revoked_token_retention = client
+        .put(format!(
+            "{}/api/v1/organizations/default/retention",
+            server.base_url()
+        ))
+        .header(COOKIE, &admin_cookie)
+        .header("origin", server.base_url())
+        .header("x-csrf-token", &admin_csrf)
+        .json(&serde_json::json!({ "revoked_api_token_retention_days": 0 }))
+        .send()
+        .await
+        .expect("PUT invalid revoked token retention");
+    assert_eq!(
+        invalid_revoked_token_retention.status(),
+        StatusCode::BAD_REQUEST
+    );
 
     let invalid_high = client
         .put(format!(
@@ -423,7 +441,8 @@ async fn retention_policy_api_is_admin_only_validated_audited_and_in_openapi() {
             "failed_payload_retention_days": 14,
             "ephemeral_scan_retention_days": 30,
             "fixed_alert_retention_days": 180,
-            "audit_log_retention_days": 90
+            "audit_log_retention_days": 90,
+            "revoked_api_token_retention_days": 30
         }))
         .send()
         .await
@@ -434,6 +453,7 @@ async fn retention_policy_api_is_admin_only_validated_audited_and_in_openapi() {
     assert_eq!(updated_body["ephemeral_scan_retention_days"], 30);
     assert_eq!(updated_body["fixed_alert_retention_days"], 180);
     assert_eq!(updated_body["audit_log_retention_days"], 90);
+    assert_eq!(updated_body["revoked_api_token_retention_days"], 30);
 
     // Verify AuditLog captured the retention policy change.
     let audit_resp = client
@@ -687,7 +707,65 @@ async fn retention_sweep_purges_expired_data_preserves_all_active_alerts_and_kee
     .await
     .expect("seed fresh audit log");
 
-    // 5. Expired vs active oidc_jti_replay, sessions, oidc_auth_states.
+    // 5. Revoked API tokens: purge after 90 days, preserve recent and non-revoked rows.
+    let old_revoked_token_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO api_tokens (
+            organization_id, name, token_prefix, token_hash, revoked_at, created_at
+         ) VALUES (
+            $1, 'old-revoked-token', 'oldrev01', $2, now() - INTERVAL '91 days', now() - INTERVAL '100 days'
+         )
+         RETURNING id",
+    )
+    .bind(org_id)
+    .bind("a".repeat(64))
+    .fetch_one(pool)
+    .await
+    .expect("seed expired revoked API token");
+
+    let recent_revoked_token_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO api_tokens (
+            organization_id, name, token_prefix, token_hash, revoked_at, created_at
+         ) VALUES (
+            $1, 'recent-revoked-token', 'newrev01', $2, now() - INTERVAL '89 days', now() - INTERVAL '100 days'
+         )
+         RETURNING id",
+    )
+    .bind(org_id)
+    .bind("b".repeat(64))
+    .fetch_one(pool)
+    .await
+    .expect("seed recent revoked API token");
+
+    let old_active_token_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO api_tokens (
+            organization_id, name, token_prefix, token_hash, created_at
+         ) VALUES (
+            $1, 'old-active-token', 'active01', $2, now() - INTERVAL '500 days'
+         )
+         RETURNING id",
+    )
+    .bind(org_id)
+    .bind("c".repeat(64))
+    .fetch_one(pool)
+    .await
+    .expect("seed old active API token");
+
+    let revoked_token_audit_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO audit_logs (
+            organization_id, actor_label, action, target_type, target_id, metadata, created_at
+         ) VALUES (
+            $1, 'admin@sweep.test', 'api_token.revoked', 'api_token', $2,
+            '{\"name\":\"old-revoked-token\"}'::jsonb, now() - INTERVAL '100 days'
+         )
+         RETURNING id",
+    )
+    .bind(org_id)
+    .bind(old_revoked_token_id.to_string())
+    .fetch_one(pool)
+    .await
+    .expect("seed audit row for revoked token");
+
+    // 6. Expired vs active oidc_jti_replay, sessions, oidc_auth_states.
     sqlx::query(
         "INSERT INTO oidc_jti_replay (jti, issuer, expires_at)
          VALUES ('jti-expired', 'https://token.actions.githubusercontent.com', now() - INTERVAL '1 hour'),
@@ -750,6 +828,7 @@ async fn retention_sweep_purges_expired_data_preserves_all_active_alerts_and_kee
     assert_eq!(report.ephemeral_scan_runs_deleted, 1);
     assert_eq!(report.fixed_alerts_deleted, 1);
     assert_eq!(report.audit_logs_deleted, 1);
+    assert_eq!(report.revoked_api_tokens_deleted, 1);
     assert_eq!(report.expired_sessions_deleted, 1);
     assert_eq!(report.expired_oidc_jtis_deleted, 1);
     assert_eq!(report.expired_oidc_auth_states_deleted, 1);
@@ -801,6 +880,15 @@ async fn retention_sweep_purges_expired_data_preserves_all_active_alerts_and_kee
     // Assert expired audit log deleted, fresh audit log preserved.
     assert!(!row_exists(pool, "audit_logs", expired_audit_id).await);
     assert!(row_exists(pool, "audit_logs", fresh_audit_id).await);
+    assert!(
+        row_exists(pool, "audit_logs", revoked_token_audit_id).await,
+        "revoked token audit metadata must remain until normal audit retention expires"
+    );
+
+    // Assert only revoked tokens older than the configured duration are purged.
+    assert!(!row_exists(pool, "api_tokens", old_revoked_token_id).await);
+    assert!(row_exists(pool, "api_tokens", recent_revoked_token_id).await);
+    assert!(row_exists(pool, "api_tokens", old_active_token_id).await);
 
     // Assert expired jti/sessions/auth_states purged and active ones preserved.
     let remaining_jtis: Vec<String> =

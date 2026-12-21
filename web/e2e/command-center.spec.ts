@@ -274,6 +274,9 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await page.locator('[data-testid^="revoke-token-"]').first().click();
   await expect(page.getByRole("alertdialog")).toBeVisible();
   await page.getByTestId("confirm-dialog-confirm").click();
+  await expect(page.getByTestId("tokens-table-card")).not.toContainText("ci-e2e-runner");
+  await page.getByTestId("toggle-revoked-tokens").click();
+  await expect(page.getByTestId("tokens-table-card")).toContainText("ci-e2e-runner");
   await expect(page.getByTestId("tokens-table-card")).toContainText("Révoqué");
 
   // AuditLog verification & JSON export

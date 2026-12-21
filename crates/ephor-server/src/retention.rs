@@ -20,6 +20,9 @@ pub const DEFAULT_FIXED_ALERT_RETENTION_DAYS: i32 = 365;
 /// Default retention duration (days) for `audit_logs`.
 pub const DEFAULT_AUDIT_LOG_RETENTION_DAYS: i32 = 365;
 
+/// Default retention duration (days) for revoked API token records.
+pub const DEFAULT_REVOKED_API_TOKEN_RETENTION_DAYS: i32 = 90;
+
 /// Minimum allowed configurable retention period in days.
 pub const MIN_RETENTION_DAYS: i32 = 1;
 
@@ -43,6 +46,8 @@ pub struct RetentionPolicyResponse {
     pub fixed_alert_retention_days: i32,
     /// Days to retain `audit_logs` before scheduled archival purge (default `365`).
     pub audit_log_retention_days: i32,
+    /// Days to retain revoked API token records after `revoked_at` (default `90`).
+    pub revoked_api_token_retention_days: i32,
     /// Last policy update timestamp (UTC).
     pub updated_at: DateTime<Utc>,
 }
@@ -62,6 +67,9 @@ pub struct UpdateRetentionPolicyRequest {
     /// Optional updated retention days for `audit_logs` (`1..=3650`).
     #[serde(default)]
     pub audit_log_retention_days: Option<i32>,
+    /// Optional updated retention days for revoked API token records (`1..=3650`).
+    #[serde(default)]
+    pub revoked_api_token_retention_days: Option<i32>,
 }
 
 /// Counters produced by a single [`run_retention_sweep`] execution.
@@ -75,6 +83,8 @@ pub struct RetentionSweepReport {
     pub fixed_alerts_deleted: u64,
     /// Number of expired `audit_logs` deleted under controlled retention purge.
     pub audit_logs_deleted: u64,
+    /// Number of revoked API token records deleted after their retention period.
+    pub revoked_api_tokens_deleted: u64,
     /// Number of expired or revoked `sessions` deleted.
     pub expired_sessions_deleted: u64,
     /// Number of expired `oidc_jti_replay` rows deleted.
@@ -90,6 +100,7 @@ impl RetentionSweepReport {
             + self.ephemeral_scan_runs_deleted
             + self.fixed_alerts_deleted
             + self.audit_logs_deleted
+            + self.revoked_api_tokens_deleted
             + self.expired_sessions_deleted
             + self.expired_oidc_jtis_deleted
             + self.expired_oidc_auth_states_deleted
@@ -103,6 +114,7 @@ struct OrgRetentionRow {
     ephemeral_scan_retention_days: i32,
     fixed_alert_retention_days: i32,
     audit_log_retention_days: i32,
+    revoked_api_token_retention_days: i32,
 }
 
 /// Loads the configured retention policy for `organization_id`.
@@ -116,6 +128,7 @@ pub async fn get_retention_policy(
                 ephemeral_scan_retention_days,
                 fixed_alert_retention_days,
                 audit_log_retention_days,
+                revoked_api_token_retention_days,
                 updated_at
          FROM organizations
          WHERE id = $1",
@@ -143,6 +156,10 @@ pub async fn update_retention_policy(
     )?;
     validate_optional_days(req.fixed_alert_retention_days, "fixed_alert_retention_days")?;
     validate_optional_days(req.audit_log_retention_days, "audit_log_retention_days")?;
+    validate_optional_days(
+        req.revoked_api_token_retention_days,
+        "revoked_api_token_retention_days",
+    )?;
 
     let updated: Option<RetentionPolicyResponse> = sqlx::query_as(
         "UPDATE organizations
@@ -150,6 +167,7 @@ pub async fn update_retention_policy(
              ephemeral_scan_retention_days = COALESCE($3, ephemeral_scan_retention_days),
              fixed_alert_retention_days = COALESCE($4, fixed_alert_retention_days),
              audit_log_retention_days = COALESCE($5, audit_log_retention_days),
+             revoked_api_token_retention_days = COALESCE($6, revoked_api_token_retention_days),
              updated_at = now()
          WHERE id = $1
          RETURNING id AS organization_id,
@@ -157,6 +175,7 @@ pub async fn update_retention_policy(
                    ephemeral_scan_retention_days,
                    fixed_alert_retention_days,
                    audit_log_retention_days,
+                   revoked_api_token_retention_days,
                    updated_at",
     )
     .bind(organization_id)
@@ -164,6 +183,7 @@ pub async fn update_retention_policy(
     .bind(req.ephemeral_scan_retention_days)
     .bind(req.fixed_alert_retention_days)
     .bind(req.audit_log_retention_days)
+    .bind(req.revoked_api_token_retention_days)
     .fetch_optional(pool)
     .await?;
 
@@ -203,7 +223,8 @@ pub async fn run_retention_sweep(pool: &PgPool) -> ServerResult<RetentionSweepRe
                 failed_payload_retention_days,
                 ephemeral_scan_retention_days,
                 fixed_alert_retention_days,
-                audit_log_retention_days
+                audit_log_retention_days,
+                revoked_api_token_retention_days
          FROM organizations
          ORDER BY id ASC",
     )
@@ -336,6 +357,22 @@ async fn sweep_organization_retention(
         .execute(&mut **tx)
         .await?;
     report.audit_logs_deleted = report.audit_logs_deleted.saturating_add(deleted_audits);
+
+    // 5. Purge revoked API token records without changing the separate append-only audit trail.
+    let deleted_revoked_tokens = sqlx::query(
+        "DELETE FROM api_tokens
+         WHERE organization_id = $1
+           AND revoked_at IS NOT NULL
+           AND revoked_at < now() - ($2::int * INTERVAL '1 day')",
+    )
+    .bind(org.id)
+    .bind(org.revoked_api_token_retention_days)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    report.revoked_api_tokens_deleted = report
+        .revoked_api_tokens_deleted
+        .saturating_add(deleted_revoked_tokens);
 
     Ok(())
 }

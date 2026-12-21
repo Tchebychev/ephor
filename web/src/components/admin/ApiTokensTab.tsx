@@ -110,6 +110,7 @@ export function ApiTokensTab({ me, organization }: AdminTabProps) {
   const [revokeError, setRevokeError] = useState<string | null>(null);
   const [tokenToRevoke, setTokenToRevoke] = useState<ApiTokenSummary | null>(null);
   const [createdBanner, setCreatedBanner] = useState<CreatedApiTokenResponse | null>(null);
+  const [showRevokedTokens, setShowRevokedTokens] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const bannerHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -121,8 +122,8 @@ export function ApiTokensTab({ me, organization }: AdminTabProps) {
   }, [createdBanner]);
 
   const tokensQuery = useQuery({
-    queryKey: ["api-tokens", organization.slug],
-    queryFn: () => api.listApiTokens(organization.slug),
+    queryKey: ["api-tokens", organization.slug, showRevokedTokens],
+    queryFn: () => api.listApiTokens(organization.slug, showRevokedTokens),
   });
 
   const projectsQuery = useQuery({
@@ -460,9 +461,31 @@ export function ApiTokensTab({ me, organization }: AdminTabProps) {
 
       {/* Token Table */}
       <section className="cc-card" data-testid="tokens-table-card">
-        <h3 style={{ margin: "0 0 12px", fontSize: 14, color: "var(--text-strong)" }}>
-          Jetons API ({tokens.length})
-        </h3>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 12,
+            marginBottom: 12,
+          }}
+        >
+          <h3 style={{ margin: 0, fontSize: 14, color: "var(--text-strong)" }}>
+            {showRevokedTokens
+              ? `Jetons révoqués (${tokens.length})`
+              : `Jetons API (${tokens.length})`}
+          </h3>
+          <button
+            type="button"
+            className="cc-btn"
+            data-testid="toggle-revoked-tokens"
+            aria-pressed={showRevokedTokens}
+            onClick={() => setShowRevokedTokens((visible) => !visible)}
+            style={{ padding: "5px 8px", fontSize: 11.5 }}
+          >
+            {showRevokedTokens ? "Afficher les jetons actifs" : "Afficher les jetons révoqués"}
+          </button>
+        </div>
         {revokeError && (
           <p className="cc-wizard-feedback" role="alert">
             {revokeError}
@@ -470,7 +493,9 @@ export function ApiTokensTab({ me, organization }: AdminTabProps) {
         )}
         {tokens.length === 0 ? (
           <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-            Aucun jeton API configuré.
+            {showRevokedTokens
+              ? "Aucun jeton révoqué à afficher."
+              : "Aucun jeton API configuré."}
           </div>
         ) : (
           <div style={{ overflowX: "auto" }}>

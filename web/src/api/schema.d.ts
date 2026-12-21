@@ -2992,6 +2992,11 @@ export interface components {
              */
             organization_id: string;
             /**
+             * Format: int32
+             * @description Days to retain revoked API token records after `revoked_at` (default `90`).
+             */
+            revoked_api_token_retention_days: number;
+            /**
              * Format: date-time
              * @description Last policy update timestamp (UTC).
              */
@@ -3626,6 +3631,11 @@ export interface components {
              * @description Optional updated retention days for `Fixed` alerts (`1..=3650`).
              */
             fixed_alert_retention_days?: number | null;
+            /**
+             * Format: int32
+             * @description Optional updated retention days for revoked API token records (`1..=3650`).
+             */
+            revoked_api_token_retention_days?: number | null;
         };
         /** @description Request payload for `PUT /api/v1/organizations/{org}/projects/{project}/scan-schedules/{schedule_id}`. */
         UpdateScanScheduleRequest: {
@@ -7636,7 +7646,10 @@ export interface operations {
     };
     list_api_tokens: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional revoked-state filter; omitted preserves the all-token listing */
+                revoked?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Organization slug or UUID */

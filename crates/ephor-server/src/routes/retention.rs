@@ -84,6 +84,7 @@ pub async fn update_retention_policy(
                 "ephemeral_scan_retention_days": updated.ephemeral_scan_retention_days,
                 "fixed_alert_retention_days": updated.fixed_alert_retention_days,
                 "audit_log_retention_days": updated.audit_log_retention_days,
+                "revoked_api_token_retention_days": updated.revoked_api_token_retention_days,
             }),
         },
     )

@@ -730,6 +730,9 @@ test("Developer can create, use, and revoke a personal token scoped to their own
   await expect(dialog).toBeVisible();
   await dialog.getByTestId("confirm-dialog-confirm").click();
   await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId("tokens-table-card")).not.toContainText("dev-personal-alerts");
+  await page.getByTestId("toggle-revoked-tokens").click();
+  await expect(page.getByTestId("tokens-table-card")).toContainText("dev-personal-alerts");
   await expect(page.getByTestId("tokens-table-card")).toContainText("Révoqué");
   const afterRevoke = await page.request.get(`${server.baseUrl}/api/v1/tokens/self`, {
     headers: { Authorization: `Bearer ${rawPat}` },

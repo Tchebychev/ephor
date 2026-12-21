@@ -356,6 +356,53 @@ async fn api_tokens_one_time_display_sha256_storage_scope_rbac_expiry_revocation
         .expect("revoked check");
     assert_eq!(revoked_check.status(), StatusCode::UNAUTHORIZED);
 
+    let tokens_without_filter: Vec<Value> = client
+        .get(format!("{base}/api/v1/organizations/default/tokens"))
+        .header(COOKIE, &admin.cookie)
+        .send()
+        .await
+        .expect("list all tokens after revocation")
+        .json()
+        .await
+        .expect("all tokens JSON");
+    let revoked_org_token = tokens_without_filter
+        .iter()
+        .find(|token| token["id"] == org_token_id)
+        .expect("default listing preserves the existing all-token behavior");
+    assert!(!revoked_org_token["revoked_at"].is_null());
+
+    let non_revoked_tokens: Vec<Value> = client
+        .get(format!(
+            "{base}/api/v1/organizations/default/tokens?revoked=false"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .send()
+        .await
+        .expect("list non-revoked tokens")
+        .json()
+        .await
+        .expect("non-revoked tokens JSON");
+    assert!(
+        non_revoked_tokens
+            .iter()
+            .all(|token| token["id"] != org_token_id),
+        "revoked tokens must be excluded when revoked=false"
+    );
+
+    let revoked_tokens: Vec<Value> = client
+        .get(format!(
+            "{base}/api/v1/organizations/default/tokens?revoked=true"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .send()
+        .await
+        .expect("list revoked tokens")
+        .json()
+        .await
+        .expect("revoked tokens JSON");
+    assert_eq!(revoked_tokens.len(), 1);
+    assert_eq!(revoked_tokens[0]["id"], org_token_id);
+
     server.shutdown().await;
 }
 

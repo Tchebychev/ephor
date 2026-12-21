@@ -1,12 +1,12 @@
 //! Scoped API token management (`ephor_org_...`, `ephor_proj_...`, `ephor_user_...`) and Bearer self-inspection.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::json;
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::audit::{self, AuditEvent};
@@ -46,6 +46,13 @@ pub struct CreateApiTokenRequest {
     /// Optional UTC expiration timestamp (`null` = non-expiring until revoked).
     #[serde(default)]
     pub expires_at: Option<DateTime<Utc>>,
+}
+
+/// Optional filter for the revoked state of API tokens.
+#[derive(Debug, Default, Deserialize, IntoParams)]
+pub struct ListApiTokensQuery {
+    /// `true` lists only revoked tokens; `false` lists only non-revoked tokens; omitted lists all.
+    pub revoked: Option<bool>,
 }
 
 /// Creates a scoped API token (`organization`, `project`, or personal `user`) and returns its raw
@@ -249,7 +256,10 @@ pub async fn create_api_token(
     get,
     path = "/api/v1/organizations/{org}/tokens",
     tag = "tokens",
-    params(("org" = String, Path, description = "Organization slug or UUID")),
+    params(
+        ("org" = String, Path, description = "Organization slug or UUID"),
+        ("revoked" = Option<bool>, Query, description = "Optional revoked-state filter; omitted preserves the all-token listing"),
+    ),
     responses(
         (status = 200, description = "API token metadata list", body = [ApiTokenSummary]),
         (status = 403, description = "Not a member of this organization", body = ApiErrorBody),
@@ -259,6 +269,7 @@ pub async fn list_api_tokens(
     State(state): State<AppState>,
     SessionUser(session): SessionUser,
     Path(org_ref): Path<String>,
+    Query(query): Query<ListApiTokensQuery>,
 ) -> ApiResult<Json<Vec<ApiTokenSummary>>> {
     let org = db::find_organization(&state.pool, &org_ref).await?;
     let org_role = effective_org_role(&state.pool, session.user.id, org.id).await?;
@@ -279,9 +290,11 @@ pub async fn list_api_tokens(
                  LEFT JOIN projects p ON p.id = t.project_id
                  LEFT JOIN users u ON u.id = t.owner_user_id
                  WHERE t.organization_id = $1
+                   AND ($2::boolean IS NULL OR (t.revoked_at IS NOT NULL) = $2)
                  ORDER BY t.created_at DESC",
             )
             .bind(org.id)
+            .bind(query.revoked)
             .fetch_all(&state.pool)
             .await?
         }
@@ -296,10 +309,12 @@ pub async fn list_api_tokens(
                  LEFT JOIN users u ON u.id = t.owner_user_id
                  WHERE t.organization_id = $1
                    AND (t.project_id IS NOT NULL OR t.owner_user_id = $2)
+                   AND ($3::boolean IS NULL OR (t.revoked_at IS NOT NULL) = $3)
                  ORDER BY t.created_at DESC",
             )
             .bind(org.id)
             .bind(session.user.id)
+            .bind(query.revoked)
             .fetch_all(&state.pool)
             .await?
         }
@@ -339,11 +354,13 @@ pub async fn list_api_tokens(
                  LEFT JOIN users u ON u.id = t.owner_user_id
                  WHERE t.organization_id = $1
                    AND (t.owner_user_id = $2 OR t.project_id = ANY($3))
+                   AND ($4::boolean IS NULL OR (t.revoked_at IS NOT NULL) = $4)
                  ORDER BY t.created_at DESC",
             )
             .bind(org.id)
             .bind(session.user.id)
             .bind(&lead_projects)
+            .bind(query.revoked)
             .fetch_all(&state.pool)
             .await?
         }

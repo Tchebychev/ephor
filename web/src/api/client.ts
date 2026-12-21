@@ -462,9 +462,10 @@ export const api = {
   },
 
   // API Tokens
-  listApiTokens(org: string): Promise<ApiTokenSummary[]> {
+  listApiTokens(org: string, revoked?: boolean): Promise<ApiTokenSummary[]> {
+    const query = revoked === undefined ? "" : `?revoked=${revoked}`;
     return apiRequest<ApiTokenSummary[]>(
-      `/api/v1/organizations/${encodeURIComponent(org)}/tokens`,
+      `/api/v1/organizations/${encodeURIComponent(org)}/tokens${query}`,
     );
   },
 
