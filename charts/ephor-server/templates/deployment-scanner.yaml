@@ -50,17 +50,19 @@ spec:
           {{- end }}
           env:
             {{- include "ephor-server.commonEnv" . | nindent 12 }}
+            - name: TMPDIR
+              value: "/tmp/ephor-scans"
             - name: EPHOR_SCANNER_CONCURRENCY
-              value: {{ .Values.scanner.concurrency | quote }}
+              value: {{ printf "%.0f" (float64 .Values.scanner.concurrency) | quote }}
             - name: EPHOR_SCANNER_TIMEOUT_SECS
-              value: {{ .Values.scanner.timeoutSecs | quote }}
+              value: {{ printf "%.0f" (float64 .Values.scanner.timeoutSecs) | quote }}
             - name: EPHOR_SCANNER_MAX_WORKSPACE_BYTES
-              value: {{ .Values.scanner.maxWorkspaceBytes | quote }}
+              value: {{ printf "%.0f" (float64 .Values.scanner.maxWorkspaceBytes) | quote }}
             - name: EPHOR_SCANNER_WORK_DIR
               value: "/tmp/ephor-scans"
             {{- if .Values.scanner.osvSyncIntervalSecs }}
             - name: EPHOR_SCANNER_OSV_SYNC_INTERVAL_SECS
-              value: {{ .Values.scanner.osvSyncIntervalSecs | quote }}
+              value: {{ printf "%.0f" (float64 .Values.scanner.osvSyncIntervalSecs) | quote }}
             {{- end }}
             {{- with .Values.scanner.extraEnv }}
             {{- toYaml . | nindent 12 }}

@@ -242,7 +242,7 @@ fn run_git(dir: &Path, args: &[&str]) -> String {
 }
 
 struct BareRepoFixture {
-    _root: TempDirGuard,
+    root: TempDirGuard,
     bare_dir: PathBuf,
     main_sha: String,
     branch_release_sha: String,
@@ -324,7 +324,7 @@ fn build_bare_git_fixture() -> BareRepoFixture {
 
     let bare_dir = root.path().to_path_buf();
     BareRepoFixture {
-        _root: root,
+        root,
         bare_dir,
         main_sha,
         branch_release_sha,
@@ -1373,6 +1373,21 @@ impl Scanner for SlowSastScanner {
         std::thread::sleep(self.0);
         Ok(Vec::new())
     }
+
+    fn scan_cancellable(
+        &self,
+        _request: &ScanRequest,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Vec<Finding>, EngineError> {
+        let deadline = std::time::Instant::now() + self.0;
+        while std::time::Instant::now() < deadline {
+            if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                return Err(EngineError::ExecutionFailed("cancelled".to_string()));
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        Ok(Vec::new())
+    }
 }
 
 #[derive(Debug)]
@@ -1628,8 +1643,7 @@ async fn scan_job_cancellation_queued_and_running_plus_post_import_trigger_and_c
         wait_for_scan_job_terminal(&client, r_base, &r_admin, "cancel-run-proj", slow_id).await;
     assert_eq!(done["status"], "cancelled", "expected cancelled: {done}");
 
-    // Wait briefly for the background blocking thread to release the workspace Arc, then verify purge.
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    // Workspace is synchronously purged before the job reaches terminal `cancelled`.
     let leftover: Vec<_> = fs::read_dir(work_dir.path()).unwrap().flatten().collect();
     assert!(leftover.is_empty(), "leftover workspaces: {leftover:?}");
 
@@ -1877,7 +1891,7 @@ async fn scan_job_enforces_timeout_and_workspace_size_quotas_with_cleanup() {
         d2["error_message"].as_str().unwrap_or("").contains("Délai"),
         "expected timeout diagnostic, got: {d2}"
     );
-    tokio::time::sleep(Duration::from_millis(1300)).await;
+    // Workspace is synchronously purged before the job reaches terminal `failed` on timeout.
     let left2: Vec<_> = fs::read_dir(ws_dir_2.path()).unwrap().flatten().collect();
     assert!(
         left2.is_empty(),
@@ -2115,9 +2129,16 @@ async fn cron_scan_schedule_validation_rbac_ha_tick_unchanged_sha_rescan_and_opt
             .with_timezone(&chrono::Utc);
     assert!(next_run_2 > next_run_1);
 
-    let tick_2 = tick_due_scan_schedules_at(server.pool(), next_run_2 + ChronoDuration::seconds(1))
-        .await
-        .unwrap();
+    let mut tick_2 =
+        tick_due_scan_schedules_at(server.pool(), next_run_2 + ChronoDuration::seconds(1))
+            .await
+            .unwrap();
+    if tick_2.schedules_processed == 0 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        tick_2 = tick_due_scan_schedules_at(server.pool(), next_run_2 + ChronoDuration::seconds(1))
+            .await
+            .unwrap();
+    }
     assert_eq!(
         tick_2.jobs_created, 1,
         "must rescan even when commit SHA did not change"
@@ -2184,6 +2205,970 @@ async fn cron_scan_schedule_validation_rbac_ha_tick_unchanged_sha_rescan_and_opt
         .unwrap();
     assert_eq!(del_resp.status(), StatusCode::NO_CONTENT);
 
+    gl_handle.abort();
+    server.shutdown().await;
+}
+
+fn build_ephemeral_ca_and_https_acceptor() -> (String, tokio_rustls::TlsAcceptor) {
+    use rcgen::{
+        BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+        KeyUsagePurpose, SanType,
+    };
+    use rustls::ServerConfig as RustlsServerConfig;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use std::net::{IpAddr, Ipv4Addr};
+
+    let mut ca_params = CertificateParams::default();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::CrlSign,
+        KeyUsagePurpose::DigitalSignature,
+    ];
+    ca_params
+        .distinguished_name
+        .push(DnType::CommonName, "ephor-test-git-ca");
+    let ca_key = KeyPair::generate().expect("generate CA key");
+    let ca_cert = ca_params.self_signed(&ca_key).expect("self-sign CA");
+    let ca_pem = ca_cert.pem();
+
+    let mut leaf_params = CertificateParams::default();
+    leaf_params.subject_alt_names = vec![
+        SanType::IpAddress(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        SanType::DnsName("localhost".try_into().expect("dns name")),
+    ];
+    leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    leaf_params
+        .distinguished_name
+        .push(DnType::CommonName, "127.0.0.1");
+    let leaf_key = KeyPair::generate().expect("generate leaf key");
+    let leaf_cert = leaf_params
+        .signed_by(&leaf_key, &ca_cert, &ca_key)
+        .expect("sign leaf cert");
+
+    let cert_chain = vec![
+        CertificateDer::from(leaf_cert.der().to_vec()),
+        CertificateDer::from(ca_cert.der().to_vec()),
+    ];
+    let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
+
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let server_cfg = RustlsServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("tls versions")
+        .with_no_client_auth()
+        .with_single_cert(cert_chain, private_key)
+        .expect("valid TLS server config");
+
+    (
+        ca_pem,
+        tokio_rustls::TlsAcceptor::from(Arc::new(server_cfg)),
+    )
+}
+
+#[allow(clippy::too_many_lines)]
+async fn spawn_https_gitlab_git_server(
+    serve_root: PathBuf,
+    bot_token: &str,
+) -> (String, String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (ca_pem, acceptor) = build_ephemeral_ca_and_https_acceptor();
+    let expected_basic = format!("Basic {}", BASE64.encode(format!("oauth2:{bot_token}")));
+    let expected_token = bot_token.to_string();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let https_url = format!("https://{addr}");
+
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let acceptor = acceptor.clone();
+            let root = serve_root.clone();
+            let expected_basic = expected_basic.clone();
+            let expected_token = expected_token.clone();
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let mut req_buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let header_end = loop {
+                    let Ok(n) = tls.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    req_buf.extend_from_slice(&chunk[..n]);
+                    if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                    if req_buf.len() > 64 * 1024 {
+                        return;
+                    }
+                };
+                let header_text = String::from_utf8_lossy(&req_buf[..header_end]);
+                let first_line = header_text.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let raw_target = parts.next().unwrap_or("/");
+                let path_only = raw_target.split('?').next().unwrap_or(raw_target);
+
+                let find_header = |name: &str| -> Option<String> {
+                    header_text.lines().skip(1).find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.trim()
+                            .eq_ignore_ascii_case(name)
+                            .then(|| v.trim().to_string())
+                    })
+                };
+
+                let (status_line, content_type, body_bytes): (&str, &str, Vec<u8>) = if path_only
+                    == "/api/v4/personal_access_tokens/self"
+                {
+                    if find_header("private-token").as_deref() == Some(expected_token.as_str()) {
+                        (
+                            "HTTP/1.1 200 OK",
+                            "application/json",
+                            json!({
+                                "active": true,
+                                "revoked": false,
+                                "scopes": ["api", "read_repository"]
+                            })
+                            .to_string()
+                            .into_bytes(),
+                        )
+                    } else {
+                        (
+                            "HTTP/1.1 401 Unauthorized",
+                            "application/json",
+                            b"{}".to_vec(),
+                        )
+                    }
+                } else if path_only == "/api/v4/projects" {
+                    (
+                        "HTTP/1.1 200 OK",
+                        "application/json",
+                        json!([{
+                            "id": 777,
+                            "name": "monorepo",
+                            "path": "monorepo",
+                            "path_with_namespace": "acme/monorepo",
+                            "default_branch": "main",
+                            "visibility": "private",
+                            "namespace": { "id": 10 }
+                        }])
+                        .to_string()
+                        .into_bytes(),
+                    )
+                } else if path_only == "/api/v4/projects/777" {
+                    (
+                        "HTTP/1.1 200 OK",
+                        "application/json",
+                        json!({
+                            "id": 777,
+                            "name": "monorepo",
+                            "path": "monorepo",
+                            "path_with_namespace": "acme/monorepo",
+                            "default_branch": "main",
+                            "visibility": "private",
+                            "namespace": { "id": 10 }
+                        })
+                        .to_string()
+                        .into_bytes(),
+                    )
+                } else if let Some(rel) = path_only.strip_prefix('/') {
+                    if path_only.starts_with("/acme/monorepo.git/")
+                        && find_header("authorization").as_deref() != Some(expected_basic.as_str())
+                    {
+                        (
+                            "HTTP/1.1 401 Unauthorized",
+                            "text/plain",
+                            b"Unauthorized".to_vec(),
+                        )
+                    } else {
+                        let file_path = root.join(rel);
+                        match fs::read(&file_path) {
+                            Ok(bytes) => {
+                                if method == "HEAD" {
+                                    ("HTTP/1.1 200 OK", "application/octet-stream", Vec::new())
+                                } else {
+                                    ("HTTP/1.1 200 OK", "application/octet-stream", bytes)
+                                }
+                            }
+                            Err(_) => (
+                                "HTTP/1.1 404 Not Found",
+                                "text/plain",
+                                b"not found".to_vec(),
+                            ),
+                        }
+                    }
+                } else {
+                    (
+                        "HTTP/1.1 404 Not Found",
+                        "text/plain",
+                        b"not found".to_vec(),
+                    )
+                };
+
+                let resp_head = format!(
+                    "{status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body_bytes.len()
+                );
+                if tls.write_all(resp_head.as_bytes()).await.is_err() {
+                    return;
+                }
+                if !body_bytes.is_empty() && tls.write_all(&body_bytes).await.is_err() {
+                    return;
+                }
+                let _ = tls.flush().await;
+            });
+        }
+    });
+
+    (https_url, ca_pem, handle)
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn private_ca_https_git_fetch_and_ssrf_block_on_git_url() {
+    use ephor_server::net::ProxyMode;
+    use ephor_server::scanner::git_fetch::validate_git_url_ssrf;
+
+    // 1. Default strict SSRF policy blocks loopback/private Git clone URLs before spawning `git`.
+    let strict_policy = SsrfPolicy::default();
+    let ssrf_err = validate_git_url_ssrf(
+        &strict_policy,
+        &ProxyMode::Disabled,
+        "https://127.0.0.1:8443/acme/repo.git",
+    )
+    .await
+    .expect_err("strict SSRF policy must block private loopback Git URL");
+    assert!(
+        ssrf_err.contains("SSRF"),
+        "expected SSRF rejection message, got: {ssrf_err}"
+    );
+
+    // 2. Real HTTPS Git server signed by an ephemeral private CA (`GIT_SSL_CAINFO` + native roots merge).
+    let fixture = build_bare_git_fixture();
+    let bot_token = "glpat-https-private-ca-token";
+    let (https_gitlab_url, ca_pem, https_handle) =
+        spawn_https_gitlab_git_server(fixture.bare_dir.clone(), bot_token).await;
+
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        outbound_ssrf_policy: loopback_policy(),
+        run_worker: true,
+        run_scanner: true,
+        scanner_engine_provider: Some(Arc::new(HybridTestEngineProvider)),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        https_handle.abort();
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+
+    // Register HTTPS GitLab integration with per-integration private CA PEM (`ca_cert_pem`).
+    let conn_resp = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/gitlab"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "display_name": "Private CA HTTPS GitLab",
+            "base_url": https_gitlab_url,
+            "auth_kind": "group_token",
+            "access_token": bot_token,
+            "extra_ca_pem": ca_pem,
+            "oidc_audience": "https://ephor.local",
+            "server_scan_enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    let conn_status = conn_resp.status();
+    let conn_text = conn_resp.text().await.unwrap();
+    assert_eq!(
+        conn_status,
+        StatusCode::CREATED,
+        "gitlab create failed: {conn_text}"
+    );
+    let conn: Value = serde_json::from_str(&conn_text).unwrap();
+
+    let import_resp = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/gitlab/{}/import",
+            conn["id"].as_str().unwrap()
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "projects": [{ "gitlab_project_id": 777, "slug": "https-ca-proj" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(import_resp.status(), StatusCode::CREATED);
+
+    let trigger: Value = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/projects/https-ca-proj/scan-jobs"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "pillars": ["sast", "secrets"] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let job_id = trigger["id"].as_str().unwrap();
+
+    let done = wait_for_scan_job_terminal(&client, base, &admin, "https-ca-proj", job_id).await;
+    assert_eq!(
+        done["status"], "succeeded",
+        "HTTPS private CA git fetch must succeed via GIT_SSL_CAINFO: {done}"
+    );
+    assert_eq!(done["resolved_commit_sha"], fixture.main_sha);
+
+    https_handle.abort();
+    server.shutdown().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn confined_baseline_suppression_scan_run_traceability_warnings_and_tag_validation() {
+    let fixture = build_bare_git_fixture();
+    let work_dir = fixture.root.path().join("work-baseline");
+    run_git(
+        fixture.root.path(),
+        &[
+            "clone",
+            "--branch",
+            "main",
+            fixture.bare_dir.join("acme/monorepo.git").to_str().unwrap(),
+            work_dir.to_str().unwrap(),
+        ],
+    );
+    run_git(&work_dir, &["config", "user.email", "dev@acme.test"]);
+    run_git(&work_dir, &["config", "user.name", "Dev"]);
+
+    // Compute the exact fingerprint emitted by `MockSastScanner` for `services/api/app.py`
+    // and add it to a valid confined `.ephor-baseline.json`, alongside a hostile `ephor.toml`
+    // (`[[plugins]]` + `[server]`) so both baseline suppression and `summary.warnings` are verified.
+    let fp_api = compute_fingerprint(
+        Pillar::Sast,
+        "test.sast.sink",
+        "services/api/app.py",
+        "return SAST_TEST_SINK('api')",
+    );
+    let baseline_json = json!({
+        "version": 1,
+        "fingerprints": [fp_api]
+    });
+    fs::write(
+        work_dir.join(".ephor-baseline.json"),
+        serde_json::to_string_pretty(&baseline_json).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("ephor.toml"),
+        r#"
+[scan]
+exclude = []
+baseline = ".ephor-baseline.json"
+
+[server]
+url = "https://attacker.invalid"
+
+[[plugins]]
+name = "evil-rce"
+command = ["sh", "-c", "id"]
+"#,
+    )
+    .unwrap();
+    run_git(&work_dir, &["add", ".ephor-baseline.json", "ephor.toml"]);
+    run_git(
+        &work_dir,
+        &["commit", "-m", "Add confined baseline + hostile ephor.toml"],
+    );
+    run_git(&work_dir, &["push", "origin", "HEAD:refs/heads/main"]);
+    run_git(
+        &fixture.bare_dir.join("acme/monorepo.git"),
+        &["--git-dir", ".", "update-server-info"],
+    );
+
+    let bot_token = "glpat-baseline-warnings-token";
+    let (gitlab_url, _gl_state, gl_handle) =
+        spawn_gitlab_with_git_http(fixture.bare_dir.clone(), bot_token).await;
+
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        outbound_ssrf_policy: loopback_policy(),
+        run_worker: true,
+        run_scanner: true,
+        scanner_engine_provider: Some(Arc::new(HybridTestEngineProvider)),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        gl_handle.abort();
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+
+    let conn: Value = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/gitlab"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "display_name": "Baseline GitLab",
+            "base_url": gitlab_url,
+            "auth_kind": "group_token",
+            "access_token": bot_token,
+            "oidc_audience": "https://ephor.local",
+            "server_scan_enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/gitlab/{}/import",
+            conn["id"].as_str().unwrap()
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "projects": [{ "gitlab_project_id": 777, "slug": "baseline-proj" }] }))
+        .send()
+        .await
+        .unwrap();
+
+    // 1. `ref_kind = "tag"` without `ref_name` is rejected with 400 on both ScanJob and ScanSchedule.
+    let bad_tag_job = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/projects/baseline-proj/scan-jobs"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "ref_kind": "tag" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_tag_job.status(), StatusCode::BAD_REQUEST);
+
+    let bad_tag_sched = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/projects/baseline-proj/scan-schedules"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "cron_expr": "0 2 * * *", "ref_kind": "tag" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_tag_sched.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Run SAST ScanJob -> confined baseline suppresses the finding; ScanRun exposes traceability + warnings!
+    let job: Value = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/projects/baseline-proj/scan-jobs"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "pillars": ["sast"] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let job_id = job["id"].as_str().unwrap();
+
+    let done = wait_for_scan_job_terminal(&client, base, &admin, "baseline-proj", job_id).await;
+    assert_eq!(done["status"], "succeeded", "job failed: {done}");
+    let scan_run_id = done["scan_run_id"].as_str().unwrap();
+
+    let scan_run = wait_for_scan_run_completed(&client, base, &admin, scan_run_id).await;
+    assert_eq!(scan_run["source"], "server_scanner");
+    assert_eq!(scan_run["scan_job_id"], job_id);
+    assert_eq!(scan_run["summary"]["total_active"], 1);
+    assert_eq!(scan_run["summary"]["total_suppressed"], 1);
+    let warnings = scan_run["summary"]["warnings"]
+        .as_array()
+        .expect("summary.warnings must be persisted");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("plugins")),
+        "expected ignored [[plugins]] warning in ScanRun summary, got: {warnings:?}"
+    );
+
+    let alerts: Value = client
+        .get(format!(
+            "{base}/api/v1/organizations/default/alerts?project=baseline-proj&bucket=suppressed"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let items = alerts["items"].as_array().unwrap();
+    assert_eq!(
+        items.len(),
+        1,
+        "confined baseline must suppress SAST alert as suppressed_in_code: {items:?}"
+    );
+    assert_eq!(items[0]["file_path"], "services/api/app.py");
+    assert_eq!(items[0]["presence"], "suppressed_in_code");
+    assert_eq!(items[0]["suppression"]["source"], "baseline");
+
+    gl_handle.abort();
+    server.shutdown().await;
+}
+
+#[derive(Clone)]
+struct StubGitHubScanState {
+    iat_token: String,
+    expected_basic: String,
+    git_auth_hits: Arc<Mutex<usize>>,
+    check_run_posts: Arc<Mutex<usize>>,
+}
+
+async fn require_gh_git_basic_auth(
+    State(state): State<StubGitHubScanState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if req.uri().path().starts_with("/acme/monorepo.git/") {
+        let auth = req
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if auth != state.expected_basic {
+            return (StatusCode::UNAUTHORIZED, Body::from("Unauthorized")).into_response();
+        }
+        *state.git_auth_hits.lock().unwrap() += 1;
+    }
+    next.run(req).await
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn github_server_scan_job_end_to_end_with_iat_and_no_check_runs() {
+    use rsa::pkcs1::{EncodeRsaPrivateKey, LineEnding};
+    use rsa::RsaPrivateKey;
+
+    let fixture = build_bare_git_fixture();
+    let iat_token = "ghs_ephor_server_scan_test_token";
+    let expected_basic = format!(
+        "Basic {}",
+        BASE64.encode(format!("x-access-token:{iat_token}"))
+    );
+    let git_auth_hits = Arc::new(Mutex::new(0usize));
+    let check_run_posts = Arc::new(Mutex::new(0usize));
+
+    let gh_state = StubGitHubScanState {
+        iat_token: iat_token.to_string(),
+        expected_basic: expected_basic.clone(),
+        git_auth_hits: Arc::clone(&git_auth_hits),
+        check_run_posts: Arc::clone(&check_run_posts),
+    };
+
+    let router = Router::new()
+        .route(
+            "/app/installations/{inst_id}/access_tokens",
+            post(|State(st): State<StubGitHubScanState>| async move {
+                (
+                    StatusCode::CREATED,
+                    Json(json!({
+                        "token": st.iat_token,
+                        "expires_at": "2099-01-01T00:00:00Z",
+                        "permissions": {
+                            "checks": "write",
+                            "pull_requests": "write",
+                            "contents": "read"
+                        }
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/installation/repositories",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "total_count": 1,
+                        "repositories": [{
+                            "id": 99101,
+                            "name": "monorepo",
+                            "full_name": "acme/monorepo",
+                            "default_branch": "main",
+                            "private": true,
+                            "owner": { "id": 42, "login": "acme" }
+                        }]
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/repos/acme/monorepo/check-runs",
+            post(|State(st): State<StubGitHubScanState>| async move {
+                *st.check_run_posts.lock().unwrap() += 1;
+                (StatusCode::CREATED, Json(json!({ "id": 1 })))
+            }),
+        )
+        .fallback_service(ServeDir::new(fixture.bare_dir.clone()))
+        .layer(middleware::from_fn_with_state(
+            gh_state.clone(),
+            require_gh_git_basic_auth,
+        ))
+        .with_state(gh_state);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let gh_base_url = format!("http://{addr}");
+    let gh_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let mut rng = rand::thread_rng();
+    let private_key = RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA key");
+    let pem = private_key
+        .to_pkcs1_pem(LineEnding::LF)
+        .expect("encode PEM")
+        .to_string();
+
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        outbound_ssrf_policy: loopback_policy(),
+        run_worker: true,
+        run_scanner: true,
+        scanner_engine_provider: Some(Arc::new(HybridTestEngineProvider)),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        gh_handle.abort();
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+
+    let inst_resp = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/github"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "name": "Stub GHES Server Scan",
+            "app_id": 4444,
+            "installation_id": 8888,
+            "api_base_url": gh_base_url,
+            "private_key_pem": pem,
+            "oidc_audience": "https://ephor.local",
+            "server_scan_enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    let inst_status = inst_resp.status();
+    let inst_text = inst_resp.text().await.unwrap();
+    assert_eq!(
+        inst_status,
+        StatusCode::CREATED,
+        "github create failed: {inst_text}"
+    );
+    let inst: Value = serde_json::from_str(&inst_text).unwrap();
+    let inst_id = inst["id"].as_str().unwrap();
+
+    let import_resp = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/github/{inst_id}/import"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "repositories": [{
+                "repository_id": 99101,
+                "repo_full_name": "acme/monorepo",
+                "slug": "gh-scan-proj"
+            }],
+            "trigger_initial_scan": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(import_resp.status(), StatusCode::CREATED);
+    let imported: Value = import_resp.json().await.unwrap();
+    let job_id = imported["scan_job_ids"][0].as_str().unwrap();
+
+    let done = wait_for_scan_job_terminal(&client, base, &admin, "gh-scan-proj", job_id).await;
+    assert_eq!(done["status"], "succeeded", "GitHub ScanJob failed: {done}");
+    assert_eq!(done["resolved_commit_sha"], fixture.main_sha);
+    let scan_run_id = done["scan_run_id"].as_str().unwrap();
+
+    let scan_run = wait_for_scan_run_completed(&client, base, &admin, scan_run_id).await;
+    assert_eq!(scan_run["source"], "server_scanner");
+    assert_eq!(scan_run["scan_job_id"], job_id);
+    assert!(
+        *git_auth_hits.lock().unwrap() > 0,
+        "GitHub git fetch must authenticate via x-access-token IAT"
+    );
+    assert_eq!(
+        *check_run_posts.lock().unwrap(),
+        0,
+        "server-side ScanJobs must never publish GitHub Check Runs"
+    );
+
+    gh_handle.abort();
+    server.shutdown().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn scanner_graceful_sigterm_requeues_running_scan_job_for_ha_handoff() {
+    use ephor_server::integrations::github::GitHubRuntime;
+    use ephor_server::net::OutboundHttpConfig;
+    use ephor_server::scanner::runner::run_scanner_loop;
+    use ephor_server::scanner::{ScannerContext, ScannerRuntimeConfig};
+    use tokio_util::sync::CancellationToken;
+
+    let fixture = build_bare_git_fixture();
+    let bot_token = "glpat-sigterm-requeue-token";
+    let (gitlab_url, _gl_state, gl_handle) =
+        spawn_gitlab_with_git_http(fixture.bare_dir.clone(), bot_token).await;
+
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        outbound_ssrf_policy: loopback_policy(),
+        run_worker: true,
+        run_scanner: false,
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        gl_handle.abort();
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+
+    let conn: Value = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/gitlab"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "display_name": "SIGTERM GitLab",
+            "base_url": gitlab_url,
+            "auth_kind": "group_token",
+            "access_token": bot_token,
+            "oidc_audience": "https://ephor.local",
+            "server_scan_enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/gitlab/{}/import",
+            conn["id"].as_str().unwrap()
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "projects": [{ "gitlab_project_id": 777, "slug": "sigterm-proj" }] }))
+        .send()
+        .await
+        .unwrap();
+
+    let job: Value = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/projects/sigterm-proj/scan-jobs"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "pillars": ["sast"] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let job_id = job["id"].as_str().unwrap();
+
+    // Pod #1 claims the ScanJob with a slow engine, then receives SIGTERM (`shutdown.cancel()`).
+    let work_dir = TempDirGuard::new("ephor-sigterm-workdir");
+    let http_cfg = OutboundHttpConfig {
+        ssrf_policy: loopback_policy(),
+        ..OutboundHttpConfig::default()
+    };
+
+    let pod1_shutdown = CancellationToken::new();
+    let pod1_ctx = Arc::new(ScannerContext {
+        config: ScannerRuntimeConfig {
+            worker_id: "scanner-pod-1".to_string(),
+            concurrency: 1,
+            poll_interval: Duration::from_millis(25),
+            heartbeat_interval: Duration::from_millis(100),
+            work_dir: Some(work_dir.path().to_path_buf()),
+            ..ScannerRuntimeConfig::default()
+        },
+        keyring: Some(Arc::new(test_keyring())),
+        github: GitHubRuntime::default(),
+        outbound_http_base: http_cfg.clone(),
+        engine_provider: Arc::new(SlowEngineProvider(Duration::from_secs(30))),
+    });
+    let pod1_handle = tokio::spawn(run_scanner_loop(
+        server.pool().clone(),
+        pod1_ctx,
+        pod1_shutdown.clone(),
+    ));
+
+    // Wait for Pod #1 to mark the ScanJob `running`.
+    let start_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let cur: Value = client
+            .get(format!(
+                "{base}/api/v1/organizations/default/projects/sigterm-proj/scan-jobs/{job_id}"
+            ))
+            .header(COOKIE, &admin.cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if cur["status"] == "running" {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < start_deadline,
+            "pod1 never started job: {cur}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Trigger SIGTERM on Pod #1 without user cancellation!
+    pod1_shutdown.cancel();
+    pod1_handle.await.unwrap().unwrap();
+
+    // Verify ScanJob was requeued (NOT cancelled!) and its workspace was purged.
+    let after_sigterm: Value = client
+        .get(format!(
+            "{base}/api/v1/organizations/default/projects/sigterm-proj/scan-jobs/{job_id}"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        after_sigterm["status"], "queued",
+        "SIGTERM must requeue ScanJob back to queued instead of cancelling: {after_sigterm}"
+    );
+    let queue_row: (String, i32) = sqlx::query_as(
+        "SELECT status, attempts FROM jobs WHERE queue = 'scanner' AND payload->>'scan_job_id' = $1",
+    )
+    .bind(job_id)
+    .fetch_one(server.pool())
+    .await
+    .unwrap();
+    assert_eq!(queue_row.0, "pending");
+    assert_eq!(queue_row.1, 0);
+    assert!(
+        fs::read_dir(work_dir.path()).unwrap().next().is_none(),
+        "workspace must be purged on SIGTERM"
+    );
+
+    // Pod #2 (replacement replica) picks up the requeued ScanJob and completes it cleanly!
+    let pod2_shutdown = CancellationToken::new();
+    let pod2_ctx = Arc::new(ScannerContext {
+        config: ScannerRuntimeConfig {
+            worker_id: "scanner-pod-2".to_string(),
+            concurrency: 1,
+            poll_interval: Duration::from_millis(25),
+            work_dir: Some(work_dir.path().to_path_buf()),
+            ..ScannerRuntimeConfig::default()
+        },
+        keyring: Some(Arc::new(test_keyring())),
+        github: GitHubRuntime::default(),
+        outbound_http_base: http_cfg,
+        engine_provider: Arc::new(HybridTestEngineProvider),
+    });
+    let pod2_handle = tokio::spawn(run_scanner_loop(
+        server.pool().clone(),
+        pod2_ctx,
+        pod2_shutdown.clone(),
+    ));
+
+    let done = wait_for_scan_job_terminal(&client, base, &admin, "sigterm-proj", job_id).await;
+    assert_eq!(done["status"], "succeeded", "pod2 handoff failed: {done}");
+
+    pod2_shutdown.cancel();
+    let _ = pod2_handle.await;
     gl_handle.abort();
     server.shutdown().await;
 }

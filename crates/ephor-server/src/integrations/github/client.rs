@@ -322,7 +322,7 @@ struct AccessTokenApiResponse {
     #[serde(default)]
     expires_at: Option<DateTime<Utc>>,
     #[serde(default)]
-    permissions: HashMap<String, String>,
+    permissions: Option<HashMap<String, String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -407,17 +407,14 @@ impl GitHubApiClient {
         }
 
         let mut contents_read_confirmed = false;
-        if !parsed.permissions.is_empty() {
-            let has_checks = parsed
-                .permissions
+        if let Some(perms) = parsed.permissions.as_ref() {
+            let has_checks = perms
                 .get("checks")
                 .is_some_and(|v| v.eq_ignore_ascii_case("write"));
-            let has_prs = parsed
-                .permissions
+            let has_prs = perms
                 .get("pull_requests")
                 .is_some_and(|v| v.eq_ignore_ascii_case("write"));
-            let has_contents = parsed
-                .permissions
+            let has_contents = perms
                 .get("contents")
                 .is_some_and(|v| v.eq_ignore_ascii_case("read") || v.eq_ignore_ascii_case("write"));
 
@@ -441,6 +438,11 @@ impl GitHubApiClient {
                     missing.join(", ")
                 ));
             }
+        } else if require_server_scan {
+            return Err(
+                "Permissions GitHub App non retournées : la permission « contents:read » est requise pour l’analyse côté serveur."
+                    .to_string(),
+            );
         }
 
         let probe_url = format!(

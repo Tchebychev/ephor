@@ -65,34 +65,34 @@ pub async fn run_periodic_osv_sync(
     }
 }
 
-/// Synchronizes OSV databases into a fresh sibling staging directory and atomically swaps it into
-/// `<cache_dir>/osv-db`.
+/// Synchronizes OSV databases into a staging subdirectory inside `<cache_dir>/osv-db`
+/// (same filesystem / compatible with Kubernetes PVC mountpoints and `readOnlyRootFilesystem`)
+/// and replaces files atomically in place so concurrent scans never observe a missing DB.
 pub fn sync_osv_db_atomically(cache_dir: Option<&Path>) -> Result<u64, String> {
     let resolver = match cache_dir {
         Some(dir) => ToolchainResolver::new(dir.to_path_buf()),
         None => ToolchainResolver::from_env(),
     };
-    let root = resolver.cache_dir().to_path_buf();
-    fs::create_dir_all(&root).map_err(|err| format!("failed creating cache dir: {err}"))?;
+    let live_db = resolver.osv_db_dir();
+    fs::create_dir_all(&live_db).map_err(|err| format!("failed creating OSV db dir: {err}"))?;
 
-    let staging_cache = root.join(format!(".osv-sync-staging-{}", Uuid::new_v4().simple()));
-    fs::create_dir_all(&staging_cache)
+    let staging_name = format!(".osv-sync-staging-{}", Uuid::new_v4().simple());
+    let staging_db = live_db.join(&staging_name);
+    fs::create_dir_all(&staging_db)
         .map_err(|err| format!("failed creating OSV staging dir: {err}"))?;
 
-    let staging_resolver = ToolchainResolver::new(staging_cache.clone());
-    // Copy bin symlink/path resolution via standard resolver while directing `osv-db` into staging.
-    let installer = ToolchainInstaller::new(staging_resolver, ToolchainManifest::default_v1());
-    let sync_res = installer.update_offline_osv_db(None);
+    // Resolve `osv-scanner` from the real cache directory while writing into `staging_db`.
+    let installer = ToolchainInstaller::new(resolver, ToolchainManifest::default_v1());
+    let sync_res = installer.update_offline_osv_db_into(&staging_db, None);
 
     if let Err(err) = sync_res {
-        let _ = fs::remove_dir_all(&staging_cache);
+        let _ = fs::remove_dir_all(&staging_db);
         return Err(format!("OSV database sync failed: {err}"));
     }
 
-    let staged_db = staging_cache.join("osv-db");
-    let live_db = resolver.osv_db_dir();
-    swap_directories_atomically(&staged_db, &live_db)?;
-    let _ = fs::remove_dir_all(&staging_cache);
+    let swap_res = swap_directory_contents_atomically(&staging_db, &live_db);
+    let _ = fs::remove_dir_all(&staging_db);
+    swap_res?;
 
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -100,39 +100,82 @@ pub fn sync_osv_db_atomically(cache_dir: Option<&Path>) -> Result<u64, String> {
     Ok(now_secs)
 }
 
-/// Replaces `live_dir` with `staged_dir` using sibling rename + rollback on failure so concurrent
-/// readers never see an empty or partially written directory.
-pub fn swap_directories_atomically(staged_dir: &Path, live_dir: &Path) -> Result<(), String> {
+/// Replaces entries inside `live_dir` with those from `staged_dir` via per-file atomic rename.
+///
+/// Works even when `live_dir` itself is a Kubernetes PVC mountpoint (where renaming `live_dir`
+/// would fail with `EBUSY`) and avoids any window where `live_dir` does not exist.
+pub fn swap_directory_contents_atomically(
+    staged_dir: &Path,
+    live_dir: &Path,
+) -> Result<(), String> {
     if !staged_dir.is_dir() {
         return Err(format!(
             "staged directory '{}' does not exist",
             staged_dir.display()
         ));
     }
-    let parent = live_dir
-        .parent()
-        .ok_or_else(|| "live OSV db directory has no parent".to_string())?;
-    let backup = parent.join(format!(".osv-db-prev-{}", Uuid::new_v4().simple()));
+    fs::create_dir_all(live_dir)
+        .map_err(|err| format!("failed ensuring live OSV db directory: {err}"))?;
 
-    let had_live = live_dir.exists();
-    if had_live {
-        fs::rename(live_dir, &backup)
-            .map_err(|err| format!("failed moving previous OSV db to backup: {err}"))?;
-    }
+    let mut staged_names = std::collections::HashSet::new();
+    let entries = fs::read_dir(staged_dir)
+        .map_err(|err| format!("failed reading staged OSV db dir: {err}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("failed reading staged entry: {err}"))?;
+        let name = entry.file_name();
+        staged_names.insert(name.clone());
+        let src = entry.path();
+        let dst = live_dir.join(&name);
 
-    if let Err(err) = fs::rename(staged_dir, live_dir) {
-        if had_live {
-            let _ = fs::rename(&backup, live_dir);
+        if src.is_dir() {
+            swap_directory_contents_atomically(&src, &dst)?;
+        } else {
+            replace_file_atomically(&src, &dst)?;
         }
-        return Err(format!(
-            "failed swapping staged OSV db into live path: {err}"
-        ));
     }
 
-    if had_live {
-        let _ = fs::remove_dir_all(&backup);
+    if let Ok(existing) = fs::read_dir(live_dir) {
+        for entry in existing.flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with(".osv-sync-staging-") {
+                continue;
+            }
+            if !staged_names.contains(&name) {
+                let path = entry.path();
+                if path.is_dir() {
+                    let _ = fs::remove_dir_all(&path);
+                } else {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
     }
+
     Ok(())
+}
+
+fn replace_file_atomically(src: &Path, dst: &Path) -> Result<(), String> {
+    match fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            // On Windows, `fs::rename` fails when `dst` already exists; replace cleanly via
+            // remove + rename fallback only when the direct atomic rename failed.
+            if cfg!(windows) && dst.exists() {
+                let _ = fs::remove_file(dst);
+                fs::rename(src, dst).map_err(|retry_err| {
+                    format!(
+                        "failed replacing OSV db file '{}': {retry_err}",
+                        dst.display()
+                    )
+                })
+            } else {
+                Err(format!(
+                    "failed replacing OSV db file '{}': {err}",
+                    dst.display()
+                ))
+            }
+        }
+    }
 }
 
 fn newest_mtime_unix_secs(dir: &Path) -> Option<u64> {
@@ -162,21 +205,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn atomic_swap_replaces_live_dir_without_leaving_backup() {
+    fn atomic_swap_replaces_live_dir_contents_in_place_without_leaving_stale_files() {
         let base = std::env::temp_dir().join(format!("ephor-osv-swap-{}", Uuid::new_v4().simple()));
         let live = base.join("osv-db");
-        let staged = base.join("staged-db");
-        fs::create_dir_all(&live).unwrap();
-        fs::create_dir_all(&staged).unwrap();
-        fs::write(live.join("db.zip"), b"old-v1").unwrap();
-        fs::write(staged.join("db.zip"), b"new-v2").unwrap();
+        let staged = live.join(".osv-sync-staging-test");
+        fs::create_dir_all(live.join("osv-scanner")).unwrap();
+        fs::create_dir_all(staged.join("osv-scanner")).unwrap();
+        fs::write(live.join("osv-scanner").join("db.zip"), b"old-v1").unwrap();
+        fs::write(live.join("obsolete.zip"), b"stale").unwrap();
+        fs::write(staged.join("osv-scanner").join("db.zip"), b"new-v2").unwrap();
 
-        swap_directories_atomically(&staged, &live).unwrap();
+        swap_directory_contents_atomically(&staged, &live).unwrap();
+        let _ = fs::remove_dir_all(&staged);
 
-        assert_eq!(fs::read(live.join("db.zip")).unwrap(), b"new-v2");
+        assert_eq!(
+            fs::read(live.join("osv-scanner").join("db.zip")).unwrap(),
+            b"new-v2"
+        );
+        assert!(!live.join("obsolete.zip").exists());
         assert!(!staged.exists());
-        let entries: Vec<_> = fs::read_dir(&base).unwrap().flatten().collect();
-        assert_eq!(entries.len(), 1);
         let _ = fs::remove_dir_all(&base);
     }
 }

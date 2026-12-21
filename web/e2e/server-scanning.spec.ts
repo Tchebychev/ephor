@@ -144,9 +144,10 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
     pillars: ["sast", "secrets"],
   });
 
-  // 3. Switch to Planifications (Cron) tab -> test < 1h validation, preview, CRUD & delete confirm.
+  // 3. Switch to Planifications (Cron) tab -> verify default UTC, test < 1h validation, preview, CRUD (incl. edit + pillars) & delete confirm.
   await page.getByTestId("project-scan-schedules-tab").click();
   await expect(page.getByTestId("create-scan-schedule-form")).toBeVisible();
+  await expect(page.getByTestId("schedule-timezone-input")).toHaveValue("UTC");
 
   await page.getByTestId("schedule-cron-input").fill("*/5 * * * *");
   await page.getByTestId("schedule-preview-btn").click();
@@ -169,7 +170,25 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
 
   const schedRow = page.getByTestId(`scan-schedule-row-${sched.id}`);
   await expect(schedRow).toContainText("0 */6 * * *");
+  await expect(schedRow).toContainText("UTC");
   await expect(schedRow).toContainText("Active");
+
+  // Edit schedule: update cron, timezone, and pillars (disable SCA).
+  await page.getByTestId(`edit-schedule-${sched.id}`).click();
+  await page.getByTestId("schedule-cron-input").fill("0 4 * * *");
+  await page.getByTestId("schedule-timezone-input").fill("Europe/Paris");
+  await page.getByTestId("schedule-pillar-sca").uncheck();
+  const updateSched = page.waitForResponse(
+    (res) =>
+      res.url().endsWith(`/projects/server-scan-demo/scan-schedules/${sched.id}`) &&
+      res.request().method() === "PUT",
+  );
+  await page.getByTestId("schedule-save-btn").click();
+  const updatedSchedResp = await updateSched;
+  expect(updatedSchedResp.status()).toBe(200);
+  await expect(schedRow).toContainText("0 4 * * *");
+  await expect(schedRow).toContainText("Europe/Paris");
+  await expect(schedRow).toContainText("sast, secrets");
 
   await page.getByTestId(`toggle-schedule-${sched.id}`).click();
   await expect(schedRow).toContainText("En pause");

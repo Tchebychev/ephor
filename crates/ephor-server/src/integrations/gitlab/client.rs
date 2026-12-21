@@ -3,6 +3,7 @@
 use std::fmt;
 use std::time::Duration;
 
+use base64::Engine as _;
 use reqwest::header::{HeaderValue, ACCEPT, CONTENT_TYPE};
 use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -336,9 +337,19 @@ impl GitLabClient {
             .await
             .map_err(|err| format!("Échec de l’accès aux projets GitLab : {err}"))?;
 
-        if scope_confirmed {
-            let scopes_label = if read_repo_confirmed {
+        if !scope_confirmed && require_server_scan {
+            if let Some(first_project) = projects.first() {
+                read_repo_confirmed = self
+                    .probe_git_over_http_read_repository(&first_project.path_with_namespace)
+                    .await?;
+            }
+        }
+
+        if scope_confirmed || read_repo_confirmed {
+            let scopes_label = if scope_confirmed && read_repo_confirmed {
                 "scopes « api » et « read_repository » confirmés"
+            } else if read_repo_confirmed {
+                "accès API et lecture Git « read_repository » confirmés par sonde"
             } else {
                 "scope « api » confirmé"
             };
@@ -353,6 +364,45 @@ impl GitLabClient {
             }
         } else {
             Ok("Connexion GitLab et accès aux projets vérifiés.".to_string())
+        }
+    }
+
+    async fn probe_git_over_http_read_repository(
+        &self,
+        path_with_namespace: &str,
+    ) -> Result<bool, String> {
+        let clean_path = path_with_namespace.trim_matches('/');
+        if clean_path.is_empty() {
+            return Ok(false);
+        }
+        let probe_url = format!(
+            "{}/{clean_path}.git/info/refs?service=git-upload-pack",
+            self.base_url
+        );
+        let raw_basic = format!("oauth2:{}", self.access_token.trim());
+        let encoded = base64::engine::general_purpose::STANDARD.encode(raw_basic.as_bytes());
+        let probe_req = self
+            .http
+            .request(Method::GET, &probe_url)
+            .map_err(|err| format!("URL sonde Git GitLab bloquée : {err}"))?
+            .header(reqwest::header::AUTHORIZATION, format!("Basic {encoded}"))
+            .build()
+            .map_err(|err| format!("Requête sonde Git GitLab invalide : {err}"))?;
+        let probe_resp = self
+            .http
+            .send(probe_req)
+            .await
+            .map_err(|err| format!("Sonde Git-over-HTTP GitLab impossible : {err}"))?;
+        match probe_resp.status() {
+            StatusCode::OK => Ok(true),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(
+                "Sonde Git-over-HTTP refusée par GitLab : le scope « read_repository » est requis pour l’analyse côté serveur."
+                    .to_string(),
+            ),
+            other => Err(format!(
+                "Sonde Git-over-HTTP GitLab en échec (HTTP {}) : vérifiez le scope « read_repository ».",
+                other.as_u16()
+            )),
         }
     }
 

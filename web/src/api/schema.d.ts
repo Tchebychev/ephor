@@ -3149,6 +3149,13 @@ export interface components {
             raw_payload_purged: boolean;
             /** @description Normalized branch or ref name. */
             ref_name: string;
+            /**
+             * Format: uuid
+             * @description Originating `ScanJob` UUID when produced by `--role scanner`, `None` for CI/CLI uploads.
+             */
+            scan_job_id?: string | null;
+            /** @description Ingestion origin (`ci_upload` or `server_scanner`). */
+            source: string;
             /** @description Current asynchronous worker status. */
             status: components["schemas"]["ScanRunStatus"];
             /** @description Structured correlation and finding summary counters. */

@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::audit::{self, AuditEvent};
 use crate::db;
-use crate::error::{ApiErrorBody, ApiResult};
+use crate::error::{ApiError, ApiErrorBody, ApiResult};
 use crate::git_refs::{GitRefKind, GitReference};
 use crate::middleware::SessionUser;
 use crate::rbac::{require_project_role, RbacRole};
@@ -288,9 +288,16 @@ fn resolve_requested_ref(
     default_branch: &str,
 ) -> ApiResult<(GitRefKind, String)> {
     let trimmed = raw_name.map(str::trim).filter(|s| !s.is_empty());
-    let parsed = match trimmed {
-        Some(raw) => GitReference::parse_upload(raw, kind.unwrap_or(GitRefKind::Branch))?,
-        None => GitReference::new(kind.unwrap_or(GitRefKind::Branch), default_branch)?,
+    let resolved_kind = kind.unwrap_or(GitRefKind::Branch);
+    let parsed = if let Some(raw) = trimmed {
+        GitReference::parse_upload(raw, resolved_kind)?
+    } else {
+        if resolved_kind == GitRefKind::Tag {
+            return Err(ApiError::bad_request(
+                "un nom de tag explicite est requis lorsque ref_kind vaut 'tag'",
+            ));
+        }
+        GitReference::new(resolved_kind, default_branch)?
     };
     Ok((parsed.kind, parsed.name.to_string()))
 }

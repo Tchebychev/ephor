@@ -14,7 +14,7 @@ use crate::db;
 use crate::error::{ApiError, ApiErrorBody, ApiResult};
 use crate::git_refs::GitRefKind;
 use crate::middleware::SessionUser;
-use crate::rbac::{require_org_role, require_project_role, RbacRole};
+use crate::rbac::{require_any_org_or_project_role, require_project_role, RbacRole};
 use crate::routes::projects::find_project;
 use crate::scanner::normalize_requested_pillars;
 use crate::scanner::schedule::{
@@ -442,35 +442,8 @@ pub async fn preview_scan_schedule(
     Json(payload): Json<PreviewScanScheduleRequest>,
 ) -> ApiResult<Json<PreviewScanScheduleResponse>> {
     let org = db::find_organization(&state.pool, &org_ref).await?;
-    // Permit org SecurityLead+ OR project-level SecurityLead+ on any project within this org.
-    if require_org_role(&state.pool, session.user.id, org.id, RbacRole::SecurityLead)
-        .await
-        .is_err()
-    {
-        let has_project_lead: bool = sqlx::query_scalar(
-            "SELECT EXISTS (
-                 SELECT 1 FROM project_members pm
-                 JOIN projects p ON p.id = pm.project_id
-                 WHERE p.organization_id = $1 AND pm.user_id = $2
-                   AND pm.role IN ('security_lead', 'admin')
-                 UNION ALL
-                 SELECT 1 FROM team_project_roles tpr
-                 JOIN team_members tm ON tm.team_id = tpr.team_id
-                 JOIN projects p ON p.id = tpr.project_id
-                 WHERE p.organization_id = $1 AND tm.user_id = $2
-                   AND tpr.role IN ('security_lead', 'admin')
-             )",
-        )
-        .bind(org.id)
-        .bind(session.user.id)
-        .fetch_one(&state.pool)
+    require_any_org_or_project_role(&state.pool, session.user.id, org.id, RbacRole::SecurityLead)
         .await?;
-        if !has_project_lead {
-            return Err(ApiError::forbidden(
-                "requires SecurityLead or Admin role to preview scan schedules",
-            ));
-        }
-    }
 
     let now = Utc::now();
     let (cron_expr, timezone, tz, parsed) =

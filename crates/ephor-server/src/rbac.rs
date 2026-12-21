@@ -192,6 +192,52 @@ pub async fn is_any_org_admin(pool: &PgPool, user_id: Uuid) -> ApiResult<bool> {
     Ok(exists)
 }
 
+/// Returns `true` when `user_id` holds at least `min_role` on `organization_id` OR on any
+/// `Project` belonging to `organization_id` (via direct `project_members` or `team_project_roles`).
+pub async fn require_any_org_or_project_role(
+    pool: &PgPool,
+    user_id: Uuid,
+    organization_id: Uuid,
+    min_role: RbacRole,
+) -> ApiResult<()> {
+    if require_org_role(pool, user_id, organization_id, min_role)
+        .await
+        .is_ok()
+    {
+        return Ok(());
+    }
+
+    let roles: Vec<String> = sqlx::query_scalar(
+        "SELECT pm.role
+         FROM project_members pm
+         JOIN projects p ON p.id = pm.project_id
+         WHERE p.organization_id = $1 AND pm.user_id = $2
+         UNION ALL
+         SELECT tpr.role
+         FROM team_project_roles tpr
+         JOIN team_members tm ON tm.team_id = tpr.team_id
+         JOIN projects p ON p.id = tpr.project_id
+         WHERE p.organization_id = $1 AND tm.user_id = $2",
+    )
+    .bind(organization_id)
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+
+    let allowed = roles
+        .iter()
+        .filter_map(|raw| RbacRole::from_str(raw).ok())
+        .any(|role| role.satisfies(min_role));
+
+    if !allowed {
+        return Err(ApiError::forbidden(format!(
+            "requires '{}' role or higher",
+            min_role.as_str()
+        )));
+    }
+    Ok(())
+}
+
 /// Returns `true` when `user_id` has any membership in `organization_id`
 /// (direct org membership, direct project membership, or team membership).
 pub async fn has_any_access_to_org(

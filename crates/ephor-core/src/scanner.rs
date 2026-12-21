@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 
 use thiserror::Error;
 
@@ -94,4 +95,14 @@ pub trait Scanner: Send + Sync {
     fn pillar(&self) -> Pillar;
     fn capabilities(&self) -> Capabilities;
     fn scan(&self, request: &ScanRequest) -> Result<Vec<Finding>, EngineError>;
+
+    /// Variant of [`Scanner::scan`] that observes a cooperative cancellation flag so
+    /// long-running adapters and streaming scans can terminate child processes promptly.
+    fn scan_cancellable(
+        &self,
+        request: &ScanRequest,
+        _cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<Finding>, EngineError> {
+        self.scan(request)
+    }
 }

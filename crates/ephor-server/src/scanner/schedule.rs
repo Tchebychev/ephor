@@ -488,12 +488,17 @@ pub fn normalize_schedule_ref(
     raw_name: Option<&str>,
 ) -> ApiResult<(GitRefKind, Option<String>)> {
     let trimmed = raw_name.map(str::trim).filter(|s| !s.is_empty());
-    match trimmed {
-        Some(raw) => {
-            let parsed = GitReference::parse_upload(raw, kind.unwrap_or(GitRefKind::Branch))?;
-            Ok((parsed.kind, Some(parsed.name.to_string())))
+    let resolved_kind = kind.unwrap_or(GitRefKind::Branch);
+    if let Some(raw) = trimmed {
+        let parsed = GitReference::parse_upload(raw, resolved_kind)?;
+        Ok((parsed.kind, Some(parsed.name.to_string())))
+    } else {
+        if resolved_kind == GitRefKind::Tag {
+            return Err(ApiError::bad_request(
+                "un nom de tag explicite est requis lorsque ref_kind vaut 'tag'",
+            ));
         }
-        None => Ok((kind.unwrap_or(GitRefKind::Branch), None)),
+        Ok((resolved_kind, None))
     }
 }
 

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarClock, Eye, Pause, Play, Plus, Trash2 } from "lucide-react";
+import { CalendarClock, Eye, Pause, Pencil, Play, Plus, Save, Trash2, X } from "lucide-react";
 
 import { api, ApiClientError } from "../api/client";
 import type {
@@ -33,19 +33,60 @@ const COMMON_TIMEZONES = [
   "Asia/Tokyo",
 ];
 
+type PillarKey = "sast" | "sca" | "secrets";
+
+const ALL_PILLARS: Record<PillarKey, boolean> = {
+  sast: true,
+  sca: true,
+  secrets: true,
+};
+
+function pillarsRecordFromList(list: string[]): Record<PillarKey, boolean> {
+  return {
+    sast: list.includes("sast"),
+    sca: list.includes("sca"),
+    secrets: list.includes("secrets"),
+  };
+}
+
 export function ProjectScanSchedulesSection({
   organization,
   project,
   canManage,
 }: ProjectScanSchedulesSectionProps) {
   const queryClient = useQueryClient();
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [cronExpr, setCronExpr] = useState("0 2 * * *");
-  const [timezone, setTimezone] = useState("Europe/Paris");
+  const [timezone, setTimezone] = useState("UTC");
   const [refKind, setRefKind] = useState<"branch" | "tag">("branch");
   const [refName, setRefName] = useState("");
+  const [selectedPillars, setSelectedPillars] = useState<Record<PillarKey, boolean>>(ALL_PILLARS);
   const [preview, setPreview] = useState<PreviewScanScheduleResponse | null>(null);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [scheduleToDelete, setScheduleToDelete] = useState<ScanScheduleResponse | null>(null);
+
+  const chosenPillars = (["sast", "sca", "secrets"] as const).filter((p) => selectedPillars[p]);
+
+  const resetForm = () => {
+    setEditingId(null);
+    setCronExpr("0 2 * * *");
+    setTimezone("UTC");
+    setRefKind("branch");
+    setRefName("");
+    setSelectedPillars(ALL_PILLARS);
+    setPreview(null);
+  };
+
+  const startEditing = (sched: ScanScheduleResponse) => {
+    setEditingId(sched.id);
+    setCronExpr(sched.cron_expr);
+    setTimezone(sched.timezone);
+    setRefKind(sched.ref_kind);
+    setRefName(sched.ref_short_name ?? "");
+    setSelectedPillars(pillarsRecordFromList(sched.pillars));
+    setPreview(null);
+    setFeedback(null);
+  };
 
   const schedulesQuery = useQuery({
     queryKey: ["project-scan-schedules", organization.slug, project.slug],
@@ -74,19 +115,39 @@ export function ProjectScanSchedulesSection({
     },
   });
 
-  const createMutation = useMutation({
-    mutationFn: () =>
-      api.createScanSchedule(organization.slug, project.slug, {
+  const saveMutation = useMutation({
+    mutationFn: () => {
+      if (chosenPillars.length === 0) {
+        throw new Error("Sélectionnez au moins un pilier (SAST, SCA ou Secrets).");
+      }
+      if (refKind === "tag" && !refName.trim()) {
+        throw new Error("Indiquez un nom de tag explicite lorsque le type vaut « Tag ».");
+      }
+      if (editingId) {
+        return api.updateScanSchedule(organization.slug, project.slug, editingId, {
+          cron_expr: cronExpr.trim(),
+          timezone: timezone.trim() || "UTC",
+          ref_kind: refKind,
+          ref_name: refName.trim(),
+          pillars: chosenPillars,
+        });
+      }
+      return api.createScanSchedule(organization.slug, project.slug, {
         cron_expr: cronExpr.trim(),
         timezone: timezone.trim() || "UTC",
         ref_kind: refKind,
         ref_name: refName.trim() || null,
+        pillars: chosenPillars,
         enabled: true,
-      }),
+      });
+    },
     onSuccess: () => {
-      setFeedback({ kind: "ok", text: "Planification cron créée." });
-      setPreview(null);
-      setRefName("");
+      const wasEditing = Boolean(editingId);
+      resetForm();
+      setFeedback({
+        kind: "ok",
+        text: wasEditing ? "Planification cron mise à jour." : "Planification cron créée.",
+      });
       void queryClient.invalidateQueries({
         queryKey: ["project-scan-schedules", organization.slug, project.slug],
       });
@@ -97,7 +158,7 @@ export function ProjectScanSchedulesSection({
         text:
           err instanceof ApiClientError || err instanceof Error
             ? err.message
-            : "Impossible de créer la planification.",
+            : "Impossible d’enregistrer la planification.",
       });
     },
   });
@@ -127,6 +188,9 @@ export function ProjectScanSchedulesSection({
     mutationFn: (scheduleId: string) =>
       api.deleteScanSchedule(organization.slug, project.slug, scheduleId),
     onSuccess: () => {
+      if (scheduleToDelete && editingId === scheduleToDelete.id) {
+        resetForm();
+      }
       setScheduleToDelete(null);
       void queryClient.invalidateQueries({
         queryKey: ["project-scan-schedules", organization.slug, project.slug],
@@ -157,7 +221,7 @@ export function ProjectScanSchedulesSection({
           onSubmit={(e) => {
             e.preventDefault();
             setFeedback(null);
-            createMutation.mutate();
+            saveMutation.mutate();
           }}
           style={{
             display: "flex",
@@ -170,7 +234,9 @@ export function ProjectScanSchedulesSection({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-            <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>Raccourcis cron :</span>
+            <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+              {editingId ? "Modification de la planification · Raccourcis cron :" : "Raccourcis cron :"}
+            </span>
             {CRON_PRESETS.map((preset) => (
               <button
                 key={preset.expr}
@@ -222,6 +288,7 @@ export function ProjectScanSchedulesSection({
               Type
               <select
                 className="cc-input"
+                data-testid="schedule-ref-kind-select"
                 value={refKind}
                 onChange={(e) => setRefKind(e.target.value as "branch" | "tag")}
                 style={{ height: 30, fontSize: 12 }}
@@ -231,15 +298,55 @@ export function ProjectScanSchedulesSection({
               </select>
             </label>
             <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11.5 }}>
-              Référence (vide = {project.default_branch})
+              {refKind === "tag"
+                ? "Nom du tag (requis)"
+                : `Référence (vide = ${project.default_branch})`}
               <input
                 className="cc-input font-mono"
-                placeholder={project.default_branch}
+                data-testid="schedule-ref-name-input"
+                placeholder={refKind === "tag" ? "ex. v1.2.3" : project.default_branch}
+                required={refKind === "tag"}
                 value={refName}
                 onChange={(e) => setRefName(e.target.value)}
                 style={{ height: 30, fontSize: 12, width: 160 }}
               />
             </label>
+            <fieldset
+              style={{
+                border: "none",
+                margin: 0,
+                padding: 0,
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                height: 30,
+                fontSize: 12,
+              }}
+            >
+              <legend className="sr-only">Piliers de la planification</legend>
+              {(
+                [
+                  ["sast", "SAST"],
+                  ["sca", "SCA"],
+                  ["secrets", "Secrets"],
+                ] as const
+              ).map(([key, label]) => (
+                <label
+                  key={key}
+                  style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                >
+                  <input
+                    type="checkbox"
+                    data-testid={`schedule-pillar-${key}`}
+                    checked={selectedPillars[key]}
+                    onChange={(e) =>
+                      setSelectedPillars((prev) => ({ ...prev, [key]: e.target.checked }))
+                    }
+                  />
+                  {label}
+                </label>
+              ))}
+            </fieldset>
             <button
               type="button"
               className="cc-btn"
@@ -253,12 +360,31 @@ export function ProjectScanSchedulesSection({
             <button
               type="submit"
               className="cc-btn cc-btn-primary"
-              data-testid="schedule-create-btn"
-              disabled={createMutation.isPending}
+              data-testid={editingId ? "schedule-save-btn" : "schedule-create-btn"}
+              disabled={saveMutation.isPending || chosenPillars.length === 0}
               style={{ height: 30, fontSize: 12 }}
             >
-              <Plus size={12} /> Ajouter
+              {editingId ? (
+                <>
+                  <Save size={12} /> Enregistrer
+                </>
+              ) : (
+                <>
+                  <Plus size={12} /> Ajouter
+                </>
+              )}
             </button>
+            {editingId && (
+              <button
+                type="button"
+                className="cc-btn"
+                data-testid="schedule-cancel-edit-btn"
+                onClick={resetForm}
+                style={{ height: 30, fontSize: 12 }}
+              >
+                <X size={12} /> Annuler
+              </button>
+            )}
           </div>
 
           {preview && (
@@ -298,6 +424,7 @@ export function ProjectScanSchedulesSection({
               <tr style={{ borderBottom: "1px solid var(--border-subtle)", textAlign: "left" }}>
                 <th style={{ padding: "5px 8px", color: "var(--text-dim)" }}>Cron / Fuseau</th>
                 <th style={{ padding: "5px 8px", color: "var(--text-dim)" }}>Cible</th>
+                <th style={{ padding: "5px 8px", color: "var(--text-dim)" }}>Piliers</th>
                 <th style={{ padding: "5px 8px", color: "var(--text-dim)" }}>Prochaine exécution</th>
                 <th style={{ padding: "5px 8px", color: "var(--text-dim)" }}>Statut</th>
                 {canManage && (
@@ -321,6 +448,9 @@ export function ProjectScanSchedulesSection({
                       ? gitReferenceLabel(sched.git_ref)
                       : `Branche défaut (${project.default_branch})`}
                   </td>
+                  <td className="font-mono" style={{ padding: "6px 8px", fontSize: 11.5 }}>
+                    {sched.pillars.join(", ")}
+                  </td>
                   <td style={{ padding: "6px 8px", color: "var(--text-muted)", fontSize: 11.5 }}>
                     {formatTimestamp(sched.next_run_at)}
                   </td>
@@ -337,7 +467,16 @@ export function ProjectScanSchedulesSection({
                   </td>
                   {canManage && (
                     <td style={{ padding: "6px 8px" }}>
-                      <div style={{ display: "flex", gap: 6 }}>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          className="cc-btn"
+                          data-testid={`edit-schedule-${sched.id}`}
+                          onClick={() => startEditing(sched)}
+                          style={{ padding: "2px 7px", fontSize: 11 }}
+                        >
+                          <Pencil size={10} /> Modifier
+                        </button>
                         <button
                           type="button"
                           className="cc-btn"

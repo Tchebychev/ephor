@@ -20,13 +20,13 @@ use crate::ingestion::redaction::{
 };
 use crate::ingestion::{ScanFormat, ScanRunMode, INGEST_SCAN_MAX_ATTEMPTS, JOB_TYPE_INGEST_SCAN};
 use crate::observability::record_scan_job_finished;
-use crate::scanner::git_fetch::{fetch_repo_reference, resolve_scm_git_target};
+use crate::scanner::git_fetch::{fetch_repo_reference, resolve_scm_git_target, GitFetchError};
 use crate::scanner::osv_sync::{record_existing_osv_db_freshness, run_periodic_osv_sync};
 use crate::scanner::safe_config::load_safe_repo_config;
 use crate::scanner::{ScanJobRow, ScannerContext, JOB_TYPE_EXECUTE_SCAN_JOB};
 use crate::worker::{
     claim_next_job_for_queue, complete_claimed_job, enqueue_job_in_queue_tx, fail_claimed_job,
-    renew_job_lease, Job, JOB_QUEUE_CORE, JOB_QUEUE_SCANNER,
+    renew_job_lease, requeue_claimed_job_for_shutdown, Job, JOB_QUEUE_CORE, JOB_QUEUE_SCANNER,
 };
 
 /// Polls the dedicated PostgreSQL `jobs` queue (`queue = 'scanner'`) and runs up to
@@ -148,43 +148,28 @@ async fn handle_claimed_scanner_job(
     };
 
     let job_cancel = shutdown.child_token();
-    let hb_pool = pool.clone();
-    let hb_worker_id = ctx.config.worker_id.clone();
-    let hb_interval = ctx
-        .config
-        .heartbeat_interval
-        .max(std::time::Duration::from_millis(200));
-    let hb_cancel = job_cancel.clone();
-    let hb_queue_job_id = queue_job.id;
+    let user_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let heartbeat = spawn_heartbeat_task(
+        pool.clone(),
+        queue_job.id,
+        scan_job_id,
+        ctx.config.worker_id.clone(),
+        ctx.config
+            .heartbeat_interval
+            .max(std::time::Duration::from_millis(200)),
+        job_cancel.clone(),
+        Arc::clone(&user_cancelled),
+    );
 
-    let heartbeat = tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(hb_interval);
-        ticker.tick().await;
-        loop {
-            tokio::select! {
-                () = hb_cancel.cancelled() => break,
-                _ = ticker.tick() => {
-                    let _ = renew_job_lease(&hb_pool, hb_queue_job_id, &hb_worker_id).await;
-                    let cancel_requested: Option<bool> = sqlx::query_scalar(
-                        "SELECT cancel_requested_at IS NOT NULL OR status = 'cancelled'
-                         FROM scan_jobs
-                         WHERE id = $1",
-                    )
-                    .bind(scan_job_id)
-                    .fetch_optional(&hb_pool)
-                    .await
-                    .ok()
-                    .flatten();
-                    if cancel_requested == Some(true) {
-                        hb_cancel.cancel();
-                        break;
-                    }
-                }
-            }
-        }
-    });
-
-    let outcome = execute_scan_job(&pool, &ctx, scan_job_id, &job_cancel).await;
+    let outcome = execute_scan_job(
+        &pool,
+        &ctx,
+        scan_job_id,
+        &job_cancel,
+        &shutdown,
+        &user_cancelled,
+    )
+    .await;
     job_cancel.cancel();
     let _ = heartbeat.await;
 
@@ -202,7 +187,11 @@ async fn handle_claimed_scanner_job(
             let _ =
                 fail_claimed_job(&pool, &queue_job, ctx.config.base_retry_backoff, &reason).await;
         }
-        Err(ScanJobExecError::Permanent(reason)) => {
+        Err(
+            ScanJobExecError::Permanent(reason)
+            | ScanJobExecError::QuotaExceeded(reason)
+            | ScanJobExecError::Timeout(reason),
+        ) => {
             tracing::warn!(%scan_job_id, error = %reason, "ScanJob failed permanently");
             let _ = mark_scan_job_failed(&pool, scan_job_id, &reason).await;
             let _ = complete_claimed_job(&pool, queue_job.id).await;
@@ -212,13 +201,62 @@ async fn handle_claimed_scanner_job(
             let _ = mark_scan_job_cancelled(&pool, scan_job_id).await;
             let _ = complete_claimed_job(&pool, queue_job.id).await;
         }
+        Err(ScanJobExecError::PodShutdown) => {
+            tracing::info!(
+                %scan_job_id,
+                "scanner pod shutting down; requeueing ScanJob for HA handoff"
+            );
+            let _ = requeue_scan_job_for_shutdown(&pool, scan_job_id).await;
+            let _ = requeue_claimed_job_for_shutdown(&pool, queue_job.id).await;
+        }
     }
+}
+
+fn spawn_heartbeat_task(
+    pool: PgPool,
+    queue_job_id: Uuid,
+    scan_job_id: Uuid,
+    worker_id: String,
+    interval: std::time::Duration,
+    cancel: CancellationToken,
+    user_cancelled: Arc<std::sync::atomic::AtomicBool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(interval);
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                () = cancel.cancelled() => break,
+                _ = ticker.tick() => {
+                    let _ = renew_job_lease(&pool, queue_job_id, &worker_id).await;
+                    let cancel_requested: Option<bool> = sqlx::query_scalar(
+                        "SELECT cancel_requested_at IS NOT NULL OR status = 'cancelled'
+                         FROM scan_jobs
+                         WHERE id = $1",
+                    )
+                    .bind(scan_job_id)
+                    .fetch_optional(&pool)
+                    .await
+                    .ok()
+                    .flatten();
+                    if cancel_requested == Some(true) {
+                        user_cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                        cancel.cancel();
+                        break;
+                    }
+                }
+            }
+        }
+    })
 }
 
 enum ScanJobExecError {
     Permanent(String),
+    QuotaExceeded(String),
+    Timeout(String),
     Transient(String),
     Cancelled,
+    PodShutdown,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -227,6 +265,8 @@ async fn execute_scan_job(
     ctx: &ScannerContext,
     scan_job_id: Uuid,
     cancel: &CancellationToken,
+    shutdown: &CancellationToken,
+    user_cancelled: &Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(), ScanJobExecError> {
     let started = Instant::now();
     let row: Option<ScanJobRow> = sqlx::query_as(
@@ -296,7 +336,7 @@ async fn execute_scan_job(
             "timeout",
             started.elapsed().as_secs_f64(),
         );
-        return Err(ScanJobExecError::Permanent(format!(
+        return Err(ScanJobExecError::Timeout(format!(
             "Délai maximal d’exécution dépassé ({} s).",
             ctx.config.job_timeout.as_secs()
         )));
@@ -318,6 +358,10 @@ async fn execute_scan_job(
             Ok(())
         }
         Err(ScanJobExecError::Cancelled) => {
+            if shutdown.is_cancelled() && !user_cancelled.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(ScanJobExecError::PodShutdown);
+            }
             record_scan_job_finished(
                 &scan_job.trigger_kind,
                 "cancelled",
@@ -325,15 +369,18 @@ async fn execute_scan_job(
             );
             Err(ScanJobExecError::Cancelled)
         }
-        Err(ScanJobExecError::Permanent(reason)) => {
-            let status_label = if reason.contains("quota") {
-                "quota_exceeded"
-            } else {
-                "failed"
-            };
+        Err(ScanJobExecError::QuotaExceeded(reason)) => {
             record_scan_job_finished(
                 &scan_job.trigger_kind,
-                status_label,
+                "quota_exceeded",
+                started.elapsed().as_secs_f64(),
+            );
+            Err(ScanJobExecError::QuotaExceeded(reason))
+        }
+        Err(ScanJobExecError::Permanent(reason)) => {
+            record_scan_job_finished(
+                &scan_job.trigger_kind,
+                "failed",
                 started.elapsed().as_secs_f64(),
             );
             Err(ScanJobExecError::Permanent(reason))
@@ -375,16 +422,21 @@ async fn run_scan_pipeline(
         scan_job.ref_kind,
         &scan_job.ref_short_name,
         &ctx.outbound_http_base.ssrf_policy,
+        &ctx.outbound_http_base.proxy,
         ctx.config.work_dir.as_deref(),
         ctx.config.max_workspace_bytes,
         cancel,
     )
     .await
-    .map_err(|err| {
-        if cancel.is_cancelled() {
-            ScanJobExecError::Cancelled
-        } else {
-            ScanJobExecError::Permanent(err)
+    .map_err(|err| match err {
+        GitFetchError::Cancelled => ScanJobExecError::Cancelled,
+        GitFetchError::QuotaExceeded(msg) => ScanJobExecError::QuotaExceeded(msg),
+        GitFetchError::Failed(msg) => {
+            if cancel.is_cancelled() {
+                ScanJobExecError::Cancelled
+            } else {
+                ScanJobExecError::Permanent(msg)
+            }
         }
     })?;
 
@@ -406,8 +458,10 @@ async fn run_scan_pipeline(
     let workspace = Arc::new(fetched.workspace);
     let ws_for_blocking = Arc::clone(&workspace);
     let run_pillars = pillars.clone();
+    let engine_cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let engine_cancel_for_blocking = Arc::clone(&engine_cancel_flag);
 
-    let blocking_handle = tokio::task::spawn_blocking(move || {
+    let mut blocking_handle = tokio::task::spawn_blocking(move || {
         let ws_guard = ws_for_blocking;
         let repo_root = ws_guard.repo_dir().to_path_buf();
         let safe_cfg = load_safe_repo_config(&repo_root, &scan_target, &run_pillars);
@@ -426,7 +480,11 @@ async fn run_scan_pipeline(
             baseline: safe_cfg.baseline,
             today_ymd: None,
         };
-        let mut out = Runner.run(&scanners, &options);
+        let mut out = Runner.run_cancellable(
+            &scanners,
+            &options,
+            Some(engine_cancel_for_blocking.as_ref()),
+        );
         out.warnings.extend(safe_cfg.warnings);
         out.warnings.sort();
         out.warnings.dedup();
@@ -438,9 +496,13 @@ async fn run_scan_pipeline(
     let mut report = tokio::select! {
         biased;
         () = cancel.cancelled() => {
+            engine_cancel_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            // Always wait for cooperative engine termination so child processes exit and
+            // `TempWorkspace` is purged before releasing the concurrency semaphore permit.
+            let _ = blocking_handle.await;
             return Err(ScanJobExecError::Cancelled);
         }
-        res = blocking_handle => {
+        res = &mut blocking_handle => {
             res.map_err(|err| {
                 ScanJobExecError::Permanent(format!("scanner engine task panicked: {err}"))
             })?
@@ -579,6 +641,22 @@ async fn mark_scan_job_cancelled(pool: &PgPool, scan_job_id: Uuid) -> Result<(),
              finished_at = COALESCE(finished_at, now()),
              updated_at = now()
          WHERE id = $1 AND status IN ('queued', 'running', 'cancelled')",
+    )
+    .bind(scan_job_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn requeue_scan_job_for_shutdown(
+    pool: &PgPool,
+    scan_job_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE scan_jobs
+         SET status = 'queued',
+             updated_at = now()
+         WHERE id = $1 AND status = 'running' AND cancel_requested_at IS NULL",
     )
     .bind(scan_job_id)
     .execute(pool)

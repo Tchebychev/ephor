@@ -21,8 +21,27 @@ use crate::integrations::github::client::GitHubApiClient;
 use crate::integrations::github::GitHubInstallationRow;
 use crate::integrations::gitlab::models::GitLabConnectionRow;
 use crate::integrations::gitlab::SECRET_PURPOSE_GITLAB_TOKEN;
-use crate::net::SsrfPolicy;
+use crate::net::{ProxyMode, SsrfPolicy};
 use crate::scanner::ScannerContext;
+
+const MAX_GIT_PIPE_CAPTURE_BYTES: usize = 256 * 1024;
+
+/// Structured failure returned by [`fetch_repo_reference`].
+#[derive(Debug, Clone)]
+pub enum GitFetchError {
+    Cancelled,
+    QuotaExceeded(String),
+    Failed(String),
+}
+
+impl fmt::Display for GitFetchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("ScanJob annulé pendant le fetch Git."),
+            Self::QuotaExceeded(msg) | Self::Failed(msg) => f.write_str(msg),
+        }
+    }
+}
 
 static WORKSPACE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -360,11 +379,29 @@ pub fn derive_github_clone_url(api_base_url: &str, repo_full_name: &str) -> Resu
     Ok(format!("{stripped}/{clean_repo}.git"))
 }
 
-/// Validates `raw_url` AND all DNS-resolved IP addresses against `ssrf_policy` before launching `git`.
-pub async fn validate_git_url_ssrf(ssrf_policy: &SsrfPolicy, raw_url: &str) -> Result<Url, String> {
+/// Validates `raw_url` against `ssrf_policy` before launching `git`.
+///
+/// When an HTTP(S) proxy handles `raw_url` (and it is not bypassed by `NO_PROXY`), validates
+/// the target URL syntax and proxy URL without performing a direct DNS lookup on the remote
+/// host (which fails behind corporate/air-gapped egress proxies). Otherwise resolves DNS and
+/// checks every IP against `ssrf_policy`.
+pub async fn validate_git_url_ssrf(
+    ssrf_policy: &SsrfPolicy,
+    proxy_mode: &ProxyMode,
+    raw_url: &str,
+) -> Result<Url, String> {
     let url = ssrf_policy
         .parse_and_validate_url(raw_url)
         .map_err(|err| format!("URL Git bloquée par la politique SSRF : {err}"))?;
+
+    if let Some(proxy_url) = resolve_active_proxy_for_url(&url, proxy_mode) {
+        let parsed_proxy = Url::parse(&proxy_url)
+            .map_err(|err| format!("URL de proxy HTTP(S) invalide : {err}"))?;
+        if !matches!(parsed_proxy.scheme(), "http" | "https") || parsed_proxy.host().is_none() {
+            return Err("URL de proxy HTTP(S) invalide pour le fetch Git.".to_string());
+        }
+        return Ok(url);
+    }
 
     let port = url
         .port_or_known_default()
@@ -390,23 +427,93 @@ pub async fn validate_git_url_ssrf(ssrf_policy: &SsrfPolicy, raw_url: &str) -> R
     Ok(url)
 }
 
+fn resolve_active_proxy_for_url(url: &Url, proxy_mode: &ProxyMode) -> Option<String> {
+    let host = url.host_str().unwrap_or_default();
+    match proxy_mode {
+        ProxyMode::Disabled => None,
+        ProxyMode::Explicit(cfg) => {
+            if is_bypassed_by_no_proxy(host, cfg.no_proxy.as_deref()) {
+                return None;
+            }
+            match url.scheme() {
+                "https" => cfg.https_proxy.clone().filter(|s| !s.trim().is_empty()),
+                "http" => cfg.http_proxy.clone().filter(|s| !s.trim().is_empty()),
+                _ => None,
+            }
+        }
+        ProxyMode::Env => {
+            let no_proxy = std::env::var("NO_PROXY")
+                .ok()
+                .or_else(|| std::env::var("no_proxy").ok());
+            if is_bypassed_by_no_proxy(host, no_proxy.as_deref()) {
+                return None;
+            }
+            let candidates: &[&str] = match url.scheme() {
+                "https" => &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"],
+                "http" => &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"],
+                _ => &[],
+            };
+            candidates
+                .iter()
+                .find_map(|key| std::env::var(key).ok().filter(|v| !v.trim().is_empty()))
+        }
+    }
+}
+
+fn is_bypassed_by_no_proxy(host: &str, no_proxy: Option<&str>) -> bool {
+    let Some(raw) = no_proxy else {
+        return false;
+    };
+    let normalized_host = host.trim().to_ascii_lowercase();
+    for entry in raw
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+    {
+        if entry == "*" {
+            return true;
+        }
+        let pattern = entry
+            .split(':')
+            .next()
+            .unwrap_or(entry)
+            .trim()
+            .to_ascii_lowercase();
+        let bare = pattern.trim_start_matches('.');
+        if bare.is_empty() {
+            continue;
+        }
+        if normalized_host == bare || normalized_host.ends_with(&format!(".{bare}")) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Performs a hardened, ephemeral, single-ref full-history Git fetch for `(ref_kind, ref_short_name)`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub async fn fetch_repo_reference(
     job_id: Uuid,
     target: &ScmGitTarget,
     ref_kind: GitRefKind,
     ref_short_name: &str,
     ssrf_policy: &SsrfPolicy,
+    proxy_mode: &ProxyMode,
     work_dir: Option<&Path>,
     max_workspace_bytes: u64,
     cancel: &CancellationToken,
-) -> Result<FetchedWorkspace, String> {
-    validate_git_url_ssrf(ssrf_policy, &target.clone_url).await?;
+) -> Result<FetchedWorkspace, GitFetchError> {
+    validate_git_url_ssrf(ssrf_policy, proxy_mode, &target.clone_url)
+        .await
+        .map_err(GitFetchError::Failed)?;
 
-    let mut workspace = TempWorkspace::create(work_dir, job_id)?;
+    let mut workspace = TempWorkspace::create(work_dir, job_id).map_err(GitFetchError::Failed)?;
     let ca_file = match &target.ca_pem {
-        Some(pem) if !pem.is_empty() => Some(workspace.write_ca_bundle(pem)?),
+        Some(pem) if !pem.is_empty() => Some(
+            workspace
+                .write_ca_bundle(pem)
+                .map_err(GitFetchError::Failed)?,
+        ),
         _ => None,
     };
 
@@ -431,6 +538,7 @@ pub async fn fetch_repo_reference(
         None,
         ca_file.as_deref(),
         allow_http,
+        proxy_mode,
         &[target.auth_secret.as_str(), basic_header.as_str()],
         cancel,
     )
@@ -449,16 +557,17 @@ pub async fn fetch_repo_reference(
         Some(&basic_header),
         ca_file.as_deref(),
         allow_http,
+        proxy_mode,
         &[target.auth_secret.as_str(), basic_header.as_str()],
         cancel,
     )
     .await?;
 
-    let fetched_bytes = measure_dir_bytes(workspace.root())?;
+    let fetched_bytes = measure_dir_bytes(workspace.root()).map_err(GitFetchError::Failed)?;
     if fetched_bytes > max_workspace_bytes {
-        return Err(format!(
+        return Err(GitFetchError::QuotaExceeded(format!(
             "Workspace Git dépassant le quota autorisé ({fetched_bytes} octets > {max_workspace_bytes} octets)."
-        ));
+        )));
     }
 
     run_hardened_git(
@@ -467,16 +576,17 @@ pub async fn fetch_repo_reference(
         None,
         ca_file.as_deref(),
         allow_http,
+        proxy_mode,
         &[target.auth_secret.as_str(), basic_header.as_str()],
         cancel,
     )
     .await?;
 
-    let workspace_bytes = measure_dir_bytes(workspace.root())?;
+    let workspace_bytes = measure_dir_bytes(workspace.root()).map_err(GitFetchError::Failed)?;
     if workspace_bytes > max_workspace_bytes {
-        return Err(format!(
+        return Err(GitFetchError::QuotaExceeded(format!(
             "Workspace extrait dépassant le quota autorisé ({workspace_bytes} octets > {max_workspace_bytes} octets)."
-        ));
+        )));
     }
 
     let sha_out = run_hardened_git(
@@ -485,18 +595,20 @@ pub async fn fetch_repo_reference(
         None,
         ca_file.as_deref(),
         allow_http,
+        proxy_mode,
         &[target.auth_secret.as_str(), basic_header.as_str()],
         cancel,
     )
     .await?;
     let commit_sha = sha_out.trim().to_string();
     if commit_sha.len() < 7 || !commit_sha.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(format!(
+        return Err(GitFetchError::Failed(format!(
             "SHA de commit Git invalide après fetch : '{commit_sha}'"
-        ));
+        )));
     }
 
-    let scan_target = resolve_confined_subpath(workspace.repo_dir(), target.subpath.as_deref())?;
+    let scan_target = resolve_confined_subpath(workspace.repo_dir(), target.subpath.as_deref())
+        .map_err(GitFetchError::Failed)?;
 
     Ok(FetchedWorkspace {
         workspace,
@@ -506,17 +618,19 @@ pub async fn fetch_repo_reference(
     })
 }
 
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn run_hardened_git(
     cwd: &Path,
     args: &[&str],
     auth_header: Option<&Zeroizing<String>>,
     ca_file: Option<&Path>,
     allow_http: bool,
+    proxy_mode: &ProxyMode,
     redact_values: &[&str],
     cancel: &CancellationToken,
-) -> Result<String, String> {
+) -> Result<String, GitFetchError> {
     if cancel.is_cancelled() {
-        return Err("ScanJob annulé avant exécution Git.".to_string());
+        return Err(GitFetchError::Cancelled);
     }
 
     let null_path = if cfg!(windows) { "NUL" } else { "/dev/null" };
@@ -559,7 +673,13 @@ async fn run_hardened_git(
         cmd.arg("-c").arg("protocol.http.allow=always");
     }
 
+    apply_proxy_env_to_git(&mut cmd, proxy_mode);
+
     if let Some(ca) = ca_file {
+        // On Windows, Git's default Schannel backend fails on air-gapped private CAs without
+        // reachable CRL/OCSP responders; select OpenSSL so `GIT_SSL_CAINFO` works identically to Linux.
+        #[cfg(windows)]
+        cmd.arg("-c").arg("http.sslBackend=openssl");
         cmd.env("GIT_SSL_CAINFO", ca);
     }
 
@@ -577,43 +697,102 @@ async fn run_hardened_git(
 
     let mut child = cmd
         .spawn()
-        .map_err(|err| format!("Impossible de lancer `git` : {err}"))?;
+        .map_err(|err| GitFetchError::Failed(format!("Impossible de lancer `git` : {err}")))?;
 
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
+    let stdout_task = child
+        .stdout
+        .take()
+        .map(|pipe| tokio::spawn(drain_bounded(pipe, MAX_GIT_PIPE_CAPTURE_BYTES)));
+    let stderr_task = child
+        .stderr
+        .take()
+        .map(|pipe| tokio::spawn(drain_bounded(pipe, MAX_GIT_PIPE_CAPTURE_BYTES)));
 
     let status = tokio::select! {
         biased;
         () = cancel.cancelled() => {
-            // Close pipes and terminate the entire child process tree (e.g. git + git-remote-http)
-            // so all file handles are released before TempWorkspace drops.
-            drop(stdout_pipe);
-            drop(stderr_pipe);
             kill_child_tree(&mut child).await;
-            return Err("ScanJob annulé pendant le fetch Git.".to_string());
+            if let Some(t) = stdout_task {
+                let _ = t.await;
+            }
+            if let Some(t) = stderr_task {
+                let _ = t.await;
+            }
+            return Err(GitFetchError::Cancelled);
         }
         res = child.wait() => {
-            res.map_err(|err| format!("Erreur d’exécution `git` : {err}"))?
+            res.map_err(|err| GitFetchError::Failed(format!("Erreur d’exécution `git` : {err}")))?
         }
     };
 
-    let mut stdout_bytes = Vec::new();
-    if let Some(ref mut out) = stdout_pipe {
-        let _ = tokio::io::AsyncReadExt::read_to_end(out, &mut stdout_bytes).await;
-    }
-    let mut stderr_bytes = Vec::new();
-    if let Some(ref mut err_pipe) = stderr_pipe {
-        let _ = tokio::io::AsyncReadExt::read_to_end(err_pipe, &mut stderr_bytes).await;
-    }
+    let stdout_bytes = match stdout_task {
+        Some(t) => t.await.unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let stderr_bytes = match stderr_task {
+        Some(t) => t.await.unwrap_or_default(),
+        None => Vec::new(),
+    };
 
     if !status.success() {
         let stderr = String::from_utf8_lossy(&stderr_bytes);
         let scrubbed = scrub_secrets(&stderr, redact_values);
         let snippet: String = scrubbed.trim().chars().take(400).collect();
-        return Err(format!("Échec de la commande Git ({status}) : {snippet}"));
+        return Err(GitFetchError::Failed(format!(
+            "Échec de la commande Git ({status}) : {snippet}"
+        )));
     }
 
     Ok(String::from_utf8_lossy(&stdout_bytes).into_owned())
+}
+
+async fn drain_bounded<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: R,
+    max_bytes: usize,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    while let Ok(n) = tokio::io::AsyncReadExt::read(&mut reader, &mut buf).await {
+        if n == 0 {
+            break;
+        }
+        let remaining = max_bytes.saturating_sub(out.len());
+        if remaining > 0 {
+            out.extend_from_slice(&buf[..n.min(remaining)]);
+        }
+    }
+    out
+}
+
+fn apply_proxy_env_to_git(cmd: &mut Command, proxy_mode: &ProxyMode) {
+    match proxy_mode {
+        ProxyMode::Disabled => {
+            for key in [
+                "HTTPS_PROXY",
+                "https_proxy",
+                "HTTP_PROXY",
+                "http_proxy",
+                "ALL_PROXY",
+                "all_proxy",
+                "NO_PROXY",
+                "no_proxy",
+            ] {
+                cmd.env_remove(key);
+            }
+        }
+        ProxyMode::Explicit(cfg) => {
+            if let Some(p) = &cfg.https_proxy {
+                cmd.env("HTTPS_PROXY", p);
+            }
+            if let Some(p) = &cfg.http_proxy {
+                cmd.env("HTTP_PROXY", p);
+            }
+            if let Some(np) = &cfg.no_proxy {
+                cmd.env("NO_PROXY", np);
+            }
+        }
+        ProxyMode::Env => {}
+    }
 }
 
 fn scrub_secrets(input: &str, secrets: &[&str]) -> String {
@@ -699,7 +878,7 @@ fn build_combined_ca_pem(
     global_pems: &[Vec<u8>],
     integration_pem: Option<&str>,
 ) -> Result<Option<Vec<u8>>, String> {
-    let mut combined = Vec::new();
+    let mut custom = Vec::new();
     if let Some(path) = global_path {
         let bytes = fs::read(path).map_err(|err| {
             format!(
@@ -707,26 +886,56 @@ fn build_combined_ca_pem(
                 path.display()
             )
         })?;
-        combined.extend_from_slice(&bytes);
-        if !combined.ends_with(b"\n") {
-            combined.push(b'\n');
+        custom.extend_from_slice(&bytes);
+        if !custom.ends_with(b"\n") {
+            custom.push(b'\n');
         }
     }
     for pem in global_pems {
-        combined.extend_from_slice(pem);
-        if !combined.ends_with(b"\n") {
-            combined.push(b'\n');
+        custom.extend_from_slice(pem);
+        if !custom.ends_with(b"\n") {
+            custom.push(b'\n');
         }
     }
     if let Some(pem) = integration_pem.map(str::trim).filter(|s| !s.is_empty()) {
-        combined.extend_from_slice(pem.as_bytes());
-        if !combined.ends_with(b"\n") {
-            combined.push(b'\n');
+        custom.extend_from_slice(pem.as_bytes());
+        if !custom.ends_with(b"\n") {
+            custom.push(b'\n');
         }
     }
-    if combined.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(combined))
+    if custom.is_empty() {
+        return Ok(None);
     }
+
+    // `GIT_SSL_CAINFO` replaces libcurl's default trust store, so prepend the host's native
+    // root certificates before appending private/custom CAs to preserve public HTTPS hosts.
+    let mut combined = load_system_ca_bundle_pem();
+    if !combined.is_empty() && !combined.ends_with(b"\n") {
+        combined.push(b'\n');
+    }
+    combined.extend_from_slice(&custom);
+    Ok(Some(combined))
+}
+
+fn load_system_ca_bundle_pem() -> Vec<u8> {
+    if let Ok(path) = std::env::var("SSL_CERT_FILE") {
+        if let Ok(bytes) = fs::read(path.trim()) {
+            if !bytes.is_empty() {
+                return bytes;
+            }
+        }
+    }
+
+    let mut pem = Vec::new();
+    let loaded = rustls_native_certs::load_native_certs();
+    for cert in loaded.certs {
+        pem.extend_from_slice(b"-----BEGIN CERTIFICATE-----\n");
+        let encoded = BASE64.encode(cert.as_ref());
+        for chunk in encoded.as_bytes().chunks(64) {
+            pem.extend_from_slice(chunk);
+            pem.push(b'\n');
+        }
+        pem.extend_from_slice(b"-----END CERTIFICATE-----\n");
+    }
+    pem
 }

@@ -733,3 +733,41 @@ pub async fn cancel_scan_job(
         }
     }
 }
+
+/// Enqueues optional initial post-import `ScanJob`s across freshly imported projects when
+/// `trigger_initial_scan` and the SCM integration's `server_scan_enabled` flag are both true.
+pub async fn enqueue_post_import_scans(
+    pool: &PgPool,
+    organization_id: Uuid,
+    targets: &[(Uuid, &str)],
+    requested_by: Uuid,
+) -> Vec<Uuid> {
+    let pillars = Pillar::all();
+    let mut scan_job_ids = Vec::with_capacity(targets.len());
+    for &(project_id, default_branch) in targets {
+        match create_or_deduplicate_scan_job(
+            pool,
+            organization_id,
+            project_id,
+            None,
+            ScanJobTrigger::Import,
+            GitRefKind::Branch,
+            default_branch,
+            &pillars,
+            Some(requested_by),
+        )
+        .await
+        {
+            Ok(outcome) => scan_job_ids.push(outcome.job.id),
+            Err(err) => {
+                tracing::warn!(
+                    %organization_id,
+                    %project_id,
+                    error = ?err,
+                    "failed enqueueing optional post-import ScanJob"
+                );
+            }
+        }
+    }
+    scan_job_ids
+}

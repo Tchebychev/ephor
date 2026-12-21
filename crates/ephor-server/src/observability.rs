@@ -53,12 +53,13 @@ pub const DEFAULT_METRICS_BIND_ADDR: SocketAddr =
 const PROMETHEUS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
 /// Standard HTTP latency histogram buckets in seconds.
-const HTTP_DURATION_BUCKETS: &[f64] = &[
+const HTTP_DURATION_BUCKETS: [f64; 11] = [
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
 
 /// `ScanJob` wall-clock execution duration buckets in seconds.
-const SCAN_JOB_DURATION_BUCKETS: &[f64] = &[1.0, 5.0, 15.0, 30.0, 60.0, 180.0, 300.0, 600.0, 900.0];
+const SCAN_JOB_DURATION_BUCKETS: [f64; 9] =
+    [1.0, 5.0, 15.0, 30.0, 60.0, 180.0, 300.0, 600.0, 900.0];
 
 /// Maximum accepted client-supplied `X-Request-Id` length to prevent log abuse.
 const MAX_REQUEST_ID_LEN: usize = 128;
@@ -272,45 +273,31 @@ pub fn build_otlp_tracer_provider_with_ca_path(
     build_otlp_tracer_provider(endpoint, &paths, &[])
 }
 
-#[derive(Debug, Clone, Default)]
-struct HistogramState {
-    bucket_counts: [u64; HTTP_DURATION_BUCKETS.len()],
+#[derive(Debug, Clone)]
+struct HistogramState<const N: usize> {
+    bucket_counts: [u64; N],
     count: u64,
     sum: f64,
 }
 
-impl HistogramState {
-    fn observe(&mut self, seconds: f64) {
-        let value = if seconds.is_finite() && seconds >= 0.0 {
-            seconds
-        } else {
-            0.0
-        };
-        for (idx, bound) in HTTP_DURATION_BUCKETS.iter().enumerate() {
-            if value <= *bound {
-                self.bucket_counts[idx] = self.bucket_counts[idx].saturating_add(1);
-            }
+impl<const N: usize> Default for HistogramState<N> {
+    fn default() -> Self {
+        Self {
+            bucket_counts: [0; N],
+            count: 0,
+            sum: 0.0,
         }
-        self.count = self.count.saturating_add(1);
-        self.sum += value;
     }
 }
 
-#[derive(Debug, Clone, Default)]
-struct ScanJobHistogramState {
-    bucket_counts: [u64; SCAN_JOB_DURATION_BUCKETS.len()],
-    count: u64,
-    sum: f64,
-}
-
-impl ScanJobHistogramState {
-    fn observe(&mut self, seconds: f64) {
+impl<const N: usize> HistogramState<N> {
+    fn observe(&mut self, bounds: &[f64; N], seconds: f64) {
         let value = if seconds.is_finite() && seconds >= 0.0 {
             seconds
         } else {
             0.0
         };
-        for (idx, bound) in SCAN_JOB_DURATION_BUCKETS.iter().enumerate() {
+        for (idx, bound) in bounds.iter().enumerate() {
             if value <= *bound {
                 self.bucket_counts[idx] = self.bucket_counts[idx].saturating_add(1);
             }
@@ -323,11 +310,11 @@ impl ScanJobHistogramState {
 #[derive(Debug, Default)]
 struct MetricsStore {
     http_requests: BTreeMap<(String, String, u16), u64>,
-    http_durations: BTreeMap<(String, String), HistogramState>,
+    http_durations: BTreeMap<(String, String), HistogramState<11>>,
     scans_ingested: BTreeMap<(String, String), u64>,
     outbound_errors: BTreeMap<String, u64>,
     scan_jobs: BTreeMap<(String, String), u64>,
-    scan_job_durations: BTreeMap<String, ScanJobHistogramState>,
+    scan_job_durations: BTreeMap<String, HistogramState<9>>,
     osv_db_last_sync_unix: u64,
 }
 
@@ -357,7 +344,7 @@ impl MetricsRegistry {
             .http_durations
             .entry(dur_key)
             .or_default()
-            .observe(duration_secs);
+            .observe(&HTTP_DURATION_BUCKETS, duration_secs);
     }
 
     /// Increments `ephor_scans_ingested_total{format,status}`.
@@ -392,7 +379,7 @@ impl MetricsRegistry {
             .scan_job_durations
             .entry(status.to_string())
             .or_default()
-            .observe(duration_secs);
+            .observe(&SCAN_JOB_DURATION_BUCKETS, duration_secs);
     }
 
     /// Sets `ephor_scanner_osv_db_last_sync_timestamp_seconds`.

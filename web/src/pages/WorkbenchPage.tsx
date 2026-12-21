@@ -407,6 +407,7 @@ export function WorkbenchPage({
 
         {activeProjectObj && scopeMode === "global" && (
           <ProjectScanJobsPanel
+            key={activeProjectObj.id}
             me={me}
             organization={selectedOrg}
             project={activeProjectObj}

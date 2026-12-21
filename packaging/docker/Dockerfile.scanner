@@ -28,6 +28,7 @@ RUN apt-get update \
     && useradd --uid 65532 --gid 65532 --system --home-dir /nonexistent --shell /usr/sbin/nologin ephor
 
 ENV EPHOR_ROLE=scanner \
+    TMPDIR=/tmp/ephor-scans \
     EPHOR_CACHE_DIR=/opt/ephor/cache \
     EPHOR_RULES_DIR=/opt/ephor/rules \
     EPHOR_SCANNER_CACHE_DIR=/opt/ephor/cache \

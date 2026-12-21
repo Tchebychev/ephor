@@ -103,6 +103,9 @@ export function ProjectScanJobsPanel({
       if (chosenPillars.length === 0) {
         throw new Error("Sélectionnez au moins un pilier (SAST, SCA ou Secrets).");
       }
+      if (refKind === "tag" && !refName.trim()) {
+        throw new Error("Indiquez un nom de tag explicite lorsque le type vaut « Tag ».");
+      }
       return api.createScanJob(organization.slug, project.slug, {
         ref_kind: refKind,
         ref_name: refName.trim() || null,
@@ -183,6 +186,8 @@ export function ProjectScanJobsPanel({
           type="button"
           className="cc-btn"
           data-testid="toggle-scan-jobs-btn"
+          aria-expanded={panelOpen}
+          aria-controls="project-scan-jobs-body"
           onClick={() => setPanelOpen((v) => !v)}
           style={{ padding: "4px 9px", fontSize: 12 }}
         >
@@ -227,6 +232,7 @@ export function ProjectScanJobsPanel({
 
       {panelOpen && (
         <div
+          id="project-scan-jobs-body"
           style={{
             marginTop: 10,
             display: "flex",
@@ -234,9 +240,11 @@ export function ProjectScanJobsPanel({
             gap: 10,
           }}
         >
-          <div style={{ display: "flex", gap: 6 }}>
+          <div role="tablist" aria-label="Analyses serveur" style={{ display: "flex", gap: 6 }}>
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === "jobs"}
               className={`cc-btn ${activeTab === "jobs" ? "cc-btn-primary" : ""}`}
               data-testid="project-scan-jobs-tab"
               onClick={() => setActiveTab("jobs")}
@@ -246,6 +254,8 @@ export function ProjectScanJobsPanel({
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === "schedules"}
               className={`cc-btn ${activeTab === "schedules" ? "cc-btn-primary" : ""}`}
               data-testid="project-scan-schedules-tab"
               onClick={() => setActiveTab("schedules")}
@@ -296,11 +306,14 @@ export function ProjectScanJobsPanel({
                 </select>
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11.5 }}>
-                Référence cible (défaut : {project.default_branch})
+                {refKind === "tag"
+                  ? "Nom du tag (requis)"
+                  : `Référence cible (défaut : ${project.default_branch})`}
                 <input
                   className="cc-input font-mono"
                   data-testid="scan-job-ref-name-input"
-                  placeholder={project.default_branch}
+                  placeholder={refKind === "tag" ? "ex. v1.2.3" : project.default_branch}
+                  required={refKind === "tag"}
                   value={refName}
                   onChange={(e) => setRefName(e.target.value)}
                   style={{ height: 30, fontSize: 12, width: 210 }}

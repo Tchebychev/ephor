@@ -297,6 +297,25 @@ pub async fn complete_claimed_job(pool: &PgPool, job_id: Uuid) -> ServerResult<(
     mark_completed(pool, job_id).await
 }
 
+/// Releases a claimed background job back to `pending` without consuming an attempt so another
+/// HA replica can immediately resume it after a graceful pod shutdown (`SIGTERM`).
+pub async fn requeue_claimed_job_for_shutdown(pool: &PgPool, job_id: Uuid) -> ServerResult<()> {
+    sqlx::query(
+        "UPDATE jobs
+         SET status = 'pending',
+             attempts = GREATEST(attempts - 1, 0),
+             locked_at = NULL,
+             locked_by = NULL,
+             run_at = now(),
+             updated_at = now()
+         WHERE id = $1 AND status = 'running'",
+    )
+    .bind(job_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Marks a claimed background job as failed with retry backoff or `dead_letter` when exhausted.
 pub async fn fail_claimed_job(
     pool: &PgPool,

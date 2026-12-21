@@ -111,9 +111,20 @@ impl ToolchainInstaller {
     /// When `target` is `None`, seeds minimal manifests for all 5 V1 ecosystems so offline
     /// databases are populated even when run outside a multi-ecosystem project.
     pub fn update_offline_osv_db(&self, target: Option<&Path>) -> Result<(), InstallError> {
-        let osv_bin = self.resolver.resolve_binary_or_name(ToolId::OsvScanner);
         let db_dir = self.resolver.osv_db_dir();
-        fs::create_dir_all(&db_dir)?;
+        self.update_offline_osv_db_into(&db_dir, target)
+    }
+
+    /// Variant of [`ToolchainInstaller::update_offline_osv_db`] that resolves `osv-scanner` from
+    /// this installer's real cache directory while writing the downloaded offline databases into
+    /// an explicit `db_dir` (e.g. a staging directory on a writable PVC mount).
+    pub fn update_offline_osv_db_into(
+        &self,
+        db_dir: &Path,
+        target: Option<&Path>,
+    ) -> Result<(), InstallError> {
+        let osv_bin = self.resolver.resolve_binary_or_name(ToolId::OsvScanner);
+        fs::create_dir_all(db_dir)?;
 
         let seed_guard = if target.is_none() {
             Some(TempSeedDir::create_v1_ecosystems()?)
@@ -139,7 +150,7 @@ impl ToolchainInstaller {
                 "--download-offline-databases",
             ])
             .arg(&scan_target)
-            .env("OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY", &db_dir)
+            .env("OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY", db_dir)
             .output()?;
 
         let code = output.status.code().unwrap_or(2);

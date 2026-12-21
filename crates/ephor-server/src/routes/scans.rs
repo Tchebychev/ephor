@@ -246,6 +246,10 @@ pub struct ScanRunResponse {
     pub idempotency_key: String,
     /// Optional CI pipeline / job run identifier.
     pub ci_run_id: Option<String>,
+    /// Originating `ScanJob` UUID when produced by `--role scanner`, `None` for CI/CLI uploads.
+    pub scan_job_id: Option<Uuid>,
+    /// Ingestion origin (`ci_upload` or `server_scanner`).
+    pub source: String,
     /// Current asynchronous worker status.
     pub status: ScanRunStatus,
     /// Server-side Quality Gate verdict (`pending`, `pass`, `fail`).
@@ -282,6 +286,8 @@ struct ScanRunDetailRow {
     format: String,
     idempotency_key: String,
     ci_run_id: Option<String>,
+    scan_job_id: Option<Uuid>,
+    source: String,
     status: String,
     quality_gate_status: String,
     outcomes_json: Value,
@@ -658,6 +664,8 @@ pub async fn get_scan_run(
                 sr.format,
                 sr.idempotency_key,
                 sr.ci_run_id,
+                sr.scan_job_id,
+                sr.source,
                 sr.status,
                 sr.quality_gate_status,
                 sr.outcomes_json,
@@ -715,6 +723,8 @@ pub async fn get_scan_run(
         format,
         idempotency_key: row.idempotency_key,
         ci_run_id: row.ci_run_id,
+        scan_job_id: row.scan_job_id,
+        source: row.source,
         status,
         quality_gate_status,
         outcomes: row.outcomes_json,

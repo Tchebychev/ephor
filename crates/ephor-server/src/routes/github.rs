@@ -19,7 +19,6 @@ use crate::crypto::{
 };
 use crate::db;
 use crate::error::{ApiError, ApiErrorBody, ApiResult};
-use crate::git_refs::GitRefKind;
 use crate::integrations::github::client::{
     split_repo_full_name, validate_rsa_private_key_pem, GitHubApiClient, GitHubRepository,
     DEFAULT_GITHUB_API_BASE_URL, DEFAULT_GITHUB_OIDC_ISSUER_URL,
@@ -36,7 +35,7 @@ use crate::middleware::SessionUser;
 use crate::rbac::{require_org_role, RbacRole};
 use crate::routes::projects::{find_project, ProjectRow};
 use crate::routes::ConnectionTestResponse;
-use crate::scanner::{create_or_deduplicate_scan_job, ScanJobTrigger};
+use crate::scanner::enqueue_post_import_scans;
 use crate::state::AppState;
 
 /// Non-secret API representation of a configured GitHub App / GHES installation.
@@ -1520,27 +1519,15 @@ pub async fn import_github_repositories(
         .await;
     }
 
-    let mut scan_job_ids = Vec::new();
-    if payload.trigger_initial_scan && inst.server_scan_enabled {
-        let pillars = ephor_core::model::Pillar::all();
-        for link in &imported {
-            if let Ok(outcome) = create_or_deduplicate_scan_job(
-                &state.pool,
-                org.id,
-                link.project_id,
-                None,
-                ScanJobTrigger::Import,
-                GitRefKind::Branch,
-                &link.default_branch,
-                &pillars,
-                Some(session.user.id),
-            )
-            .await
-            {
-                scan_job_ids.push(outcome.job.id);
-            }
-        }
-    }
+    let scan_job_ids = if payload.trigger_initial_scan && inst.server_scan_enabled {
+        let targets: Vec<(Uuid, &str)> = imported
+            .iter()
+            .map(|link| (link.project_id, link.default_branch.as_str()))
+            .collect();
+        enqueue_post_import_scans(&state.pool, org.id, &targets, session.user.id).await
+    } else {
+        Vec::new()
+    };
 
     Ok((
         StatusCode::CREATED,

@@ -232,6 +232,7 @@ async fn correlate_scan_run(
         &active_findings,
         &suppressed_findings,
         &report.outcomes,
+        &report.warnings,
         &counters,
         qg_threshold,
     );
@@ -1264,6 +1265,7 @@ fn build_summary_json(
     active: &[Finding],
     suppressed: &[SuppressedFinding],
     outcomes: &[EngineOutcome],
+    warnings: &[String],
     counters: &CorrelationCounters,
     threshold: QualityGateSeverity,
 ) -> Value {
@@ -1285,6 +1287,12 @@ fn build_summary_json(
         }
     }
 
+    let capped_warnings: Vec<String> = warnings
+        .iter()
+        .take(50)
+        .map(|w| w.chars().take(512).collect())
+        .collect();
+
     json!({
         "total_active": active.len(),
         "total_suppressed": suppressed.len(),
@@ -1303,5 +1311,6 @@ fn build_summary_json(
         "pr_new_suppressed": counters.pr_new_suppressed,
         "blocking_alerts": counters.blocking_alerts,
         "quality_gate_min_severity": threshold.as_str(),
+        "warnings": capped_warnings,
     })
 }
