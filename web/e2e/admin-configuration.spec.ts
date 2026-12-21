@@ -171,15 +171,17 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
   await expect(page.getByText("GitLab configuration updated", { exact: true })).toBeVisible();
 });
 
-test("GitHub configuration verifies before saving, keeps the draft on failure, and exposes live test status", async ({
+test("GitHub configuration verifies before saving, keeps the draft on failure, and shows scheduled health", async ({
   page,
 }) => {
   await page.route(/\/integrations\/github\/[^/]+\/repositories$/, (route) =>
     route.fulfill({ json: [] }),
   );
+  await page.route(/\/integrations\/health$/, (route) => route.fulfill({ json: [] }));
   const endpoint = `${server.baseUrl}/api/v1/organizations/${server.orgSlug}/integrations/github`;
 
   await loginToAdmin(page, "github");
+  await page.getByTestId("open-github-editor").click();
   const wizard = page.getByRole("form", { name: "Configurer une GitHub App" });
   await expect(wizard).toBeVisible();
   const next = wizard.getByRole("button", { name: "Continuer" });
@@ -241,22 +243,13 @@ test("GitHub configuration verifies before saving, keeps the draft on failure, a
   expect(savedResp.status()).toBe(201);
   const savedBody = (await savedResp.json()) as { id: string; server_scan_enabled: boolean };
   expect(savedBody.server_scan_enabled).toBe(true);
-  await expect(wizard.getByRole("heading", { name: "Identifier l’instance" })).toBeFocused();
+  await expect(page.getByTestId("github-editor-modal")).toBeHidden();
   await expect(page.getByTestId("gh-installations-list").getByText("GitHub App", { exact: true })).toBeVisible();
-  await expect(page.getByTestId(`gh-inst-status-${savedBody.id}`)).toContainText("Connecté");
+  await expect(page.getByTestId(`github-health-${savedBody.id}`)).toContainText("En attente");
+  await expect(page.getByTestId(`gh-test-btn-${savedBody.id}`)).toHaveCount(0);
   await expect(page.getByTestId(`gh-server-scan-badge-${savedBody.id}`)).toContainText(
     "Analyse serveur active",
   );
-
-  const realTest = page.waitForResponse(
-    (response) =>
-      response.url() === `${endpoint}/${savedBody.id}/test` &&
-      response.request().method() === "POST",
-  );
-  await page.getByTestId(`gh-test-btn-${savedBody.id}`).click();
-  expect((await realTest).status()).toBe(200);
-  await expect(page.getByTestId(`gh-inst-status-${savedBody.id}`)).toContainText("Échec");
-  await expect(page.getByTestId(`gh-inst-detail-${savedBody.id}`)).toBeVisible();
 });
 
 test("OIDC settings verify before saving, validate public JWKS and mappings, and expose live test status", async ({

@@ -6,7 +6,6 @@ import {
   Download,
   GitBranch,
   Lock,
-  PlugZap,
   RefreshCw,
   ShieldCheck,
   Trash2,
@@ -21,12 +20,7 @@ import type {
 } from "../../types/domain";
 import { effectiveOrgRole, roleSatisfies } from "../../types/domain";
 import { ConfirmDialog } from "../ConfirmDialog";
-import { AdminWizard } from "./AdminWizard";
-import {
-  ConnectionCheckDetail,
-  ConnectionStatusBadge,
-  type ConnectionCheckState,
-} from "./ConnectionStatusBadge";
+import { AdminWizardModal } from "./AdminWizardModal";
 import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
 import { useIntegrationHealth } from "./useIntegrationHealth";
 
@@ -45,6 +39,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
 
   const [selectedInstallationId, setSelectedInstallationId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
   const [formVersion, setFormVersion] = useState(0);
 
   // GitHub App configuration form state
@@ -66,7 +61,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
   const [formFeedback, setFormFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [installationToDelete, setInstallationToDelete] =
     useState<GitHubInstallationResponse | null>(null);
-  const [instChecks, setInstChecks] = useState<Record<string, ConnectionCheckState>>({});
 
   // Guided repository import state
   const [repoFilter, setRepoFilter] = useState("");
@@ -114,6 +108,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
 
   function resetForm() {
     setFormVersion((version) => version + 1);
+    setEditorOpen(false);
     setEditingId(null);
     setName("GitHub App");
     setAppId("");
@@ -133,8 +128,14 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
     setFormFeedback(null);
   }
 
+  function openCreateForm() {
+    resetForm();
+    setEditorOpen(true);
+  }
+
   function startEdit(inst: GitHubInstallationResponse) {
     setFormVersion((version) => version + 1);
+    setEditorOpen(true);
     setEditingId(inst.id);
     setName(inst.name);
     setAppId(String(inst.app_id));
@@ -228,13 +229,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
       const wasEdit = Boolean(editingId);
       setSelectedInstallationId(saved.id);
       resetForm();
-      setInstChecks((prev) => ({
-        ...prev,
-        [saved.id]: {
-          status: "ok",
-          message: "Installation GitHub vérifiée à l'enregistrement.",
-        },
-      }));
       setFormFeedback({
         kind: "ok",
         text: wasEdit
@@ -264,11 +258,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
       if (editingId === deletedId) {
         resetForm();
       }
-      setInstChecks((prev) => {
-        const next = { ...prev };
-        delete next[deletedId];
-        return next;
-      });
       void queryClient.invalidateQueries({ queryKey: ["github-installations", organization.slug] });
       void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
     },
@@ -283,53 +272,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
       });
     },
   });
-
-  const testInstallationMutation = useMutation({
-    mutationFn: (inst: GitHubInstallationResponse) =>
-      api.testGitHubInstallation(organization.slug, inst.id),
-    onMutate: (inst) => {
-      setInstChecks((prev) => ({ ...prev, [inst.id]: { status: "testing" } }));
-    },
-    onSuccess: (res, inst) => {
-      setInstChecks((prev) => ({
-        ...prev,
-        [inst.id]: res.ok
-          ? { status: "ok", message: res.message, latencyMs: res.latency_ms }
-          : { status: "error", message: res.message, latencyMs: res.latency_ms },
-      }));
-    },
-    onError: (err, inst) => {
-      setInstChecks((prev) => ({
-        ...prev,
-        [inst.id]: {
-          status: "error",
-          message:
-            err instanceof ApiClientError || err instanceof Error
-              ? err.message
-              : "Échec du test de l'installation GitHub.",
-        },
-      }));
-    },
-  });
-
-  function resolveInstCheck(inst: GitHubInstallationResponse): ConnectionCheckState {
-    const explicit = instChecks[inst.id];
-    if (explicit) return explicit;
-    if (activeInstallation?.id === inst.id) {
-      if (reposQuery.isFetching) return { status: "testing" };
-      if (reposQuery.isError) {
-        return {
-          status: "error",
-          message:
-            reposQuery.error instanceof Error
-              ? reposQuery.error.message
-              : "Impossible de joindre l'API GitHub.",
-        };
-      }
-      if (reposQuery.isSuccess) return { status: "ok" };
-    }
-    return { status: "untested" };
-  }
 
   const importMutation = useMutation({
     mutationFn: async (repos: GitHubImportableRepoResponse[]) => {
@@ -413,8 +355,11 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }} data-testid="github-tab">
       {isAdmin && (
-        <AdminWizard
+        <AdminWizardModal
           key={formVersion}
+          open={editorOpen}
+          onClose={resetForm}
+          modalTestId="github-editor-modal"
           focusOnMount={formVersion > 0}
           submitTestId="gh-save-installation-btn"
           title={editingId ? "Modifier la GitHub App" : "Configurer une GitHub App"}
@@ -425,7 +370,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
             setFormFeedback(null);
             saveMutation.mutate();
           }}
-          onCancel={editingId ? resetForm : undefined}
+          onCancel={resetForm}
           feedback={formFeedback}
           steps={[
             {
@@ -646,10 +591,41 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
         />
       )}
 
+      {!editorOpen && formFeedback && (
+        <p
+          className="cc-wizard-feedback"
+          role={formFeedback.kind === "err" ? "alert" : "status"}
+          data-testid="github-save-feedback"
+        >
+          {formFeedback.text}
+        </p>
+      )}
+
       <section className="cc-card" data-testid="gh-installations-list">
-        <h3 style={{ margin: "0 0 12px", fontSize: 14, color: "var(--text-strong)" }}>
-          Installations GitHub / GHES configurées ({installations.length})
-        </h3>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: 10,
+            marginBottom: 12,
+          }}
+        >
+          <h3 style={{ margin: 0, fontSize: 14, color: "var(--text-strong)" }}>
+            Installations GitHub / GHES configurées ({installations.length})
+          </h3>
+          {isAdmin && (
+            <button
+              type="button"
+              className="cc-btn cc-btn-primary"
+              data-testid="open-github-editor"
+              onClick={openCreateForm}
+            >
+              Configurer une GitHub App
+            </button>
+          )}
+        </div>
         {installations.length === 0 ? (
           <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
             Aucune GitHub App configurée pour cette Organization.
@@ -658,7 +634,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {installations.map((inst) => {
               const isSelected = activeInstallation?.id === inst.id;
-              const check = resolveInstCheck(inst);
               return (
                 <div
                   key={inst.id}
@@ -683,10 +658,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
                       <strong style={{ fontSize: 13, color: "var(--text-strong)" }}>
                         {inst.name}
                       </strong>
-                      <ConnectionStatusBadge
-                        check={check}
-                        testId={`gh-inst-status-${inst.id}`}
-                      />
                       <IntegrationHealthBadge
                         health={integrationHealth.healthById.get(inst.id)}
                         loading={integrationHealth.isLoading}
@@ -727,10 +698,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
                         </span>
                       )}
                     </div>
-                    <ConnectionCheckDetail
-                      check={check}
-                      testId={`gh-inst-detail-${inst.id}`}
-                    />
                   </div>
 
                   <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
@@ -756,16 +723,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
                     </button>
                     {isAdmin && (
                       <>
-                        <button
-                          type="button"
-                          className="cc-btn"
-                          data-testid={`gh-test-btn-${inst.id}`}
-                          onClick={() => testInstallationMutation.mutate(inst)}
-                          disabled={check.status === "testing" || saveMutation.isPending}
-                          title="Tester l'installation GitHub App"
-                        >
-                          <PlugZap size={12} /> Tester
-                        </button>
                         <button
                           type="button"
                           className="cc-btn"
