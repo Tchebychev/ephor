@@ -5,13 +5,16 @@ This glossary defines the canonical domain vocabulary shared across **ephor CLI*
 ## Canonical Terms
 
 - **ephor CLI**: Offline-first static analysis binary that runs the SAST, SCA, and Secrets engines to produce a canonical `ScanReport` (and optional opt-in upload to **ephor Server**). _Avoid_: standalone scanner, server agent.
-- **ephor Server**: Self-hosted web platform and HTTP API that ingests `ScanReport` (and SARIF 2.1.0) payloads in Push mode, correlates **Finding**s into persistent **Alert**s over time, and orchestrates collaborative triage, RBAC, webhooks, and PR/MR feedback. _Avoid_: dashboard only, scan orchestrator.
+- **ephor Server**: Self-hosted web platform and HTTP API that ingests `ScanReport` (and SARIF 2.1.0) payloads in Push mode by default, optionally orchestrates server-side **ScanJob**s via **Scanner**s, correlates **Finding**s into persistent **Alert**s over time, and governs collaborative triage, RBAC, webhooks, and PR/MR feedback. _Avoid_: dashboard only.
 - **Organization**: Root administrative scope grouping **Project**s and **Team**s within an **ephor Server** instance. A default **Organization** is bootstrapped on startup while preserving multi-organization support in the schema. _Avoid_: SaaS tenant, workspace.
 - **Team**: Cross-functional group of users granted role-based access to one or more **Project**s via an N:N relationship (allowing both product ownership and AppSec oversight). _Avoid_: AD group, department.
 - **Project**: Security tracking unit identified by `(organization_id, slug)`, corresponding by default to a single Git repository, with optional `subpath` support for monorepos and immutable SCM repository ID binding. _Avoid_: repo, application.
 - **TrackedReference**: A branch or tag belonging to a **Project**, identified by its full Git reference. A branch and a tag can share a short name without sharing alerts. The console only lists references with a successful scan, including scans with no findings. _Avoid_: environment.
 - **TrackedBranch**: A branch **TrackedReference**. A **Project** can have a configured default branch before it has any scanned branch. Pull Request / Merge Request scans are evaluated as isolated deltas against the target branch without mutating its state.
-- **ScanRun**: An execution of **ephor CLI** ingested by **ephor Server** for a **Project**, recording commit SHA, Git reference or PR/MR context, scan mode (`full`, `diff`, `staged`), and per-pillar `EngineStatus`. _Avoid_: job, build, raw report.
+- **ScanRun**: Result of a security analysis for a **Project** — produced either by **ephor CLI** in Push mode or by a **Scanner** executing a **ScanJob** — recording commit SHA, Git reference or PR/MR context, scan mode (`full`, `diff`, `staged`), and per-pillar `EngineStatus`. _Avoid_: job, build, raw report.
+- **ScanJob**: Server-initiated request to analyze a **Project** on a target **TrackedReference** (`Queued`, `Running`, `Succeeded`, `Failed`, or `Cancelled`), linked to the resulting **ScanRun** upon completion. _Avoid_: build, pipeline, scan run.
+- **ScanSchedule**: Periodic rule attached to a **Project** that creates **ScanJob**s automatically for its configured target references. _Avoid_: cron, timer.
+- **Scanner**: Opt-in isolated worker that executes **ScanJob**s against linked repositories in an ephemeral workspace and feeds the resulting **ScanRun** into **ephor Server** correlation. _Avoid_: agent, runner.
 - **Finding**: Point-in-time detection emitted in a `ScanReport` by an **ephor CLI** engine (or imported from SARIF 2.1.0), identified by its deterministic SHA-256 `Fingerprint` computed by `ephor-core`. _Avoid_: persistent vulnerability, alert.
 - **Alert**: Persistent entity tracked over time by **ephor Server** for a given `Fingerprint` on a **Project** and **TrackedReference**, or on an isolated PR/MR delta. Holds immutable `first_seen_at` / `first_seen_commit`, current metadata from the latest **ScanRun** (`location`, redacted `snippet`, `severity`, `remediation`, `last_seen_at`, `last_seen_commit`), presence state (`Open`, `Fixed`, `SuppressedInCode`), and any active **TriageDecision**. _Avoid_: server finding, ticket, issue.
 - **AlertEvent**: Immutable append-only audit entry attached to an **Alert**, recording creation, state transitions (`Fixed`, `Reopened`, `SuppressedInCode`), severity changes, **TriageDecision** changes, and human comments. _Avoid_: log, mutable history.
@@ -24,6 +27,7 @@ This glossary defines the canonical domain vocabulary shared across **ephor CLI*
 Organization (1..N)
  ├── Team (N:N via team_project_roles) ──▶ Project (organization_id, slug, optional subpath)
  │                                           ├── TrackedReference (0..N branches or tags)
+ │                                           ├── ScanSchedule (0..N) ──▶ ScanJob (Queued..Succeeded|Failed|Cancelled) ──▶ ScanRun
  │                                           ├── TriageDecision scoped to (Project, Fingerprint)
  │                                           └── ScanRun (full | diff | staged, Git reference or PR/MR delta)
  │                                                 └── Finding (SHA-256 Fingerprint)
@@ -33,4 +37,4 @@ Organization (1..N)
 
 - A `full` **ScanRun** on a **TrackedReference** may transition absent active **Alert**s to `Fixed` only on that same reference, and only for pillars whose engines succeeded.
 - Reappearance of a previously `Fixed` `Fingerprint` automatically transitions the existing **Alert** back to `Open` with a `Reopened` **AlertEvent** (never creating a duplicate **Alert**).
-- **ephor Server** never stores full repository source code and enforces defense-in-depth redaction on all `Secrets` findings at ingestion.
+- **ephor Server** never persists repository source code and enforces defense-in-depth redaction on all `Secrets` findings at ingestion.
