@@ -12,7 +12,9 @@ use crate::config::{Role, ServerConfig};
 use crate::crypto::{self, KeyRing, RotateStats};
 use crate::db;
 use crate::error::ServerResult;
+use crate::integrations::github::GitHubRuntime;
 use crate::observability::{global_metrics, serve_metrics_on_listener};
+use crate::scanner::{runner::run_scanner_loop, ScannerContext};
 use crate::state::AppState;
 use crate::worker::{self, JobRegistry, WorkerConfig};
 
@@ -37,6 +39,7 @@ pub async fn run_rotate_keys(
 }
 
 /// Runs `ephor-server` according to [`ServerConfig::role`] until `shutdown` is cancelled.
+#[allow(clippy::too_many_lines)]
 pub async fn run_server(
     config: ServerConfig,
     registry: Arc<JobRegistry>,
@@ -116,14 +119,29 @@ pub async fn run_server(
         Role::Worker => {
             worker::run_worker_loop(pool.clone(), registry, worker_cfg, shutdown.clone()).await
         }
+        Role::Scanner => {
+            let github_runtime = GitHubRuntime::from_server_config(&config)?;
+            let scanner_ctx = Arc::new(ScannerContext::from_server_config(&config, github_runtime));
+            run_scanner_loop(pool.clone(), scanner_ctx, shutdown.clone()).await
+        }
         Role::All => {
             let state = AppState::try_from_config(&config, pool.clone(), default_org)?;
+            let scanner_ctx = if config.enable_scanner {
+                let github_runtime = GitHubRuntime::from_server_config(&config)?;
+                Some(Arc::new(ScannerContext::from_server_config(
+                    &config,
+                    github_runtime,
+                )))
+            } else {
+                None
+            };
             run_all_roles(
                 config.bind,
                 state,
                 pool.clone(),
                 registry,
                 worker_cfg,
+                scanner_ctx,
                 &shutdown,
             )
             .await
@@ -182,6 +200,7 @@ async fn run_all_roles(
     pool: sqlx::PgPool,
     registry: Arc<JobRegistry>,
     worker_cfg: WorkerConfig,
+    scanner_ctx: Option<Arc<ScannerContext>>,
     shutdown: &CancellationToken,
 ) -> ServerResult<()> {
     let listener = TcpListener::bind(bind).await?;
@@ -195,12 +214,23 @@ async fn run_all_roles(
         res
     });
 
+    let worker_pool = pool.clone();
     let worker_shutdown = shutdown.clone();
     let worker_task = tokio::spawn(async move {
         let res =
-            worker::run_worker_loop(pool, registry, worker_cfg, worker_shutdown.clone()).await;
+            worker::run_worker_loop(worker_pool, registry, worker_cfg, worker_shutdown.clone())
+                .await;
         worker_shutdown.cancel();
         res
+    });
+
+    let scanner_task = scanner_ctx.map(|ctx| {
+        let scanner_shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            let res = run_scanner_loop(pool, ctx, scanner_shutdown.clone()).await;
+            scanner_shutdown.cancel();
+            res
+        })
     });
 
     let api_res = api_task.await.map_err(|err| {
@@ -213,7 +243,16 @@ async fn run_all_roles(
             "worker task panicked: {err}"
         )))
     })?;
-    api_res.and(worker_res)
+    let scanner_res = if let Some(task) = scanner_task {
+        task.await.map_err(|err| {
+            crate::error::ServerError::Io(std::io::Error::other(format!(
+                "scanner task panicked: {err}"
+            )))
+        })?
+    } else {
+        Ok(())
+    };
+    api_res.and(worker_res).and(scanner_res)
 }
 
 async fn serve_http(

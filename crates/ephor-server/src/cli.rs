@@ -13,6 +13,7 @@ use crate::config::{
     DEFAULT_BOOTSTRAP_ORG_SLUG, DEFAULT_LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
     DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SECS, DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_DB_CONNECTIONS,
     DEFAULT_MAX_INGESTION_BYTES, DEFAULT_RETENTION_SWEEP_INTERVAL_SECS,
+    DEFAULT_SCANNER_CONCURRENCY, DEFAULT_SCANNER_MAX_WORKSPACE_BYTES, DEFAULT_SCANNER_TIMEOUT_SECS,
     DEFAULT_SESSION_ABSOLUTE_TTL_SECS, DEFAULT_SESSION_SLIDING_TTL_SECS,
     DEFAULT_WORKER_LEASE_TIMEOUT_SECS, DEFAULT_WORKER_POLL_INTERVAL_MS,
 };
@@ -316,6 +317,55 @@ pub struct ServeArgs {
     /// Optional filesystem path to an extra PEM CA bundle trusted for outbound TLS connections.
     #[arg(long, env = "EPHOR_EXTRA_CA_CERTS")]
     pub extra_ca_certs: Option<PathBuf>,
+
+    /// Opt-in flag enabling the embedded `Scanner` loop under `--role all` (local dev only; default `false`).
+    #[arg(
+        long,
+        env = "EPHOR_ENABLE_SCANNER",
+        default_value_t = false,
+        action = ArgAction::SetTrue
+    )]
+    pub enable_scanner: bool,
+
+    /// Maximum concurrent `ScanJob` executions per `--role scanner` worker (default `2`).
+    #[arg(
+        long,
+        env = "EPHOR_SCANNER_CONCURRENCY",
+        default_value_t = DEFAULT_SCANNER_CONCURRENCY
+    )]
+    pub scanner_concurrency: usize,
+
+    /// Maximum wall-clock execution timeout per `ScanJob` in seconds (default `900` = 15 minutes).
+    #[arg(
+        long,
+        env = "EPHOR_SCANNER_TIMEOUT_SECS",
+        default_value_t = DEFAULT_SCANNER_TIMEOUT_SECS
+    )]
+    pub scanner_timeout_secs: u64,
+
+    /// Maximum ephemeral workspace disk budget per `ScanJob` in bytes (default `2 GiB`).
+    #[arg(
+        long,
+        env = "EPHOR_SCANNER_MAX_WORKSPACE_BYTES",
+        default_value_t = DEFAULT_SCANNER_MAX_WORKSPACE_BYTES
+    )]
+    pub scanner_max_workspace_bytes: u64,
+
+    /// Optional directory where ephemeral `Scanner` workspaces are created (defaults to OS temp dir).
+    #[arg(long, env = "EPHOR_SCANNER_WORK_DIR")]
+    pub scanner_work_dir: Option<PathBuf>,
+
+    /// Optional directory containing curated SAST rules for `--role scanner`.
+    #[arg(long, env = "EPHOR_SCANNER_RULES_DIR")]
+    pub scanner_rules_dir: Option<PathBuf>,
+
+    /// Optional cache directory containing `bin/` and `osv-db/` for `--role scanner`.
+    #[arg(long, env = "EPHOR_SCANNER_CACHE_DIR")]
+    pub scanner_cache_dir: Option<PathBuf>,
+
+    /// Optional periodic interval in seconds for opt-in OSV vulnerability database sync on `--role scanner` (omit for strictly offline mode).
+    #[arg(long, env = "EPHOR_SCANNER_OSV_SYNC_INTERVAL_SECS")]
+    pub scanner_osv_sync_interval_secs: Option<u64>,
 }
 
 impl fmt::Debug for ServeArgs {
@@ -373,6 +423,20 @@ impl fmt::Debug for ServeArgs {
             .field("ssrf_allow_cidrs", &self.ssrf_allow_cidrs)
             .field("ssrf_allow_hosts", &self.ssrf_allow_hosts)
             .field("extra_ca_certs", &self.extra_ca_certs)
+            .field("enable_scanner", &self.enable_scanner)
+            .field("scanner_concurrency", &self.scanner_concurrency)
+            .field("scanner_timeout_secs", &self.scanner_timeout_secs)
+            .field(
+                "scanner_max_workspace_bytes",
+                &self.scanner_max_workspace_bytes,
+            )
+            .field("scanner_work_dir", &self.scanner_work_dir)
+            .field("scanner_rules_dir", &self.scanner_rules_dir)
+            .field("scanner_cache_dir", &self.scanner_cache_dir)
+            .field(
+                "scanner_osv_sync_interval_secs",
+                &self.scanner_osv_sync_interval_secs,
+            )
             .finish()
     }
 }
@@ -632,6 +696,26 @@ fn build_serve_config(database_url: String, args: &ServeArgs) -> ServerResult<Se
         outbound_ca_certs_pem,
         outbound_proxy: ProxyMode::Env,
         webhook_max_attempts: args.webhook_max_attempts,
+        enable_scanner: args.enable_scanner,
+        scanner_concurrency: args.scanner_concurrency.max(1),
+        scanner_timeout: Duration::from_secs(args.scanner_timeout_secs.max(1)),
+        scanner_max_workspace_bytes: args.scanner_max_workspace_bytes.max(1024 * 1024),
+        scanner_work_dir: args
+            .scanner_work_dir
+            .clone()
+            .filter(|p| !p.as_os_str().is_empty()),
+        scanner_rules_dir: args
+            .scanner_rules_dir
+            .clone()
+            .filter(|p| !p.as_os_str().is_empty()),
+        scanner_cache_dir: args
+            .scanner_cache_dir
+            .clone()
+            .filter(|p| !p.as_os_str().is_empty()),
+        scanner_osv_sync_interval: args
+            .scanner_osv_sync_interval_secs
+            .filter(|&secs| secs > 0)
+            .map(Duration::from_secs),
     })
 }
 

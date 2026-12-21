@@ -29,6 +29,7 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { workspace = true, features = ["env"] }
 ephor-core.workspace = true
 ephor-engines.workspace = true
+ephor-toolchain.workspace = true
 flate2.workspace = true
 globset.workspace = true
 hex = "0.4"
@@ -75,7 +76,7 @@ sqlx = { version = "0.9", default-features = false, features = [
 ] }
 subtle = "2.6"
 thiserror.workspace = true
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "process", "time"] }
 tokio-util = "0.7"
 tower = "0.5"
 tower-http = { version = "0.7", features = [

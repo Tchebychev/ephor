@@ -34,6 +34,8 @@ use crate::integrations::gitlab::feedback::{
 };
 use crate::net::{OutboundHttpClient, ProxyMode, SsrfPolicy};
 use crate::observability::serve_metrics_on_listener;
+use crate::scanner::runner::run_scanner_loop;
+use crate::scanner::{DefaultEngineProvider, EngineProvider, ScannerContext, ScannerRuntimeConfig};
 use crate::state::AppState;
 use crate::webhooks::{
     register_webhook_handlers, WebhookDeliveryContext, WebhookPostScanHook,
@@ -224,6 +226,22 @@ pub struct TestServerOptions {
     /// Start an embedded PostgreSQL `SKIP LOCKED` worker running built-in handlers (`ingest_scan`,
     /// `deliver_webhook`, `github_pr_feedback`, `gitlab_mr_feedback`).
     pub run_worker: bool,
+    /// Start an embedded isolated `--role scanner` loop consuming `queue = 'scanner'` (`ScanJob`s).
+    pub run_scanner: bool,
+    /// Optional custom [`EngineProvider`] override injected into the embedded `--role scanner` loop.
+    pub scanner_engine_provider: Option<Arc<dyn EngineProvider>>,
+    /// Optional override for the embedded scanner's concurrency limit (defaults to `2`).
+    pub scanner_concurrency: Option<usize>,
+    /// Optional override for the embedded scanner's per-job timeout.
+    pub scanner_timeout: Option<Duration>,
+    /// Optional override for the embedded scanner's max workspace bytes quota.
+    pub scanner_max_workspace_bytes: Option<u64>,
+    /// Optional override for the embedded scanner's temporary workspace base directory.
+    pub scanner_work_dir: Option<PathBuf>,
+    /// Optional override for the embedded scanner's heartbeat interval.
+    pub scanner_heartbeat_interval: Option<Duration>,
+    /// Optional override for the embedded scanner's lease timeout in seconds.
+    pub scanner_lease_timeout_secs: Option<i64>,
     /// Optional AEAD keyring for encrypting/signing integration secrets (defaults to a test key).
     pub keyring: Option<KeyRing>,
     /// Optional custom [`OutboundHttpClient`] override for OIDC/SSO tests.
@@ -274,6 +292,26 @@ impl fmt::Debug for TestServerOptions {
             .field("web_dir", &self.web_dir)
             .field("max_ingestion_bytes", &self.max_ingestion_bytes)
             .field("run_worker", &self.run_worker)
+            .field("run_scanner", &self.run_scanner)
+            .field(
+                "scanner_engine_provider_override",
+                &self.scanner_engine_provider.is_some(),
+            )
+            .field("scanner_concurrency", &self.scanner_concurrency)
+            .field("scanner_timeout", &self.scanner_timeout)
+            .field(
+                "scanner_max_workspace_bytes",
+                &self.scanner_max_workspace_bytes,
+            )
+            .field("scanner_work_dir", &self.scanner_work_dir)
+            .field(
+                "scanner_heartbeat_interval",
+                &self.scanner_heartbeat_interval,
+            )
+            .field(
+                "scanner_lease_timeout_secs",
+                &self.scanner_lease_timeout_secs,
+            )
             .field("keyring", &self.keyring)
             .field("outbound_http", &self.outbound_http.is_some())
             .field(
@@ -318,6 +356,14 @@ impl Default for TestServerOptions {
             web_dir: None,
             max_ingestion_bytes: DEFAULT_MAX_INGESTION_BYTES,
             run_worker: false,
+            run_scanner: false,
+            scanner_engine_provider: None,
+            scanner_concurrency: None,
+            scanner_timeout: None,
+            scanner_max_workspace_bytes: None,
+            scanner_work_dir: None,
+            scanner_heartbeat_interval: None,
+            scanner_lease_timeout_secs: None,
             keyring: Some(
                 KeyRing::from_raw_key("test-v1", [0x5Au8; 32]).expect("valid default test keyring"),
             ),
@@ -348,6 +394,7 @@ pub struct TestServer {
     server_task: Option<JoinHandle<()>>,
     metrics_task: Option<JoinHandle<()>>,
     worker_task: Option<JoinHandle<()>>,
+    scanner_task: Option<JoinHandle<()>>,
 }
 
 impl TestServer {
@@ -476,6 +523,10 @@ impl TestServer {
             (None, None)
         };
 
+        let scanner_keyring = worker_keyring.clone();
+        let scanner_github = github_runtime.clone();
+        let scanner_outbound_cfg = cfg.outbound_http_config();
+
         let worker_task = if options.run_worker {
             let worker_cfg = WorkerConfig {
                 poll_interval: Duration::from_millis(15),
@@ -522,6 +573,49 @@ impl TestServer {
             None
         };
 
+        let scanner_task = if options.run_scanner {
+            let mut scanner_cfg = ScannerRuntimeConfig {
+                poll_interval: Duration::from_millis(15),
+                base_retry_backoff: Duration::from_millis(25),
+                heartbeat_interval: options
+                    .scanner_heartbeat_interval
+                    .unwrap_or(Duration::from_millis(250)),
+                ..ScannerRuntimeConfig::default()
+            };
+            if let Some(c) = options.scanner_concurrency {
+                scanner_cfg.concurrency = c.max(1);
+            }
+            if let Some(t) = options.scanner_timeout {
+                scanner_cfg.job_timeout = t;
+            }
+            if let Some(max_bytes) = options.scanner_max_workspace_bytes {
+                scanner_cfg.max_workspace_bytes = max_bytes;
+            }
+            if let Some(work_dir) = options.scanner_work_dir {
+                scanner_cfg.work_dir = Some(work_dir);
+            }
+            if let Some(lease) = options.scanner_lease_timeout_secs {
+                scanner_cfg.lease_timeout_secs = lease;
+            }
+            let engine_provider: Arc<dyn EngineProvider> = options
+                .scanner_engine_provider
+                .unwrap_or_else(|| Arc::new(DefaultEngineProvider::new(None, None)));
+            let scanner_ctx = Arc::new(ScannerContext {
+                keyring: scanner_keyring,
+                github: scanner_github,
+                outbound_http_base: scanner_outbound_cfg,
+                config: scanner_cfg,
+                engine_provider,
+            });
+            let scanner_pool = db.pool().clone();
+            let scanner_shutdown = shutdown.clone();
+            Some(tokio::spawn(async move {
+                let _ = run_scanner_loop(scanner_pool, scanner_ctx, scanner_shutdown).await;
+            }))
+        } else {
+            None
+        };
+
         Some(Self {
             db: Some(db),
             addr,
@@ -532,6 +626,7 @@ impl TestServer {
             server_task: Some(server_task),
             metrics_task,
             worker_task,
+            scanner_task,
         })
     }
 
@@ -583,6 +678,9 @@ impl TestServer {
         if let Some(task) = self.worker_task.take() {
             let _ = task.await;
         }
+        if let Some(task) = self.scanner_task.take() {
+            let _ = task.await;
+        }
         if let Some(db) = self.db.take() {
             db.cleanup().await;
         }
@@ -599,6 +697,9 @@ impl Drop for TestServer {
             task.abort();
         }
         if let Some(task) = self.worker_task.take() {
+            task.abort();
+        }
+        if let Some(task) = self.scanner_task.take() {
             task.abort();
         }
         // Dropping `self.db` triggers ephemeral database teardown automatically.

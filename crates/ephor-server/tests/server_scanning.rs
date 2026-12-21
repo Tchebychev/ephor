@@ -1,0 +1,1078 @@
+//! Black-box integration tests for opt-in server-side scanning (`ScanJob`, `--role scanner`,
+//! hardened full-history Git fetch, queue segregation, and unified `ScanRun` correlation; ADR 0008).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::header::{AUTHORIZATION, COOKIE, ORIGIN};
+use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
+use ephor_core::fingerprint::compute_fingerprint;
+use ephor_core::model::{Finding, Location, Pillar, Severity};
+use ephor_core::scanner::{Capabilities, EngineError, EngineKind, ScanRequest, Scanner};
+use ephor_engines::secrets::native::scanner::NativeSecretsScanner;
+use ephor_server::crypto::KeyRing;
+use ephor_server::net::SsrfPolicy;
+use ephor_server::scanner::EngineProvider;
+use ephor_server::test_harness::{TestServer, TestServerOptions};
+use reqwest::Client;
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+use tower_http::services::ServeDir;
+use uuid::Uuid;
+
+const ADMIN_EMAIL: &str = "admin@scanner.test";
+const ADMIN_PASS: &str = "StrongAdminPass!2026";
+const DEV_EMAIL: &str = "dev@scanner.test";
+const DEV_PASS: &str = "StrongDevPass!2026";
+const VIEWER_EMAIL: &str = "viewer@scanner.test";
+const VIEWER_PASS: &str = "StrongViewerPass!2026";
+
+struct Authed {
+    cookie: String,
+    csrf: String,
+}
+
+async fn login(client: &Client, base: &str, email: &str, password: &str) -> Authed {
+    let resp = client
+        .post(format!("{base}/api/v1/auth/login"))
+        .json(&json!({ "email": email, "password": password }))
+        .send()
+        .await
+        .expect("login");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cookie = resp
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .find_map(|v| v.to_str().ok())
+        .expect("session cookie")
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let body: Value = resp.json().await.expect("login json");
+    Authed {
+        cookie,
+        csrf: body["csrf_token"].as_str().unwrap().to_string(),
+    }
+}
+
+fn test_keyring() -> KeyRing {
+    KeyRing::from_raw_key("scan-v1", [0x42u8; 32]).expect("test keyring")
+}
+
+fn loopback_policy() -> SsrfPolicy {
+    SsrfPolicy::new()
+        .allow_http(true)
+        .allow_loopback_for_tests()
+        .with_allowed_cidr("127.0.0.0/8".parse().expect("loopback cidr"))
+}
+
+/// Deterministic SAST engine emitting one finding for every `.rs` file containing `UNSAFE_MARKER`.
+#[derive(Debug)]
+struct MarkerSastScanner;
+
+impl Scanner for MarkerSastScanner {
+    fn name(&self) -> &'static str {
+        "stub-sast"
+    }
+
+    fn pillar(&self) -> Pillar {
+        Pillar::Sast
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            supports_offline: true,
+            supports_diff: false,
+            supports_staged: false,
+            kind: EngineKind::Native,
+        }
+    }
+
+    fn scan(&self, request: &ScanRequest) -> Result<Vec<Finding>, EngineError> {
+        let mut out = Vec::new();
+        scan_dir_for_marker(&request.target, &request.target, &mut out);
+        Ok(out)
+    }
+}
+
+fn scan_dir_for_marker(root: &Path, dir: &Path, out: &mut Vec<Finding>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_name().and_then(|n| n.to_str()) == Some(".git") {
+            continue;
+        }
+        if path.is_dir() {
+            scan_dir_for_marker(root, &path, out);
+        } else if path.is_file() {
+            if let Ok(text) = fs::read_to_string(&path) {
+                for (idx, line) in text.lines().enumerate() {
+                    if line.contains("SAST_TEST_SINK") {
+                        let rel = path
+                            .strip_prefix(root)
+                            .unwrap_or(&path)
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        let line_num = u32::try_from(idx + 1).unwrap_or(1);
+                        let fp =
+                            compute_fingerprint(Pillar::Sast, "test.sast.sink", &rel, line.trim());
+                        out.push(Finding {
+                            fingerprint: fp,
+                            pillar: Pillar::Sast,
+                            engine: "stub-sast".to_string(),
+                            rule_id: "test.sast.sink".to_string(),
+                            title: "Detected test SAST sink".to_string(),
+                            message: "Unsafe sink detected in source".to_string(),
+                            severity: Severity::High,
+                            location: Location {
+                                file: rel,
+                                start_line: line_num,
+                                end_line: Some(line_num),
+                                start_column: Some(1),
+                                end_column: None,
+                            },
+                            snippet: Some(line.to_string()),
+                            remediation: None,
+                            metadata: std::collections::BTreeMap::new(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Deterministic SCA engine emitting zero findings (succeeds cleanly offline).
+#[derive(Debug)]
+struct EmptyScaScanner;
+
+impl Scanner for EmptyScaScanner {
+    fn name(&self) -> &'static str {
+        "stub-sca"
+    }
+
+    fn pillar(&self) -> Pillar {
+        Pillar::Sca
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            supports_offline: true,
+            supports_diff: false,
+            supports_staged: false,
+            kind: EngineKind::Native,
+        }
+    }
+
+    fn scan(&self, _request: &ScanRequest) -> Result<Vec<Finding>, EngineError> {
+        Ok(Vec::new())
+    }
+}
+
+/// Uses deterministic SAST/SCA engines paired with the **real** `NativeSecretsScanner` (scanning Git history).
+#[derive(Debug)]
+struct HybridTestEngineProvider;
+
+impl EngineProvider for HybridTestEngineProvider {
+    fn build_scanners(&self, pillars: &[Pillar]) -> Vec<Box<dyn Scanner>> {
+        let mut out: Vec<Box<dyn Scanner>> = Vec::new();
+        for &pillar in pillars {
+            match pillar {
+                Pillar::Sast => out.push(Box::new(MarkerSastScanner)),
+                Pillar::Sca => out.push(Box::new(EmptyScaScanner)),
+                Pillar::Secrets => out.push(Box::new(NativeSecretsScanner::new(None))),
+            }
+        }
+        out
+    }
+}
+
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "Ephor Test")
+        .env("GIT_AUTHOR_EMAIL", "test@ephor.local")
+        .env("GIT_COMMITTER_NAME", "Ephor Test")
+        .env("GIT_COMMITTER_EMAIL", "test@ephor.local")
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+struct BareRepoFixture {
+    _root: TempDirGuard,
+    bare_dir: PathBuf,
+    main_sha: String,
+    branch_release_sha: String,
+    tag_release_sha: String,
+    synthetic_secret: String,
+}
+
+/// Creates a real bare Git repository served via dumb HTTP (`git update-server-info`):
+/// - `refs/heads/main`: commit 1 leaks a synthetic GitHub PAT in `services/api/config.py`;
+///   commit 2 removes the secret and keeps a `SAST_TEST_SINK` in `services/api/app.py` and
+///   another `SAST_TEST_SINK` in `services/web/ui.py` (to test monorepo `subpath`).
+/// - `refs/heads/release` vs `refs/tags/release`: homonymous branch & tag pointing to different commits.
+fn build_bare_git_fixture() -> BareRepoFixture {
+    let root = TempDirGuard::new("ephor-git-fixture");
+    let work = root.path().join("work");
+    let bare = root.path().join("acme").join("monorepo.git");
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(bare.parent().unwrap()).unwrap();
+
+    run_git(&work, &["init", "-b", "main"]);
+
+    // Construct a synthetic GitLab PAT at runtime so static source scanners don't flag test code.
+    let synthetic_secret = format!("{}-{}", "glpat", "AbCdEf0123456789XyZwVuTsRqPo");
+
+    fs::create_dir_all(work.join("services/api")).unwrap();
+    fs::create_dir_all(work.join("services/web")).unwrap();
+    fs::write(
+        work.join("services/api/config.py"),
+        format!("GITLAB_TOKEN = \"{synthetic_secret}\"\n"),
+    )
+    .unwrap();
+    run_git(&work, &["add", "."]);
+    run_git(&work, &["commit", "-m", "commit 1: leaked secret"]);
+
+    // Commit 2 removes the secret from working tree (only present in Git history now!) and adds SAST markers.
+    fs::write(work.join("services/api/config.py"), "GITHUB_TOKEN = \"\"\n").unwrap();
+    fs::write(
+        work.join("services/api/app.py"),
+        "def run():\n    return SAST_TEST_SINK('api')\n",
+    )
+    .unwrap();
+    fs::write(
+        work.join("services/web/ui.py"),
+        "def render():\n    return SAST_TEST_SINK('web')\n",
+    )
+    .unwrap();
+    run_git(&work, &["add", "."]);
+    run_git(
+        &work,
+        &["commit", "-m", "commit 2: remove secret, add sinks"],
+    );
+    let main_sha = run_git(&work, &["rev-parse", "HEAD"]);
+
+    // Tag `refs/tags/release` at commit 2 (contains `SAST_TEST_SINK`).
+    run_git(&work, &["tag", "release", &main_sha]);
+    let tag_release_sha = main_sha.clone();
+
+    // Branch `refs/heads/release` with a clean commit removing the API SAST sink.
+    run_git(&work, &["checkout", "-b", "release"]);
+    fs::write(
+        work.join("services/api/app.py"),
+        "def run():\n    return 'clean'\n",
+    )
+    .unwrap();
+    run_git(&work, &["add", "."]);
+    run_git(&work, &["commit", "-m", "commit 3: clean release branch"]);
+    let branch_release_sha = run_git(&work, &["rev-parse", "HEAD"]);
+
+    run_git(
+        root.path(),
+        &[
+            "clone",
+            "--bare",
+            work.to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ],
+    );
+    run_git(&bare, &["--git-dir", ".", "update-server-info"]);
+
+    let bare_dir = root.path().to_path_buf();
+    BareRepoFixture {
+        _root: root,
+        bare_dir,
+        main_sha,
+        branch_release_sha,
+        tag_release_sha,
+        synthetic_secret,
+    }
+}
+
+#[derive(Clone)]
+struct StubGitLabGitState {
+    expected_basic_header: String,
+    expected_private_token: String,
+    commit_status_posts: Arc<Mutex<usize>>,
+    git_auth_hits: Arc<Mutex<usize>>,
+}
+
+async fn require_git_basic_auth(
+    State(state): State<StubGitLabGitState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let path = req.uri().path();
+    if path.starts_with("/acme/monorepo.git/") {
+        let auth = req
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if auth != state.expected_basic_header {
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(axum::http::header::WWW_AUTHENTICATE, "Basic realm=\"git\"")],
+                Body::from("Unauthorized"),
+            )
+                .into_response();
+        }
+        *state.git_auth_hits.lock().unwrap() += 1;
+    }
+    next.run(req).await
+}
+
+async fn spawn_gitlab_with_git_http(
+    serve_root: PathBuf,
+    bot_token: &str,
+) -> (String, StubGitLabGitState, tokio::task::JoinHandle<()>) {
+    let expected_basic = format!("Basic {}", BASE64.encode(format!("oauth2:{bot_token}")));
+    let state = StubGitLabGitState {
+        expected_basic_header: expected_basic,
+        expected_private_token: bot_token.to_string(),
+        commit_status_posts: Arc::new(Mutex::new(0)),
+        git_auth_hits: Arc::new(Mutex::new(0)),
+    };
+
+    let api_router = Router::new()
+        .route(
+            "/api/v4/personal_access_tokens/self",
+            get(
+                |State(st): State<StubGitLabGitState>, headers: HeaderMap| async move {
+                    let tok = headers
+                        .get("private-token")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if tok == st.expected_private_token {
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "active": true,
+                                "revoked": false,
+                                "scopes": ["api", "read_repository"]
+                            })),
+                        )
+                    } else {
+                        (StatusCode::UNAUTHORIZED, Json(json!({ "message": "401" })))
+                    }
+                },
+            ),
+        )
+        .route(
+            "/api/v4/projects",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!([{
+                        "id": 777,
+                        "name": "monorepo",
+                        "path": "monorepo",
+                        "path_with_namespace": "acme/monorepo",
+                        "default_branch": "main",
+                        "visibility": "private",
+                        "namespace": { "id": 10 }
+                    }])),
+                )
+            }),
+        )
+        .route(
+            "/api/v4/projects/777",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "id": 777,
+                        "name": "monorepo",
+                        "path": "monorepo",
+                        "path_with_namespace": "acme/monorepo",
+                        "default_branch": "main",
+                        "visibility": "private",
+                        "namespace": { "id": 10 }
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/api/v4/projects/777/statuses/{sha}",
+            post(|State(st): State<StubGitLabGitState>| async move {
+                *st.commit_status_posts.lock().unwrap() += 1;
+                (
+                    StatusCode::CREATED,
+                    Json(json!({ "id": 1, "status": "success" })),
+                )
+            }),
+        )
+        .fallback_service(ServeDir::new(serve_root))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_git_basic_auth,
+        ))
+        .with_state(state.clone());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, api_router).await;
+    });
+    (base_url, state, handle)
+}
+
+async fn wait_for_scan_job_terminal(
+    client: &Client,
+    base: &str,
+    auth: &Authed,
+    project: &str,
+    job_id: &str,
+) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let resp: Value = client
+            .get(format!(
+                "{base}/api/v1/organizations/default/projects/{project}/scan-jobs/{job_id}"
+            ))
+            .header(COOKIE, &auth.cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let status = resp["status"].as_str().unwrap_or("");
+        if matches!(status, "succeeded" | "failed" | "cancelled") {
+            return resp;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for scan_job {job_id}, last state: {resp}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn wait_for_scan_run_completed(
+    client: &Client,
+    base: &str,
+    auth: &Authed,
+    scan_run_id: &str,
+) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let resp: Value = client
+            .get(format!("{base}/api/v1/scans/{scan_run_id}"))
+            .header(COOKIE, &auth.cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let status = resp["status"].as_str().unwrap_or("");
+        if matches!(status, "completed" | "failed") {
+            return resp;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for scan_run {scan_run_id}, last state: {resp}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn manual_server_scan_e2e_full_history_secrets_subpath_ref_isolation_dedup_rbac_and_cleanup()
+{
+    let fixture = build_bare_git_fixture();
+    let bot_token = "glpat-server-scanner-test-token";
+    let (gitlab_url, gl_state, gl_handle) =
+        spawn_gitlab_with_git_http(fixture.bare_dir.clone(), bot_token).await;
+
+    // Outbound webhook receiver to prove `scan.completed` fires for server ScanJobs.
+    let webhook_hits: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let wh_hits_clone = Arc::clone(&webhook_hits);
+    let wh_router = Router::new().route(
+        "/hook",
+        post(move |Json(payload): Json<Value>| {
+            let hits = Arc::clone(&wh_hits_clone);
+            async move {
+                hits.lock().unwrap().push(payload);
+                StatusCode::OK
+            }
+        }),
+    );
+    let wh_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let wh_url = format!("http://{}/hook", wh_listener.local_addr().unwrap());
+    let wh_handle = tokio::spawn(async move {
+        let _ = axum::serve(wh_listener, wh_router).await;
+    });
+
+    let work_dir = TempDirGuard::new("ephor-scanner-workdir");
+
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        outbound_ssrf_policy: loopback_policy(),
+        run_worker: true,
+        run_scanner: true,
+        scanner_engine_provider: Some(Arc::new(HybridTestEngineProvider)),
+        scanner_work_dir: Some(work_dir.path().to_path_buf()),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        gl_handle.abort();
+        wh_handle.abort();
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+
+    // Create Developer and Viewer users for RBAC checks.
+    for (email, pass, role) in [
+        (DEV_EMAIL, DEV_PASS, "developer"),
+        (VIEWER_EMAIL, VIEWER_PASS, "viewer"),
+    ] {
+        let r = client
+            .post(format!("{base}/api/v1/organizations/default/users"))
+            .header(COOKIE, &admin.cookie)
+            .header(ORIGIN, base)
+            .header("X-CSRF-Token", &admin.csrf)
+            .json(&json!({
+                "email": email,
+                "password": pass,
+                "display_name": role,
+                "role": role
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::CREATED);
+    }
+    let dev = login(&client, base, DEV_EMAIL, DEV_PASS).await;
+    let viewer = login(&client, base, VIEWER_EMAIL, VIEWER_PASS).await;
+
+    // Configure an outbound webhook for `scan.completed`.
+    let wh_create = client
+        .post(format!("{base}/api/v1/organizations/default/webhooks"))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "name": "Server scan hook",
+            "target_url": wh_url,
+            "subscribed_events": ["scan.completed"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wh_create.status(), StatusCode::CREATED);
+
+    // 1. Create an unlinked project -> triggering scan-job returns 422.
+    let unlinked = client
+        .post(format!("{base}/api/v1/organizations/default/projects"))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "slug": "unlinked-proj", "name": "Unlinked" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unlinked.status(), StatusCode::CREATED);
+    let unlinked_body: Value = unlinked.json().await.unwrap();
+    assert_eq!(unlinked_body["server_scan_eligible"], false);
+
+    let unlinked_trigger = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/projects/unlinked-proj/scan-jobs"
+        ))
+        .header(COOKIE, &dev.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &dev.csrf)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unlinked_trigger.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 2. Create GitLab connection with `server_scan_enabled: false` first, import monorepo subpath `services/api`.
+    let conn_resp = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/gitlab"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "display_name": "Local GitLab",
+            "base_url": gitlab_url,
+            "auth_kind": "group_token",
+            "access_token": bot_token,
+            "oidc_audience": "https://ephor.local",
+            "server_scan_enabled": false,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(conn_resp.status(), StatusCode::CREATED);
+    let conn_id = conn_resp.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let import_resp = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/gitlab/{conn_id}/import"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "projects": [{
+                "gitlab_project_id": 777,
+                "slug": "mono-api",
+                "name": "Monorepo API",
+                "subpath": "services/api"
+            }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(import_resp.status(), StatusCode::CREATED);
+
+    // Disabled opt-in -> 422.
+    let disabled_trigger = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/projects/mono-api/scan-jobs"
+        ))
+        .header(COOKIE, &dev.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &dev.csrf)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disabled_trigger.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Enable `server_scan_enabled: true` on the GitLab connection.
+    let enable_resp = client
+        .put(format!(
+            "{base}/api/v1/organizations/default/integrations/gitlab/{conn_id}"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "server_scan_enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(enable_resp.status(), StatusCode::OK);
+
+    // ProjectResponse now reports `server_scan_eligible: true`.
+    let proj_detail: Value = client
+        .get(format!(
+            "{base}/api/v1/organizations/default/projects/mono-api"
+        ))
+        .header(COOKIE, &viewer.cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(proj_detail["server_scan_eligible"], true);
+
+    // 3. RBAC: Viewer cannot trigger (403) but can list (200).
+    let viewer_trigger = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/projects/mono-api/scan-jobs"
+        ))
+        .header(COOKIE, &viewer.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &viewer.csrf)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(viewer_trigger.status(), StatusCode::FORBIDDEN);
+
+    let viewer_list = client
+        .get(format!(
+            "{base}/api/v1/organizations/default/projects/mono-api/scan-jobs"
+        ))
+        .header(COOKIE, &viewer.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(viewer_list.status(), StatusCode::OK);
+
+    // 4. Developer triggers manual ScanJob on default branch (`main`).
+    let trigger = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/projects/mono-api/scan-jobs"
+        ))
+        .header(COOKIE, &dev.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &dev.csrf)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(trigger.status(), StatusCode::ACCEPTED);
+    let created_job: Value = trigger.json().await.unwrap();
+    let job_id = created_job["id"].as_str().unwrap();
+    assert_eq!(created_job["git_ref"], "refs/heads/main");
+
+    let finished = wait_for_scan_job_terminal(&client, base, &dev, "mono-api", job_id).await;
+    assert_eq!(finished["status"], "succeeded", "job failed: {finished}");
+    assert_eq!(finished["resolved_commit_sha"], fixture.main_sha);
+    let scan_run_id = finished["scan_run_id"].as_str().expect("scan_run_id");
+
+    let run = wait_for_scan_run_completed(&client, base, &dev, scan_run_id).await;
+    assert_eq!(run["status"], "completed");
+
+    // Verify Git auth was passed via Basic header, and zero Commit Status was posted.
+    assert!(*gl_state.git_auth_hits.lock().unwrap() > 0);
+    assert_eq!(*gl_state.commit_status_posts.lock().unwrap(), 0);
+
+    // Verify correlated alerts on `refs/heads/main`:
+    // - 1 SAST finding strictly inside `services/api` (NOT `services/web`)
+    // - 1 historical Secrets finding from commit 1 (removed in commit 2!), properly redacted!
+    let alerts: Value = client
+        .get(format!(
+            "{base}/api/v1/organizations/default/alerts?project=mono-api&ref=refs/heads/main"
+        ))
+        .header(COOKIE, &viewer.cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let items = alerts["items"].as_array().expect("alerts items");
+    assert!(
+        items.iter().any(|a| a["pillar"] == "sast"),
+        "expected SAST finding inside subpath, got: {alerts}"
+    );
+    assert!(
+        !items
+            .iter()
+            .any(|a| a["file_path"].as_str().unwrap_or("").contains("web")),
+        "monorepo subpath must not scan sibling services/web: {alerts}"
+    );
+    assert!(
+        items.iter().any(|a| a["pillar"] == "secrets"),
+        "expected historical Git secret from commit 1, got: {alerts}"
+    );
+    let alerts_json_text = alerts.to_string();
+    assert!(
+        !alerts_json_text.contains(&fixture.synthetic_secret),
+        "raw secret must never leak unredacted in alerts API"
+    );
+
+    // 5. Verify outbound webhook `scan.completed` fired.
+    let wh_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while webhook_hits.lock().unwrap().is_empty() && tokio::time::Instant::now() < wh_deadline {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert!(
+        !webhook_hits.lock().unwrap().is_empty(),
+        "expected outbound scan.completed webhook for server ScanJob"
+    );
+
+    // 6. Homonymous branch vs tag isolation: scan `refs/tags/release` (has SAST sink) AND
+    //    `refs/heads/release` (clean, no SAST sink).
+    let tag_job = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/projects/mono-api/scan-jobs"
+        ))
+        .header(COOKIE, &dev.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &dev.csrf)
+        .json(&json!({ "ref_kind": "tag", "ref_name": "release" }))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let tag_done = wait_for_scan_job_terminal(
+        &client,
+        base,
+        &dev,
+        "mono-api",
+        tag_job["id"].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(tag_done["status"], "succeeded");
+    assert_eq!(tag_done["resolved_commit_sha"], fixture.tag_release_sha);
+    wait_for_scan_run_completed(
+        &client,
+        base,
+        &dev,
+        tag_done["scan_run_id"].as_str().unwrap(),
+    )
+    .await;
+
+    let branch_job = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/projects/mono-api/scan-jobs"
+        ))
+        .header(COOKIE, &dev.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &dev.csrf)
+        .json(&json!({ "ref_kind": "branch", "ref_name": "release" }))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let branch_done = wait_for_scan_job_terminal(
+        &client,
+        base,
+        &dev,
+        "mono-api",
+        branch_job["id"].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(branch_done["status"], "succeeded");
+    assert_eq!(
+        branch_done["resolved_commit_sha"],
+        fixture.branch_release_sha
+    );
+    wait_for_scan_run_completed(
+        &client,
+        base,
+        &dev,
+        branch_done["scan_run_id"].as_str().unwrap(),
+    )
+    .await;
+
+    let tag_alerts: Value = client
+        .get(format!(
+            "{base}/api/v1/organizations/default/alerts?project=mono-api&ref=refs/tags/release&pillar=sast"
+        ))
+        .header(COOKIE, &viewer.cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let branch_alerts: Value = client
+        .get(format!(
+            "{base}/api/v1/organizations/default/alerts?project=mono-api&ref=refs/heads/release&pillar=sast"
+        ))
+        .header(COOKIE, &viewer.cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(tag_alerts["items"].as_array().unwrap().len(), 1);
+    assert_eq!(branch_alerts["items"].as_array().unwrap().len(), 0);
+
+    // 7. Non-existent ref fails cleanly without leaking the GitLab token AND purges workspace.
+    let bad_ref = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/projects/mono-api/scan-jobs"
+        ))
+        .header(COOKIE, &dev.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &dev.csrf)
+        .json(&json!({ "ref_kind": "branch", "ref_name": "does-not-exist" }))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let bad_done = wait_for_scan_job_terminal(
+        &client,
+        base,
+        &dev,
+        "mono-api",
+        bad_ref["id"].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(bad_done["status"], "failed");
+    let err_msg = bad_done["error_message"].as_str().unwrap_or("");
+    assert!(
+        !err_msg.contains(bot_token),
+        "git token leaked in error_message: {err_msg}"
+    );
+
+    // Confirm zero ephemeral scan workspaces remain on disk!
+    let leftover: Vec<_> = fs::read_dir(work_dir.path()).unwrap().flatten().collect();
+    assert!(
+        leftover.is_empty(),
+        "ephemeral scan workspaces were not cleaned up: {leftover:?}"
+    );
+
+    gl_handle.abort();
+    wh_handle.abort();
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn scan_job_deduplication_and_core_worker_queue_segregation() {
+    let fixture = build_bare_git_fixture();
+    let bot_token = "glpat-dedup-test-token";
+    let (gitlab_url, _gl_state, gl_handle) =
+        spawn_gitlab_with_git_http(fixture.bare_dir.clone(), bot_token).await;
+
+    // Start core worker ONLY (`run_worker: true`, `run_scanner: false`) to prove queue segregation
+    // and deterministic queued deduplication.
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        outbound_ssrf_policy: loopback_policy(),
+        run_worker: true,
+        run_scanner: false,
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        gl_handle.abort();
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+
+    let conn: Value = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/gitlab"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "display_name": "Dedup GitLab",
+            "base_url": gitlab_url,
+            "auth_kind": "group_token",
+            "access_token": bot_token,
+            "oidc_audience": "https://ephor.local",
+            "server_scan_enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let conn_id = conn["id"].as_str().unwrap();
+
+    client
+        .post(format!(
+            "{base}/api/v1/organizations/default/integrations/gitlab/{conn_id}/import"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "projects": [{ "gitlab_project_id": 777, "slug": "dedup-proj" }] }))
+        .send()
+        .await
+        .unwrap();
+
+    let first = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/projects/dedup-proj/scan-jobs"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::ACCEPTED);
+    let first_body: Value = first.json().await.unwrap();
+
+    // Give core worker time to poll; it must NEVER claim `queue = 'scanner'` jobs!
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let second = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/projects/dedup-proj/scan-jobs"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second.status(), StatusCode::OK);
+    let second_body: Value = second.json().await.unwrap();
+    assert_eq!(second_body["id"], first_body["id"]);
+    assert_eq!(second_body["status"], "queued");
+
+    let queue_status: String =
+        sqlx::query_scalar("SELECT status FROM jobs WHERE queue = 'scanner' LIMIT 1")
+            .fetch_one(server.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        queue_status, "pending",
+        "core worker must never claim scanner-queue jobs"
+    );
+
+    gl_handle.abort();
+    server.shutdown().await;
+}

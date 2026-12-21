@@ -1,0 +1,518 @@
+//! Isolated `--role scanner` PostgreSQL `SKIP LOCKED` execution loop and `ScanJob` runner.
+
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Instant;
+
+use ephor_core::model::Pillar;
+use ephor_core::runner::{RunOptions, Runner};
+use ephor_core::scanner::{ScanMode, ScanRequest};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::error::ServerResult;
+use crate::git_refs::ensure_tracked_reference;
+use crate::ingestion::redaction::{
+    sanitize_finding_for_persistence, sanitize_suppressed_for_persistence,
+};
+use crate::ingestion::{ScanFormat, ScanRunMode, INGEST_SCAN_MAX_ATTEMPTS, JOB_TYPE_INGEST_SCAN};
+use crate::scanner::git_fetch::{fetch_repo_reference, resolve_scm_git_target};
+use crate::scanner::{ScanJobRow, ScannerContext, JOB_TYPE_EXECUTE_SCAN_JOB};
+use crate::worker::{
+    claim_next_job_for_queue, complete_claimed_job, enqueue_job_in_queue_tx, fail_claimed_job,
+    renew_job_lease, Job, JOB_QUEUE_CORE, JOB_QUEUE_SCANNER,
+};
+
+/// Polls the dedicated PostgreSQL `jobs` queue (`queue = 'scanner'`) and runs up to
+/// `ctx.config.concurrency` concurrent `ScanJob`s until `shutdown` is cancelled.
+pub async fn run_scanner_loop(
+    pool: PgPool,
+    ctx: Arc<ScannerContext>,
+    shutdown: CancellationToken,
+) -> ServerResult<()> {
+    let concurrency = ctx.config.concurrency.max(1);
+    let semaphore = Arc::new(Semaphore::new(concurrency));
+
+    tracing::info!(
+        worker_id = %ctx.config.worker_id,
+        concurrency,
+        timeout_secs = ctx.config.job_timeout.as_secs(),
+        max_workspace_bytes = ctx.config.max_workspace_bytes,
+        "starting isolated PostgreSQL SKIP LOCKED scanner loop"
+    );
+
+    let mut active_tasks = tokio::task::JoinSet::new();
+
+    loop {
+        while active_tasks.try_join_next().is_some() {}
+
+        if shutdown.is_cancelled() {
+            break;
+        }
+
+        let permit = tokio::select! {
+            () = shutdown.cancelled() => break,
+            acquired = Arc::clone(&semaphore).acquire_owned() => {
+                match acquired {
+                    Ok(p) => p,
+                    Err(_) => break,
+                }
+            }
+        };
+
+        match claim_next_job_for_queue(
+            &pool,
+            JOB_QUEUE_SCANNER,
+            &ctx.config.worker_id,
+            ctx.config.lease_timeout_secs,
+        )
+        .await
+        {
+            Ok(Some(job)) => {
+                let task_pool = pool.clone();
+                let task_ctx = Arc::clone(&ctx);
+                let task_shutdown = shutdown.clone();
+                active_tasks.spawn(async move {
+                    let _permit = permit;
+                    handle_claimed_scanner_job(task_pool, task_ctx, job, task_shutdown).await;
+                });
+            }
+            Ok(None) => {
+                drop(permit);
+                tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    () = tokio::time::sleep(ctx.config.poll_interval) => {}
+                }
+            }
+            Err(err) => {
+                drop(permit);
+                tracing::error!(
+                    worker_id = %ctx.config.worker_id,
+                    error = %err,
+                    "failed polling scanner jobs queue"
+                );
+                tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    () = tokio::time::sleep(ctx.config.poll_interval) => {}
+                }
+            }
+        }
+    }
+
+    while active_tasks.join_next().await.is_some() {}
+    tracing::info!(worker_id = %ctx.config.worker_id, "scanner loop stopped cleanly");
+    Ok(())
+}
+
+async fn handle_claimed_scanner_job(
+    pool: PgPool,
+    ctx: Arc<ScannerContext>,
+    queue_job: Job,
+    shutdown: CancellationToken,
+) {
+    if queue_job.job_type != JOB_TYPE_EXECUTE_SCAN_JOB {
+        let reason = format!(
+            "unexpected job_type `{}` on scanner queue",
+            queue_job.job_type
+        );
+        let _ = fail_claimed_job(&pool, &queue_job, ctx.config.base_retry_backoff, &reason).await;
+        return;
+    }
+
+    let Some(scan_job_id) = queue_job
+        .payload
+        .get("scan_job_id")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+    else {
+        let reason = "execute_scan_job payload missing valid UUID `scan_job_id`";
+        let _ = fail_claimed_job(&pool, &queue_job, ctx.config.base_retry_backoff, reason).await;
+        return;
+    };
+
+    let job_cancel = shutdown.child_token();
+    let hb_pool = pool.clone();
+    let hb_worker_id = ctx.config.worker_id.clone();
+    let hb_interval = ctx
+        .config
+        .heartbeat_interval
+        .max(std::time::Duration::from_millis(200));
+    let hb_cancel = job_cancel.clone();
+    let hb_queue_job_id = queue_job.id;
+
+    let heartbeat = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(hb_interval);
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                () = hb_cancel.cancelled() => break,
+                _ = ticker.tick() => {
+                    let _ = renew_job_lease(&hb_pool, hb_queue_job_id, &hb_worker_id).await;
+                    let cancel_requested: Option<bool> = sqlx::query_scalar(
+                        "SELECT cancel_requested_at IS NOT NULL OR status = 'cancelled'
+                         FROM scan_jobs
+                         WHERE id = $1",
+                    )
+                    .bind(scan_job_id)
+                    .fetch_optional(&hb_pool)
+                    .await
+                    .ok()
+                    .flatten();
+                    if cancel_requested == Some(true) {
+                        hb_cancel.cancel();
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    let outcome = execute_scan_job(&pool, &ctx, scan_job_id, &job_cancel).await;
+    job_cancel.cancel();
+    let _ = heartbeat.await;
+
+    match outcome {
+        Ok(()) => {
+            if let Err(err) = complete_claimed_job(&pool, queue_job.id).await {
+                tracing::error!(%scan_job_id, error = %err, "failed completing scanner queue job");
+            }
+        }
+        Err(ScanJobExecError::Transient(reason)) => {
+            tracing::warn!(%scan_job_id, error = %reason, "transient error running ScanJob; scheduling retry");
+            if queue_job.attempts >= queue_job.max_attempts {
+                let _ = mark_scan_job_failed(&pool, scan_job_id, &reason).await;
+            }
+            let _ =
+                fail_claimed_job(&pool, &queue_job, ctx.config.base_retry_backoff, &reason).await;
+        }
+        Err(ScanJobExecError::Permanent(reason)) => {
+            tracing::warn!(%scan_job_id, error = %reason, "ScanJob failed permanently");
+            let _ = mark_scan_job_failed(&pool, scan_job_id, &reason).await;
+            let _ = complete_claimed_job(&pool, queue_job.id).await;
+        }
+        Err(ScanJobExecError::Cancelled) => {
+            tracing::info!(%scan_job_id, "ScanJob cancelled");
+            let _ = mark_scan_job_cancelled(&pool, scan_job_id).await;
+            let _ = complete_claimed_job(&pool, queue_job.id).await;
+        }
+    }
+}
+
+enum ScanJobExecError {
+    Permanent(String),
+    Transient(String),
+    Cancelled,
+}
+
+#[allow(clippy::too_many_lines)]
+async fn execute_scan_job(
+    pool: &PgPool,
+    ctx: &ScannerContext,
+    scan_job_id: Uuid,
+    cancel: &CancellationToken,
+) -> Result<(), ScanJobExecError> {
+    let started = Instant::now();
+    let row: Option<ScanJobRow> = sqlx::query_as(
+        "SELECT id, organization_id, project_id, schedule_id, trigger_kind,
+                ref_kind, ref_short_name, requested_pillars, status, requested_by,
+                resolved_commit_sha, scan_run_id, cancel_requested_at, error_message,
+                started_at, finished_at, created_at, updated_at
+         FROM scan_jobs
+         WHERE id = $1",
+    )
+    .bind(scan_job_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| {
+        ScanJobExecError::Transient(format!("database error loading scan_job: {err}"))
+    })?;
+
+    let Some(scan_job) = row else {
+        tracing::warn!(%scan_job_id, "scan_job row not found; skipping");
+        return Ok(());
+    };
+
+    if scan_job.status == "cancelled" || scan_job.cancel_requested_at.is_some() {
+        return Err(ScanJobExecError::Cancelled);
+    }
+    if scan_job.status == "succeeded" {
+        return Ok(());
+    }
+
+    sqlx::query(
+        "UPDATE scan_jobs
+         SET status = 'running',
+             started_at = COALESCE(started_at, now()),
+             error_message = NULL,
+             updated_at = now()
+         WHERE id = $1 AND status IN ('queued', 'running')",
+    )
+    .bind(scan_job.id)
+    .execute(pool)
+    .await
+    .map_err(|err| {
+        ScanJobExecError::Transient(format!("failed marking scan_job running: {err}"))
+    })?;
+
+    let timeout_cancel = cancel.child_token();
+    let timeout_fut = tokio::time::timeout(ctx.config.job_timeout, async {
+        run_scan_pipeline(pool, ctx, &scan_job, &timeout_cancel).await
+    });
+
+    match timeout_fut.await {
+        Ok(Ok(scan_run_id)) => {
+            tracing::info!(
+                %scan_job_id,
+                %scan_run_id,
+                elapsed_ms = started.elapsed().as_millis(),
+                "server ScanJob completed and enqueued for correlation"
+            );
+            Ok(())
+        }
+        Ok(Err(err)) => Err(err),
+        Err(_) => {
+            timeout_cancel.cancel();
+            Err(ScanJobExecError::Permanent(format!(
+                "Délai maximal d’exécution dépassé ({} s).",
+                ctx.config.job_timeout.as_secs()
+            )))
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+async fn run_scan_pipeline(
+    pool: &PgPool,
+    ctx: &ScannerContext,
+    scan_job: &ScanJobRow,
+    cancel: &CancellationToken,
+) -> Result<Uuid, ScanJobExecError> {
+    if cancel.is_cancelled() {
+        return Err(ScanJobExecError::Cancelled);
+    }
+
+    let pillars: Vec<Pillar> = scan_job
+        .requested_pillars
+        .iter()
+        .map(|p| Pillar::from_str(p))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(ScanJobExecError::Permanent)?;
+    if pillars.is_empty() {
+        return Err(ScanJobExecError::Permanent(
+            "no pillars requested for ScanJob".to_string(),
+        ));
+    }
+
+    let target = resolve_scm_git_target(pool, ctx, scan_job.organization_id, scan_job.project_id)
+        .await
+        .map_err(ScanJobExecError::Permanent)?;
+
+    let fetched = fetch_repo_reference(
+        scan_job.id,
+        &target,
+        scan_job.ref_kind,
+        &scan_job.ref_short_name,
+        &ctx.outbound_http_base.ssrf_policy,
+        ctx.config.work_dir.as_deref(),
+        ctx.config.max_workspace_bytes,
+        cancel,
+    )
+    .await
+    .map_err(|err| {
+        if cancel.is_cancelled() {
+            ScanJobExecError::Cancelled
+        } else {
+            ScanJobExecError::Permanent(err)
+        }
+    })?;
+
+    if cancel.is_cancelled() {
+        return Err(ScanJobExecError::Cancelled);
+    }
+
+    let _ = sqlx::query(
+        "UPDATE scan_jobs SET resolved_commit_sha = $2, updated_at = now() WHERE id = $1",
+    )
+    .bind(scan_job.id)
+    .bind(&fetched.commit_sha)
+    .execute(pool)
+    .await;
+
+    let engine_provider = Arc::clone(&ctx.engine_provider);
+    let scan_target = fetched.scan_target.clone();
+    let run_pillars = pillars.clone();
+    let mut report = tokio::task::spawn_blocking(move || {
+        let scanners = engine_provider.build_scanners(&run_pillars);
+        let request = ScanRequest {
+            target: scan_target,
+            mode: ScanMode::Full,
+            offline: true,
+            excludes: default_server_excludes(),
+            diff_scope: None,
+        };
+        let options = RunOptions {
+            request,
+            pillars: run_pillars,
+            honor_legacy_ignores: false,
+            baseline: None,
+            today_ymd: None,
+        };
+        Runner.run(&scanners, &options)
+    })
+    .await
+    .map_err(|err| ScanJobExecError::Permanent(format!("scanner engine task panicked: {err}")))?;
+
+    let commit_sha = fetched.commit_sha.clone();
+    drop(fetched);
+
+    if cancel.is_cancelled() {
+        return Err(ScanJobExecError::Cancelled);
+    }
+
+    for finding in &mut report.findings {
+        sanitize_finding_for_persistence(finding);
+    }
+    for suppressed in &mut report.suppressed {
+        sanitize_suppressed_for_persistence(suppressed);
+    }
+
+    let raw_payload = serde_json::to_vec(&report).map_err(|err| {
+        ScanJobExecError::Permanent(format!("failed serializing ScanReport: {err}"))
+    })?;
+
+    let mut tx = pool.begin().await.map_err(|err| {
+        ScanJobExecError::Transient(format!("failed starting scan_run transaction: {err}"))
+    })?;
+
+    let cancelled_now: bool = sqlx::query_scalar(
+        "SELECT cancel_requested_at IS NOT NULL OR status = 'cancelled'
+         FROM scan_jobs WHERE id = $1 FOR UPDATE",
+    )
+    .bind(scan_job.id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|err| ScanJobExecError::Transient(format!("failed checking cancel flag: {err}")))?;
+    if cancelled_now {
+        tx.rollback().await.ok();
+        return Err(ScanJobExecError::Cancelled);
+    }
+
+    let tracked_branch_id = ensure_tracked_reference(
+        &mut tx,
+        scan_job.project_id,
+        scan_job.ref_kind,
+        &scan_job.ref_short_name,
+    )
+    .await
+    .map_err(|err| {
+        ScanJobExecError::Transient(format!("failed ensuring tracked_reference: {err}"))
+    })?;
+
+    let idempotency_key = format!("scan-job:{}", scan_job.id);
+    let scan_run_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO scan_runs (
+            project_id, tracked_branch_id, ref_name, commit_sha, mode, format, idempotency_key,
+            status, raw_payload, scan_job_id, source
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', $8, $9, 'server_scanner')
+         ON CONFLICT (project_id, idempotency_key)
+         DO UPDATE SET updated_at = now()
+         RETURNING id",
+    )
+    .bind(scan_job.project_id)
+    .bind(tracked_branch_id)
+    .bind(&scan_job.ref_short_name)
+    .bind(&commit_sha)
+    .bind(ScanRunMode::Full.as_str())
+    .bind(ScanFormat::EphorJson.as_str())
+    .bind(&idempotency_key)
+    .bind(&raw_payload)
+    .bind(scan_job.id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|err| ScanJobExecError::Transient(format!("failed inserting scan_run: {err}")))?;
+
+    enqueue_job_in_queue_tx(
+        &mut tx,
+        JOB_QUEUE_CORE,
+        JOB_TYPE_INGEST_SCAN,
+        json!({ "scan_run_id": scan_run_id }),
+        INGEST_SCAN_MAX_ATTEMPTS,
+    )
+    .await
+    .map_err(|err| ScanJobExecError::Transient(format!("failed enqueueing ingest_scan: {err}")))?;
+
+    sqlx::query(
+        "UPDATE scan_jobs
+         SET status = 'succeeded',
+             resolved_commit_sha = $2,
+             scan_run_id = $3,
+             error_message = NULL,
+             finished_at = now(),
+             updated_at = now()
+         WHERE id = $1",
+    )
+    .bind(scan_job.id)
+    .bind(&commit_sha)
+    .bind(scan_run_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|err| {
+        ScanJobExecError::Transient(format!("failed updating scan_job succeeded: {err}"))
+    })?;
+
+    tx.commit().await.map_err(|err| {
+        ScanJobExecError::Transient(format!("failed committing scan_job completion: {err}"))
+    })?;
+
+    Ok(scan_run_id)
+}
+
+fn default_server_excludes() -> Vec<String> {
+    vec![
+        "**/.git/**".to_string(),
+        "**/node_modules/**".to_string(),
+        "**/vendor/**".to_string(),
+        "**/target/**".to_string(),
+        "**/dist/**".to_string(),
+    ]
+}
+
+async fn mark_scan_job_failed(
+    pool: &PgPool,
+    scan_job_id: Uuid,
+    reason: &str,
+) -> Result<(), sqlx::Error> {
+    let truncated: String = reason.chars().take(1024).collect();
+    sqlx::query(
+        "UPDATE scan_jobs
+         SET status = 'failed',
+             error_message = $2,
+             finished_at = now(),
+             updated_at = now()
+         WHERE id = $1 AND status IN ('queued', 'running')",
+    )
+    .bind(scan_job_id)
+    .bind(&truncated)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn mark_scan_job_cancelled(pool: &PgPool, scan_job_id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE scan_jobs
+         SET status = 'cancelled',
+             cancel_requested_at = COALESCE(cancel_requested_at, now()),
+             finished_at = COALESCE(finished_at, now()),
+             updated_at = now()
+         WHERE id = $1 AND status IN ('queued', 'running', 'cancelled')",
+    )
+    .bind(scan_job_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}

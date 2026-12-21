@@ -786,6 +786,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{org}/projects/{project}/scan-jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists server-side `ScanJob`s for a `Project`, newest first (`Viewer+`). */
+        get: operations["list_scan_jobs"];
+        put?: never;
+        /**
+         * Triggers a manual server-side `ScanJob` on a linked `Project` (`Developer+`).
+         * @description Deduplicates atomically per `(Project, TrackedReference)`: returns `202 Accepted` when a new
+         *     `ScanJob` is queued, or `200 OK` with the already-active `ScanJob` when one is queued/running.
+         */
+        post: operations["create_scan_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/projects/{project}/scan-jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Retrieves a single `ScanJob` by UUID scoped to `project` (`Viewer+`). */
+        get: operations["get_scan_job"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{org}/retention": {
         parameters: {
             query?: never;
@@ -1937,6 +1976,17 @@ export interface components {
             /** @description Optional relative monorepo subpath (e.g. `"services/billing"`). */
             subpath?: string | null;
         };
+        /** @description Request payload for `POST /api/v1/organizations/{org}/projects/{project}/scan-jobs`. */
+        CreateScanJobRequest: {
+            /** @description Optional subset of pillars (`sast`, `sca`, `secrets`). Defaults to all three pillars. */
+            pillars?: string[] | null;
+            ref_kind?: components["schemas"]["GitRefKind"] | null;
+            /**
+             * @description Optional short Git reference name (or qualified `refs/heads/...` / `refs/tags/...`).
+             *     Defaults to the project's configured `default_branch` when omitted.
+             */
+            ref_name?: string | null;
+        };
         /** @description Request payload for `POST /api/v1/organizations/{org}/teams`. */
         CreateTeamRequest: {
             /** @description Human-readable team name. */
@@ -2693,6 +2743,8 @@ export interface components {
             scm_provider?: string | null;
             /** @description Optional SCM repository full name. */
             scm_repo_full_name?: string | null;
+            /** @description `true` when this project is linked to a GitLab or GitHub integration with `server_scan_enabled = true`. */
+            server_scan_eligible?: boolean;
             /** @description Project slug unique within `(organization_id, slug)`. */
             slug: string;
             /** @description Optional relative subpath for monorepos. */
@@ -2830,6 +2882,90 @@ export interface components {
          * @enum {string}
          */
         ScanFormat: "ephor_json" | "sarif";
+        /** @description Public API representation of a `ScanJob`. */
+        ScanJobResponse: {
+            /**
+             * Format: date-time
+             * @description Timestamp when cancellation was requested.
+             */
+            cancel_requested_at?: string | null;
+            /**
+             * Format: date-time
+             * @description Creation timestamp (UTC).
+             */
+            created_at: string;
+            /** @description Sanitized failure explanation when `status == failed`. */
+            error_message?: string | null;
+            /**
+             * Format: date-time
+             * @description Execution completion timestamp (UTC).
+             */
+            finished_at?: string | null;
+            /** @description Full canonical Git reference (`refs/heads/...` or `refs/tags/...`). */
+            git_ref: string;
+            /**
+             * Format: uuid
+             * @description Unique `ScanJob` identifier.
+             */
+            id: string;
+            /**
+             * Format: uuid
+             * @description Owning organization identifier.
+             */
+            organization_id: string;
+            /**
+             * Format: uuid
+             * @description Target `Project` identifier.
+             */
+            project_id: string;
+            /** @description Target Git reference kind (`branch` or `tag`). */
+            ref_kind: components["schemas"]["GitRefKind"];
+            /** @description Target short Git reference name. */
+            ref_short_name: string;
+            /**
+             * Format: uuid
+             * @description Optional user UUID that initiated the job.
+             */
+            requested_by?: string | null;
+            /** @description Pillars requested by the server (`sast`, `sca`, `secrets`). */
+            requested_pillars: string[];
+            /** @description Resolved Git commit SHA once fetched. */
+            resolved_commit_sha?: string | null;
+            /**
+             * Format: uuid
+             * @description Linked `ScanRun` identifier once submitted for correlation.
+             */
+            scan_run_id?: string | null;
+            /**
+             * Format: uuid
+             * @description Optional originating `ScanSchedule` identifier.
+             */
+            schedule_id?: string | null;
+            /**
+             * Format: date-time
+             * @description Execution start timestamp (UTC).
+             */
+            started_at?: string | null;
+            /** @description Current lifecycle status. */
+            status: components["schemas"]["ScanJobStatus"];
+            /** @description Trigger source (`manual`, `schedule`, `import`). */
+            trigger_kind: components["schemas"]["ScanJobTrigger"];
+            /**
+             * Format: date-time
+             * @description Last update timestamp (UTC).
+             */
+            updated_at: string;
+        };
+        /**
+         * @description Lifecycle state of a server-initiated `ScanJob`.
+         * @enum {string}
+         */
+        ScanJobStatus: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+        /**
+         * @description Trigger source that initiated a `ScanJob`.
+         * @enum {string}
+         */
+        ScanJobTrigger: "manual" | "schedule" | "import";
         /**
          * @description Execution mode of an ingested `ScanRun` (`full`, `diff`, `staged`).
          * @enum {string}
@@ -6307,6 +6443,173 @@ export interface operations {
                 };
             };
             /** @description Organization or project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    list_scan_jobs: {
+        parameters: {
+            query?: {
+                /** @description Page size (`1..=200`, default `50`). */
+                limit?: number;
+                /** @description Page offset (`>= 0`, default `0`). */
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Project slug or UUID */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Project ScanJobs ordered newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanJobResponse"][];
+                };
+            };
+            /** @description Requires Viewer+ role on project */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    create_scan_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Project slug or UUID */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateScanJobRequest"];
+            };
+        };
+        responses: {
+            /** @description Deduplicated onto existing active ScanJob for this reference */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanJobResponse"];
+                };
+            };
+            /** @description New ScanJob queued for isolated --role scanner execution */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanJobResponse"];
+                };
+            };
+            /** @description Invalid Git reference or pillars */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires Developer+ role on project */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Project not linked to SCM or server_scan_enabled is false */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    get_scan_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Project slug or UUID */
+                project: string;
+                /** @description ScanJob UUID */
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ScanJob details */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanJobResponse"];
+                };
+            };
+            /** @description Requires Viewer+ role on project */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization, project, or ScanJob not found */
             404: {
                 headers: {
                     [name: string]: unknown;

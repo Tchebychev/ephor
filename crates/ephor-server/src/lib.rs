@@ -22,6 +22,7 @@ pub mod rbac;
 pub mod retention;
 pub mod routes;
 pub mod runtime;
+pub mod scanner;
 pub mod state;
 pub mod test_harness;
 pub mod triage;

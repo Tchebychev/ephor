@@ -119,9 +119,14 @@ impl ApiError {
 
     /// Returns `422 Unprocessable Entity` when an upstream integration connectivity check fails.
     pub fn connection_check_failed(message: impl Into<String>) -> Self {
+        Self::unprocessable("connection_check_failed", message)
+    }
+
+    /// Returns `422 Unprocessable Entity` with a specific machine-readable error `code`.
+    pub fn unprocessable(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,
-            code: "connection_check_failed",
+            code,
             message: message.into(),
             retry_after_secs: None,
         }

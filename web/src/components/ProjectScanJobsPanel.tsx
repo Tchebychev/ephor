@@ -1,0 +1,354 @@
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Loader2,
+  Play,
+  RefreshCw,
+  XCircle,
+} from "lucide-react";
+
+import { api, ApiClientError } from "../api/client";
+import type {
+  AuthMeResponse,
+  Organization,
+  ProjectResponse,
+  ScanJobResponse,
+  ScanJobStatus,
+  ScanJobTrigger,
+} from "../types/domain";
+import {
+  effectiveProjectRole,
+  formatTimestamp,
+  gitReferenceLabel,
+  roleSatisfies,
+} from "../types/domain";
+
+interface ProjectScanJobsPanelProps {
+  me: AuthMeResponse;
+  organization: Organization;
+  project: ProjectResponse;
+  onSelectGitRef?: (gitRef: string) => void;
+}
+
+function statusMeta(status: ScanJobStatus): { label: string; className: string } {
+  switch (status) {
+    case "queued":
+      return { label: "En file", className: "cc-conn-badge cc-conn-badge-untested" };
+    case "running":
+      return { label: "En cours", className: "cc-conn-badge cc-conn-badge-testing" };
+    case "succeeded":
+      return { label: "Réussi", className: "cc-conn-badge cc-conn-badge-ok" };
+    case "failed":
+      return { label: "Échec", className: "cc-conn-badge cc-conn-badge-error" };
+    case "cancelled":
+      return { label: "Annulé", className: "cc-conn-badge cc-conn-badge-untested" };
+  }
+}
+
+function triggerLabel(trigger: ScanJobTrigger): string {
+  switch (trigger) {
+    case "manual":
+      return "Manuel";
+    case "schedule":
+      return "Planifié";
+    case "import":
+      return "Import";
+  }
+}
+
+export function ProjectScanJobsPanel({
+  me,
+  organization,
+  project,
+  onSelectGitRef,
+}: ProjectScanJobsPanelProps) {
+  const queryClient = useQueryClient();
+  const projectRole = effectiveProjectRole(me, organization.id, project.id);
+  const canTrigger = roleSatisfies(projectRole, "developer");
+
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [refKind, setRefKind] = useState<"branch" | "tag">("branch");
+  const [refName, setRefName] = useState("");
+  const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  const jobsQuery = useQuery({
+    queryKey: ["project-scan-jobs", organization.slug, project.slug],
+    queryFn: () => api.listScanJobs(organization.slug, project.slug, { limit: 20 }),
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      const hasActive = data?.some((j) => j.status === "queued" || j.status === "running");
+      return hasActive ? 2500 : false;
+    },
+  });
+
+  const triggerMutation = useMutation({
+    mutationFn: () =>
+      api.createScanJob(organization.slug, project.slug, {
+        ref_kind: refKind,
+        ref_name: refName.trim() || null,
+      }),
+    onSuccess: (job) => {
+      setPanelOpen(true);
+      setFeedback({
+        kind: "ok",
+        text: `Analyse serveur en file (${gitReferenceLabel(job.git_ref)}).`,
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["project-scan-jobs", organization.slug, project.slug],
+      });
+    },
+    onError: (err) => {
+      setPanelOpen(true);
+      setFeedback({
+        kind: "err",
+        text:
+          err instanceof ApiClientError || err instanceof Error
+            ? err.message
+            : "Impossible de lancer l’analyse serveur.",
+      });
+    },
+  });
+
+  const jobs: ScanJobResponse[] = jobsQuery.data ?? [];
+  const activeCount = jobs.filter((j) => j.status === "queued" || j.status === "running").length;
+
+  return (
+    <section
+      data-testid="project-scan-jobs-panel"
+      style={{
+        borderBottom: "1px solid var(--border-subtle)",
+        background: "var(--bg-surface)",
+        padding: "8px 16px",
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 10,
+          flexWrap: "wrap",
+        }}
+      >
+        <button
+          type="button"
+          className="cc-btn"
+          data-testid="toggle-scan-jobs-btn"
+          onClick={() => setPanelOpen((v) => !v)}
+          style={{ padding: "4px 9px", fontSize: 12 }}
+        >
+          {panelOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          Analyses serveur ({jobs.length})
+          {activeCount > 0 && (
+            <span className="cc-conn-badge cc-conn-badge-testing" style={{ marginLeft: 4 }}>
+              <Loader2 size={11} className="cc-spin" aria-hidden="true" />
+              {activeCount} en cours
+            </span>
+          )}
+        </button>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          {canTrigger && project.server_scan_eligible ? (
+            <button
+              type="button"
+              className="cc-btn cc-btn-primary"
+              data-testid="trigger-server-scan-btn"
+              disabled={triggerMutation.isPending}
+              onClick={() => {
+                setFeedback(null);
+                triggerMutation.mutate();
+              }}
+              style={{ padding: "4px 10px", fontSize: 12 }}
+            >
+              <Play size={12} />
+              {triggerMutation.isPending ? "Déclenchement…" : "Analyser maintenant"}
+            </button>
+          ) : (
+            <span
+              data-testid="server-scan-unavailable-hint"
+              style={{ fontSize: 11.5, color: "var(--text-muted)" }}
+            >
+              {project.server_scan_eligible
+                ? "Lecture seule (rôle Developer requis pour lancer une analyse)"
+                : "Analyse serveur non activée sur ce projet (mode Push CI)"}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {panelOpen && (
+        <div
+          style={{
+            marginTop: 10,
+            display: "flex",
+            flexDirection: "column",
+            gap: 10,
+          }}
+        >
+          {canTrigger && project.server_scan_eligible && (
+            <form
+              data-testid="trigger-scan-job-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                setFeedback(null);
+                triggerMutation.mutate();
+              }}
+              style={{
+                display: "flex",
+                alignItems: "flex-end",
+                gap: 8,
+                flexWrap: "wrap",
+                padding: "8px 10px",
+                borderRadius: 6,
+                border: "1px solid var(--border-subtle)",
+                background: "var(--bg-canvas)",
+              }}
+            >
+              <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11.5 }}>
+                Type de référence
+                <select
+                  className="cc-input"
+                  data-testid="scan-job-ref-kind-select"
+                  value={refKind}
+                  onChange={(e) => setRefKind(e.target.value as "branch" | "tag")}
+                  style={{ height: 30, fontSize: 12 }}
+                >
+                  <option value="branch">Branche</option>
+                  <option value="tag">Tag</option>
+                </select>
+              </label>
+              <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11.5 }}>
+                Référence cible (défaut : {project.default_branch})
+                <input
+                  className="cc-input font-mono"
+                  data-testid="scan-job-ref-name-input"
+                  placeholder={project.default_branch}
+                  value={refName}
+                  onChange={(e) => setRefName(e.target.value)}
+                  style={{ height: 30, fontSize: 12, width: 210 }}
+                />
+              </label>
+              <button
+                type="submit"
+                className="cc-btn cc-btn-primary"
+                data-testid="scan-job-submit-btn"
+                disabled={triggerMutation.isPending}
+                style={{ height: 30, fontSize: 12 }}
+              >
+                <Play size={12} /> Lancer l’analyse
+              </button>
+              <button
+                type="button"
+                className="cc-btn"
+                onClick={() => void jobsQuery.refetch()}
+                disabled={jobsQuery.isFetching}
+                style={{ height: 30, fontSize: 12 }}
+              >
+                <RefreshCw size={12} /> Actualiser
+              </button>
+            </form>
+          )}
+
+          {feedback && (
+            <p
+              className="cc-wizard-feedback"
+              role={feedback.kind === "err" ? "alert" : "status"}
+              data-testid="scan-job-feedback"
+              style={{ margin: 0 }}
+            >
+              {feedback.text}
+            </p>
+          )}
+
+          {jobs.length === 0 ? (
+            <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+              Aucune analyse serveur enregistrée pour ce projet.
+            </div>
+          ) : (
+            <div style={{ overflowX: "auto" }}>
+              <table
+                data-testid="scan-jobs-table"
+                style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}
+              >
+                <thead>
+                  <tr style={{ borderBottom: "1px solid var(--border-subtle)", textAlign: "left" }}>
+                    <th style={{ padding: "5px 8px", color: "var(--text-dim)" }}>Statut</th>
+                    <th style={{ padding: "5px 8px", color: "var(--text-dim)" }}>Référence</th>
+                    <th style={{ padding: "5px 8px", color: "var(--text-dim)" }}>Déclencheur</th>
+                    <th style={{ padding: "5px 8px", color: "var(--text-dim)" }}>Commit</th>
+                    <th style={{ padding: "5px 8px", color: "var(--text-dim)" }}>Créé le</th>
+                    <th style={{ padding: "5px 8px", color: "var(--text-dim)" }}>Détails</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {jobs.map((job) => {
+                    const meta = statusMeta(job.status);
+                    return (
+                      <tr
+                        key={job.id}
+                        data-testid={`scan-job-row-${job.id}`}
+                        style={{ borderBottom: "1px solid var(--border-row)" }}
+                      >
+                        <td style={{ padding: "6px 8px" }}>
+                          <span className={meta.className}>
+                            {job.status === "running" && (
+                              <Loader2 size={11} className="cc-spin" aria-hidden="true" />
+                            )}
+                            {job.status === "succeeded" && (
+                              <CheckCircle2 size={11} aria-hidden="true" />
+                            )}
+                            {job.status === "failed" && <XCircle size={11} aria-hidden="true" />}
+                            {job.status === "queued" && <Clock size={11} aria-hidden="true" />}
+                            {meta.label}
+                          </span>
+                        </td>
+                        <td className="font-mono" style={{ padding: "6px 8px", fontSize: 11.5 }}>
+                          {gitReferenceLabel(job.git_ref)}
+                        </td>
+                        <td style={{ padding: "6px 8px" }}>{triggerLabel(job.trigger_kind)}</td>
+                        <td className="font-mono" style={{ padding: "6px 8px", fontSize: 11.5 }}>
+                          {job.resolved_commit_sha ? job.resolved_commit_sha.slice(0, 7) : "—"}
+                        </td>
+                        <td style={{ padding: "6px 8px", color: "var(--text-muted)", fontSize: 11.5 }}>
+                          {formatTimestamp(job.created_at)}
+                        </td>
+                        <td style={{ padding: "6px 8px", fontSize: 11.5 }}>
+                          {job.status === "failed" && job.error_message ? (
+                            <span style={{ color: "var(--st-open-fg)" }}>{job.error_message}</span>
+                          ) : job.status === "succeeded" && onSelectGitRef ? (
+                            <button
+                              type="button"
+                              className="cc-btn"
+                              style={{ padding: "2px 7px", fontSize: 11 }}
+                              onClick={() => {
+                                onSelectGitRef(job.git_ref);
+                                void queryClient.invalidateQueries({ queryKey: ["alerts"] });
+                                void queryClient.invalidateQueries({
+                                  queryKey: ["project-git-refs", organization.slug, project.slug],
+                                });
+                              }}
+                            >
+                              Voir les alertes
+                            </button>
+                          ) : (
+                            <span style={{ color: "var(--text-muted)" }}>
+                              {job.requested_pillars.join(", ")}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

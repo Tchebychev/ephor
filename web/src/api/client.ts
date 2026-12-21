@@ -19,6 +19,7 @@ import type {
   CreateOrganizationRequest,
   CreateOutboundWebhookRequest,
   CreateProjectRequest,
+  CreateScanJobRequest,
   CreateTeamRequest,
   CreatedApiTokenResponse,
   CreatedOutboundWebhookResponse,
@@ -42,6 +43,7 @@ import type {
   PublicLdapProvider,
   QualityGateSeverity,
   RbacRole,
+  ScanJobResponse,
   ScannedGitReferencesPage,
   Team,
   TeamDetailResponse,
@@ -716,6 +718,38 @@ export const api = {
   ): Promise<ImportGitLabProjectsResponse> {
     return apiRequest<ImportGitLabProjectsResponse>(
       `/api/v1/organizations/${encodeURIComponent(org)}/integrations/gitlab/${encodeURIComponent(connectionId)}/import`,
+      { method: "POST", body: payload },
+    );
+  },
+
+  // Server-side ScanJobs (ADR 0008)
+  listScanJobs(
+    org: string,
+    project: string,
+    params: { limit?: number; offset?: number } = {},
+  ): Promise<ScanJobResponse[]> {
+    const query = buildQuery({
+      limit: params.limit ?? 50,
+      offset: params.offset ?? 0,
+    });
+    return apiRequest<ScanJobResponse[]>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/scan-jobs${query}`,
+    );
+  },
+
+  getScanJob(org: string, project: string, jobId: string): Promise<ScanJobResponse> {
+    return apiRequest<ScanJobResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/scan-jobs/${encodeURIComponent(jobId)}`,
+    );
+  },
+
+  createScanJob(
+    org: string,
+    project: string,
+    payload: CreateScanJobRequest = {},
+  ): Promise<ScanJobResponse> {
+    return apiRequest<ScanJobResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/scan-jobs`,
       { method: "POST", body: payload },
     );
   },

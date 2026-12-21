@@ -150,6 +150,9 @@ pub struct ProjectResponse {
     /// Exact count of active `critical` tracked-branch alerts on this project.
     #[serde(default)]
     pub critical_alerts_count: i64,
+    /// `true` when this project is linked to a GitLab or GitHub integration with `server_scan_enabled = true`.
+    #[serde(default)]
+    pub server_scan_eligible: bool,
     /// Creation timestamp (UTC).
     pub created_at: DateTime<Utc>,
     /// Last modification timestamp (UTC).
@@ -295,6 +298,23 @@ pub(crate) async fn hydrate_projects(
         })
         .collect();
 
+    let eligible_ids: std::collections::HashSet<Uuid> = sqlx::query_scalar(
+        "SELECT l.project_id
+         FROM gitlab_project_links l
+         JOIN gitlab_connections c ON c.id = l.connection_id
+         WHERE l.project_id = ANY($1) AND c.server_scan_enabled = TRUE
+         UNION
+         SELECT l.project_id
+         FROM github_project_links l
+         JOIN github_installations i ON i.id = l.installation_id
+         WHERE l.project_id = ANY($1) AND i.server_scan_enabled = TRUE",
+    )
+    .bind(&project_ids)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .collect();
+
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let effective_qg = row
@@ -304,6 +324,7 @@ pub(crate) async fn hydrate_projects(
         let branches = branches_by_project.remove(&row.id).unwrap_or_default();
         let (open_alerts_count, critical_alerts_count) =
             counts_by_project.get(&row.id).copied().unwrap_or((0, 0));
+        let server_scan_eligible = eligible_ids.contains(&row.id);
 
         out.push(ProjectResponse {
             id: row.id,
@@ -320,6 +341,7 @@ pub(crate) async fn hydrate_projects(
             tracked_branches: branches,
             open_alerts_count,
             critical_alerts_count,
+            server_scan_eligible,
             created_at: row.created_at,
             updated_at: row.updated_at,
         });

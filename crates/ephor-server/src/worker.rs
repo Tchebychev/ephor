@@ -25,6 +25,12 @@ use crate::triage::expire_accepted_risk_decisions;
 /// Maximum exponential backoff cap for retried jobs (1 hour).
 const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(3600);
 
+/// Default logical queue consumed by `--role worker` (`ingest_scan`, webhooks, PR/MR feedback).
+pub const JOB_QUEUE_CORE: &str = "core";
+
+/// Dedicated logical queue consumed exclusively by `--role scanner` (`execute_scan_job`).
+pub const JOB_QUEUE_SCANNER: &str = "scanner";
+
 /// Persistent background job stored in the PostgreSQL `jobs` table.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct Job {
@@ -131,9 +137,20 @@ impl Default for WorkerConfig {
     }
 }
 
-/// Enqueues a new pending job into PostgreSQL and returns its UUID.
+/// Enqueues a new pending job into the default `core` queue and returns its UUID.
 pub async fn enqueue_job(
     pool: &PgPool,
+    job_type: &str,
+    payload: Value,
+    max_attempts: i32,
+) -> ServerResult<Uuid> {
+    enqueue_job_in_queue(pool, JOB_QUEUE_CORE, job_type, payload, max_attempts).await
+}
+
+/// Enqueues a new pending job into the specified logical `queue` (`core` or `scanner`).
+pub async fn enqueue_job_in_queue(
+    pool: &PgPool,
+    queue: &str,
     job_type: &str,
     payload: Value,
     max_attempts: i32,
@@ -150,10 +167,11 @@ pub async fn enqueue_job(
     }
 
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO jobs (job_type, payload, max_attempts)
-         VALUES ($1, $2, $3)
+        "INSERT INTO jobs (queue, job_type, payload, max_attempts)
+         VALUES ($1, $2, $3, $4)
          RETURNING id",
     )
+    .bind(queue)
     .bind(job_type)
     .bind(payload)
     .bind(max_attempts)
@@ -163,7 +181,41 @@ pub async fn enqueue_job(
     Ok(id)
 }
 
-/// Atomically claims the next eligible job using `SELECT ... FOR UPDATE SKIP LOCKED`.
+/// Enqueues a new pending job into `queue` inside an existing PostgreSQL transaction.
+pub async fn enqueue_job_in_queue_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    queue: &str,
+    job_type: &str,
+    payload: Value,
+    max_attempts: i32,
+) -> ServerResult<Uuid> {
+    if job_type.trim().is_empty() {
+        return Err(ServerError::Config(
+            "job_type must not be empty".to_string(),
+        ));
+    }
+    if max_attempts <= 0 {
+        return Err(ServerError::Config(
+            "max_attempts must be greater than zero".to_string(),
+        ));
+    }
+
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO jobs (queue, job_type, payload, max_attempts)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id",
+    )
+    .bind(queue)
+    .bind(job_type)
+    .bind(payload)
+    .bind(max_attempts)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    Ok(id)
+}
+
+/// Atomically claims the next eligible job from the `core` queue using `SELECT ... FOR UPDATE SKIP LOCKED`.
 ///
 /// Reclaims stale `running` jobs whose `locked_at` is older than `lease_timeout_secs`.
 pub async fn claim_next_job(
@@ -171,12 +223,24 @@ pub async fn claim_next_job(
     worker_id: &str,
     lease_timeout_secs: i64,
 ) -> ServerResult<Option<Job>> {
+    claim_next_job_for_queue(pool, JOB_QUEUE_CORE, worker_id, lease_timeout_secs).await
+}
+
+/// Atomically claims the next eligible job from `queue` (`core` or `scanner`) using
+/// `SELECT ... FOR UPDATE SKIP LOCKED`, reclaiming stale leases older than `lease_timeout_secs`.
+pub async fn claim_next_job_for_queue(
+    pool: &PgPool,
+    queue: &str,
+    worker_id: &str,
+    lease_timeout_secs: i64,
+) -> ServerResult<Option<Job>> {
     let job: Option<Job> = sqlx::query_as(
         "WITH next_job AS (
              SELECT id
              FROM jobs
-             WHERE (status = 'pending' AND run_at <= now())
-                OR (status = 'running' AND locked_at < now() - ($2::bigint * INTERVAL '1 second'))
+             WHERE queue = $3
+               AND ((status = 'pending' AND run_at <= now())
+                OR (status = 'running' AND locked_at < now() - ($2::bigint * INTERVAL '1 second')))
              ORDER BY run_at ASC, created_at ASC
              FOR UPDATE SKIP LOCKED
              LIMIT 1
@@ -205,10 +269,47 @@ pub async fn claim_next_job(
     )
     .bind(worker_id)
     .bind(lease_timeout_secs)
+    .bind(queue)
     .fetch_optional(pool)
     .await?;
 
     Ok(job)
+}
+
+/// Extends the active lease (`locked_at = now()`) on a claimed `running` job held by `worker_id`.
+pub async fn renew_job_lease(pool: &PgPool, job_id: Uuid, worker_id: &str) -> ServerResult<bool> {
+    let res = sqlx::query(
+        "UPDATE jobs
+         SET locked_at = now(),
+             updated_at = now()
+         WHERE id = $1 AND status = 'running' AND locked_by = $2",
+    )
+    .bind(job_id)
+    .bind(worker_id)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Marks a claimed background job as `completed`.
+pub async fn complete_claimed_job(pool: &PgPool, job_id: Uuid) -> ServerResult<()> {
+    mark_completed(pool, job_id).await
+}
+
+/// Marks a claimed background job as failed with retry backoff or `dead_letter` when exhausted.
+pub async fn fail_claimed_job(
+    pool: &PgPool,
+    job: &Job,
+    base_retry_backoff: Duration,
+    reason: &str,
+) -> ServerResult<()> {
+    if job.attempts >= job.max_attempts {
+        mark_dead_letter(pool, job.id, reason).await
+    } else {
+        let backoff = compute_retry_backoff(base_retry_backoff, job.attempts);
+        let backoff_ms = i64::try_from(backoff.as_millis()).unwrap_or(i64::MAX);
+        reschedule_job(pool, job.id, reason, backoff_ms).await
+    }
 }
 
 /// Polls the PostgreSQL `jobs` table via `SKIP LOCKED` and dispatches claimed jobs into

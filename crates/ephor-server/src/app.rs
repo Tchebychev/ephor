@@ -157,6 +157,7 @@ fn api_v1_router() -> Router<AppState> {
             "/api/v1/organizations/{org}/projects/{project}/refs",
             get(routes::projects::list_scanned_references),
         )
+        .merge(scan_jobs_router())
         .route(
             "/api/v1/organizations/{org}/projects/{project}/members/{user_id}",
             put(routes::projects::upsert_project_member)
@@ -188,6 +189,18 @@ fn api_v1_router() -> Router<AppState> {
         .merge(alerts_router())
         .merge(webhooks_router())
         .merge(gitlab_router())
+}
+
+fn scan_jobs_router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/scan-jobs",
+            get(routes::scan_jobs::list_scan_jobs).post(routes::scan_jobs::create_scan_job),
+        )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/scan-jobs/{job_id}",
+            get(routes::scan_jobs::get_scan_job),
+        )
 }
 
 fn webhooks_router() -> Router<AppState> {

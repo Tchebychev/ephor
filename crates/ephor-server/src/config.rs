@@ -15,12 +15,14 @@ use crate::webhooks::DEFAULT_WEBHOOK_MAX_ATTEMPTS;
 /// Operational role executed by a running `ephor-server` process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Role {
-    /// Run both the HTTP API server and the background PostgreSQL worker loop.
+    /// Run both the HTTP API server and the background PostgreSQL worker loop (scanner disabled unless `--enable-scanner`).
     All,
     /// Run only the stateless HTTP API server.
     Api,
-    /// Run only the background PostgreSQL `SKIP LOCKED` worker loop.
+    /// Run only the background PostgreSQL `SKIP LOCKED` core worker loop.
     Worker,
+    /// Run only the isolated opt-in server-side `Scanner` worker loop (`queue = 'scanner'`).
+    Scanner,
 }
 
 impl Role {
@@ -29,11 +31,28 @@ impl Role {
         matches!(self, Self::All | Self::Api)
     }
 
-    /// Returns `true` when this role polls and executes background jobs.
+    /// Returns `true` when this role polls and executes core background jobs.
     pub fn runs_worker(self) -> bool {
         matches!(self, Self::All | Self::Worker)
     }
+
+    /// Returns `true` when this role executes isolated server-side `ScanJob`s.
+    pub fn runs_scanner(self) -> bool {
+        matches!(self, Self::Scanner)
+    }
 }
+
+/// Default concurrent `ScanJob` executions per `--role scanner` worker.
+pub const DEFAULT_SCANNER_CONCURRENCY: usize = 2;
+
+/// Default execution timeout per `ScanJob` in seconds (15 minutes).
+pub const DEFAULT_SCANNER_TIMEOUT_SECS: u64 = 15 * 60;
+
+/// Default maximum cloned workspace size per `ScanJob` in bytes (2 GiB).
+pub const DEFAULT_SCANNER_MAX_WORKSPACE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Default lease heartbeat interval for running `ScanJob`s in seconds.
+pub const DEFAULT_SCANNER_HEARTBEAT_SECS: u64 = 30;
 
 /// Default bind address (`0.0.0.0:8080`).
 pub const DEFAULT_BIND_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080);
@@ -152,6 +171,22 @@ pub struct ServerConfig {
     pub outbound_proxy: ProxyMode,
     /// Default maximum delivery attempts for queued outbound webhooks before `dead_letter`.
     pub webhook_max_attempts: i32,
+    /// Opt-in flag enabling the embedded `Scanner` loop alongside `--role all` (local dev only; default `false`).
+    pub enable_scanner: bool,
+    /// Maximum concurrent `ScanJob` executions per `Scanner` worker (default `2`).
+    pub scanner_concurrency: usize,
+    /// Maximum wall-clock execution timeout per `ScanJob` (default `15 min`).
+    pub scanner_timeout: Duration,
+    /// Maximum disk usage allowed for an ephemeral cloned workspace in bytes (default `2 GiB`).
+    pub scanner_max_workspace_bytes: u64,
+    /// Optional base directory for ephemeral `Scanner` workspaces (defaults to OS temp dir).
+    pub scanner_work_dir: Option<PathBuf>,
+    /// Optional directory containing curated SAST rule packs for `--role scanner`.
+    pub scanner_rules_dir: Option<PathBuf>,
+    /// Optional cache directory containing `bin/` and `osv-db/` for `--role scanner`.
+    pub scanner_cache_dir: Option<PathBuf>,
+    /// Optional periodic interval for opt-in offline OSV database refresh on `--role scanner` (`None` = strictly offline).
+    pub scanner_osv_sync_interval: Option<Duration>,
 }
 
 impl fmt::Debug for ServerConfig {
@@ -198,6 +233,17 @@ impl fmt::Debug for ServerConfig {
             )
             .field("outbound_proxy", &self.outbound_proxy)
             .field("webhook_max_attempts", &self.webhook_max_attempts)
+            .field("enable_scanner", &self.enable_scanner)
+            .field("scanner_concurrency", &self.scanner_concurrency)
+            .field("scanner_timeout", &self.scanner_timeout)
+            .field(
+                "scanner_max_workspace_bytes",
+                &self.scanner_max_workspace_bytes,
+            )
+            .field("scanner_work_dir", &self.scanner_work_dir)
+            .field("scanner_rules_dir", &self.scanner_rules_dir)
+            .field("scanner_cache_dir", &self.scanner_cache_dir)
+            .field("scanner_osv_sync_interval", &self.scanner_osv_sync_interval)
             .finish()
     }
 }
@@ -249,6 +295,14 @@ impl ServerConfig {
             outbound_ca_certs_pem: Vec::new(),
             outbound_proxy: ProxyMode::Env,
             webhook_max_attempts: DEFAULT_WEBHOOK_MAX_ATTEMPTS,
+            enable_scanner: false,
+            scanner_concurrency: DEFAULT_SCANNER_CONCURRENCY,
+            scanner_timeout: Duration::from_secs(DEFAULT_SCANNER_TIMEOUT_SECS),
+            scanner_max_workspace_bytes: DEFAULT_SCANNER_MAX_WORKSPACE_BYTES,
+            scanner_work_dir: None,
+            scanner_rules_dir: None,
+            scanner_cache_dir: None,
+            scanner_osv_sync_interval: None,
         }
     }
 

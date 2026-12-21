@@ -81,6 +81,9 @@ pub struct GitLabPostScanHook;
 impl PostScanHook for GitLabPostScanHook {
     fn on_scan_completed(&self, pool: PgPool, event: ScanCompletedEvent) -> PostScanHookFuture {
         Box::pin(async move {
+            if event.is_server_scan {
+                return Ok(());
+            }
             let Some(mr_iid) = event.pr_number else {
                 return Ok(());
             };

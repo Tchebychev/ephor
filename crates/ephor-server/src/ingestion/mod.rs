@@ -301,6 +301,8 @@ pub struct ScanCompletedEvent {
     pub project_id: Uuid,
     /// Pull Request / Merge Request number when this scan was a PR/MR delta.
     pub pr_number: Option<i32>,
+    /// `true` when this `ScanRun` originated from a server-side `ScanJob` (`source = 'server_scanner'`).
+    pub is_server_scan: bool,
     /// Final server Quality Gate verdict.
     pub quality_gate_status: QualityGateStatus,
     /// Number of newly opened alerts recorded during this scan.

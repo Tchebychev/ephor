@@ -19,6 +19,7 @@ import { ALL_GIT_REFERENCES, GitReferenceSelector } from "../components/GitRefer
 import { HeaderSearch } from "../components/HeaderSearch";
 import type { AppView, ProjectRiskSummary } from "../components/LeftRail";
 import { LeftRail } from "../components/LeftRail";
+import { ProjectScanJobsPanel } from "../components/ProjectScanJobsPanel";
 
 export interface WorkbenchPageProps {
   me: AuthMeResponse;
@@ -402,6 +403,15 @@ export function WorkbenchPage({
               <span role="status">Chargement des références Git…</span>
             ) : null}
           </div>
+        )}
+
+        {activeProjectObj && scopeMode === "global" && (
+          <ProjectScanJobsPanel
+            me={me}
+            organization={selectedOrg}
+            project={activeProjectObj}
+            onSelectGitRef={onSelectGitRef}
+          />
         )}
 
         {/* Dedicated Collapsible "Filtres" Section: Status + Pillar + Severity + Project */}
