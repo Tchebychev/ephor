@@ -201,6 +201,8 @@ helm upgrade --install ephor-server ./charts/ephor-server \
 - Served exclusively on the dedicated internal metrics listener (`--metrics-bind 0.0.0.0:9090`, disableable with `--metrics-bind none`).
 - **Never** mounted on the public `:8080` API Service, `Ingress`, or `HTTPRoute`.
 - Enable `metrics.serviceMonitor.enabled=true` in Helm to auto-register a Prometheus Operator `ServiceMonitor` scraping the internal `<release>-metrics` service.
+- The worker checks enabled GitHub, GitLab, OIDC, and LDAP connections every 5 minutes with bounded concurrency and jitter. After two consecutive failures, the next checks back off to 15 minutes and then 60 minutes maximum; a success or configuration update resets the schedule. A non-failing result older than 3 hours is reported as stale; a confirmed failing state remains failing.
+- Outbound webhooks are monitored passively from real delivery results; automatic health checks never send `webhook.test`. No attempt for 7 days is stale; one dead-letter is degraded and two consecutive dead-letters are failing.
 - Exported metrics:
   - `ephor_http_requests_total{method,path,status}`
   - `ephor_http_request_duration_seconds_{bucket,sum,count}{method,path}`
@@ -212,6 +214,11 @@ helm upgrade --install ephor-server ./charts/ephor-server \
   - `ephor_scan_job_duration_seconds_{bucket,sum,count}{status}`
   - `ephor_scan_jobs_queued`, `ephor_scan_jobs_running`
   - `ephor_scanner_osv_db_last_sync_timestamp_seconds`
+  - `ephor_integration_up{provider}` (`1` if every configured connection is healthy or degraded after one failure; `0` if any is unknown, failing, or stale)
+  - `ephor_integration_connections{provider,status}` (connection counts by bounded provider/status labels)
+  - `ephor_integration_last_success_timestamp_seconds{provider}` (oldest latest success for that provider; `0` if any connection has no success)
+
+Integration health metrics are aggregated across organizations. They do not include connection IDs, URLs, names, credentials, or error messages as labels. Per-connection details are available to authorized users through the Admin UI.
 
 Recommended Prometheus alerts:
 
@@ -238,4 +245,5 @@ Per-organization defaults (configurable by `Admin` via `GET/PUT /api/v1/organiza
 | Ephemeral PR `scan_runs` | `90` days | Deletes completed/failed PR or non-tracked-branch `scan_runs`. |
 | `Fixed` `alerts` | `365` days | Deletes only `presence = 'fixed'` alerts past `fixed_at` without active triage. **Active alerts (`open`, `suppressed_in_code`, triaged) are NEVER automatically purged.** |
 | `audit_logs` | `365` days | Pruned only inside the advisory-locked retention transaction; normal `UPDATE`/`DELETE` remains blocked by PostgreSQL trigger. Export to SIEM via `GET /api/v1/organizations/{org}/audit-logs/export` before expiry. |
+| Revoked API token records | `90` days | Deletes the `api_tokens` row 90 days after `revoked_at`; the separate audit event remains governed by `audit_log_retention_days`. |
 | Expired `sessions`, `oidc_jti_replay`, `oidc_auth_states` | Immediate | Purged automatically once expired. |

@@ -12,7 +12,7 @@ Pour GitHub, GitLab, OIDC et LDAP, contrôler les connexions activées toutes le
 
 Pour les webhooks sortants, s’appuyer sur les livraisons réelles et ne pas envoyer de `webhook.test` automatiquement. Avant toute tentative, l’état est inconnu; après 7 jours sans tentative, il est périmé. Une livraison en dead-letter rend l’état dégradé; deux dead-letters consécutives le rendent défaillant.
 
-Afficher l’état et les dates du dernier contrôle et du dernier succès par connexion dans l’interface. Exporter dans Prometheus un gauge numérique 0/1 et le timestamp de dernière réussite, agrégés par fournisseur, sans URL ni identifiant de connexion comme labels. La règle précise d’agrégation du gauge reste à fixer lors de la spécification.
+Afficher l’état et les dates du dernier contrôle et du dernier succès par connexion dans l’interface. Exporter dans Prometheus un gauge numérique 0/1, le nombre de connexions par état et le timestamp de dernière réussite, agrégés par fournisseur, sans URL ni identifiant de connexion comme labels. Le gauge vaut `1` si toutes les connexions activées sont saines ou dégradées après un seul échec; il vaut `0` si l’une est inconnue, en échec ou périmée. Le timestamp agrégé correspond au succès le plus ancien; il vaut `0` si une connexion n’a jamais réussi.
 
 Dans la gestion des jetons, exclure par défaut les jetons révoqués (`revoked_at IS NOT NULL`) et proposer un filtre « Révoqués ». Purger la ligne du jeton 90 jours après sa révocation, en ajoutant ce délai à la politique de rétention existante. Conserver les événements d’audit sous leur politique actuelle; la purge du jeton ne supprime donc pas immédiatement les métadonnées présentes dans l’audit.
 
@@ -23,6 +23,7 @@ Dans la gestion des jetons, exclure par défaut les jetons révoqués (`revoked_
 - [ ] L’état de santé est visible aux rôles qui peuvent déjà consulter les intégrations.
 - [ ] Un gauge agrégé par fournisseur suffit pour Prometheus; le détail d’une connexion en cause reste disponible dans l’interface.
 - [ ] La rétention de 90 jours s’applique à partir de `revoked_at`; les événements d’audit suivent toujours leur propre durée de rétention (365 jours par défaut).
+- [ ] Un état actif non défaillant dont le dernier contrôle date de plus de 3 heures devient périmé (trois fois le backoff maximal); un échec confirmé reste affiché comme tel.
 
 ## Périmètre MVP
 
@@ -38,7 +39,7 @@ Dans la gestion des jetons, exclure par défaut les jetons révoqués (`revoked_
 - Labels Prometheus par connexion, URL ou secret.
 - Suppression des événements d’audit associés lors de la purge d’un jeton.
 
-## Questions à préciser avant l’implémentation
+## Décisions d’implémentation
 
-- Définir précisément la valeur `0` du gauge lorsqu’un fournisseur possède plusieurs connexions (recommandation : `0` si une connexion activée a dépassé son seuil d’échec ou est périmée; `1` si toutes sont saines).
-- Définir le délai de fraîcheur des contrôles actifs si le worker ne parvient plus à exécuter les vérifications.
+- L’état Prometheus est `0` si une connexion activée est inconnue, en échec ou périmée; une première défaillance reste `1` et apparaît dans le compteur par statut.
+- Un état actif non défaillant dont le dernier contrôle date de plus de 3 heures est périmé; un échec déjà confirmé reste « en échec ».
