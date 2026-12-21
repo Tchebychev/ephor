@@ -753,4 +753,11 @@ export const api = {
       { method: "POST", body: payload },
     );
   },
+
+  cancelScanJob(org: string, project: string, jobId: string): Promise<ScanJobResponse> {
+    return apiRequest<ScanJobResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/scan-jobs/${encodeURIComponent(jobId)}/cancel`,
+      { method: "POST" },
+    );
+  },
 };

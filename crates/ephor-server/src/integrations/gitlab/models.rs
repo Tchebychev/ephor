@@ -384,6 +384,10 @@ pub struct ImportGitLabProjectItem {
 pub struct ImportGitLabProjectsRequest {
     /// One or more GitLab projects to import and link to immutable `gitlab_project_id`s.
     pub projects: Vec<ImportGitLabProjectItem>,
+    /// When `true` and `server_scan_enabled = true` on this connection, enqueues an initial
+    /// `ScanJob` (`trigger_kind = import`) on each imported project's default branch.
+    #[serde(default)]
+    pub trigger_initial_scan: bool,
 }
 
 /// Details of one imported GitLab project.
@@ -408,6 +412,9 @@ pub struct ImportedGitLabProjectResponse {
 pub struct ImportGitLabProjectsResponse {
     /// Successfully imported and linked GitLab projects.
     pub imported: Vec<ImportedGitLabProjectResponse>,
+    /// `ScanJob` UUIDs enqueued when `trigger_initial_scan = true` and `server_scan_enabled = true`.
+    #[serde(default)]
+    pub scan_job_ids: Vec<Uuid>,
 }
 
 /// Response returned by `POST /api/v1/webhooks/gitlab/{connection_id}`.

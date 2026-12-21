@@ -201,6 +201,10 @@ fn scan_jobs_router() -> Router<AppState> {
             "/api/v1/organizations/{org}/projects/{project}/scan-jobs/{job_id}",
             get(routes::scan_jobs::get_scan_job),
         )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/scan-jobs/{job_id}/cancel",
+            post(routes::scan_jobs::cancel_scan_job),
+        )
 }
 
 fn webhooks_router() -> Router<AppState> {

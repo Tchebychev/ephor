@@ -1320,3 +1320,544 @@ command = ["cmd", "/C", "echo pwned > {}"]
     gl_handle.abort();
     server.shutdown().await;
 }
+
+/// Slow test engine that sleeps for `delay` so running-cancellation and timeout quotas are testable.
+#[derive(Debug)]
+struct SlowSastScanner(Duration);
+
+impl Scanner for SlowSastScanner {
+    fn name(&self) -> &'static str {
+        "slow-sast"
+    }
+
+    fn pillar(&self) -> Pillar {
+        Pillar::Sast
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            supports_offline: true,
+            supports_diff: false,
+            supports_staged: false,
+            kind: EngineKind::Native,
+        }
+    }
+
+    fn scan(&self, _request: &ScanRequest) -> Result<Vec<Finding>, EngineError> {
+        std::thread::sleep(self.0);
+        Ok(Vec::new())
+    }
+}
+
+#[derive(Debug)]
+struct SlowEngineProvider(Duration);
+
+impl EngineProvider for SlowEngineProvider {
+    fn build_scanners(&self, pillars: &[Pillar]) -> Vec<Box<dyn Scanner>> {
+        pillars
+            .iter()
+            .filter_map(|&p| match p {
+                Pillar::Sast => Some(Box::new(SlowSastScanner(self.0)) as Box<dyn Scanner>),
+                Pillar::Sca => Some(Box::new(EmptyScaScanner) as Box<dyn Scanner>),
+                Pillar::Secrets => None,
+            })
+            .collect()
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn scan_job_cancellation_queued_and_running_plus_post_import_trigger_and_crash_recovery() {
+    let fixture = build_bare_git_fixture();
+    let bot_token = "glpat-cancel-import-token";
+    let (gitlab_url, _gl_state, gl_handle) =
+        spawn_gitlab_with_git_http(fixture.bare_dir.clone(), bot_token).await;
+
+    // Part A: Queued cancellation & post-import trigger (`run_scanner: false`).
+    let Some(queued_server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        outbound_ssrf_policy: loopback_policy(),
+        run_worker: false,
+        run_scanner: false,
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        gl_handle.abort();
+        return;
+    };
+
+    let client = Client::new();
+    let q_base = queued_server.base_url();
+    let q_admin = login(&client, q_base, ADMIN_EMAIL, ADMIN_PASS).await;
+
+    let conn: Value = client
+        .post(format!(
+            "{q_base}/api/v1/organizations/default/integrations/gitlab"
+        ))
+        .header(COOKIE, &q_admin.cookie)
+        .header(ORIGIN, q_base)
+        .header("X-CSRF-Token", &q_admin.csrf)
+        .json(&json!({
+            "display_name": "Import Trigger GitLab",
+            "base_url": gitlab_url,
+            "auth_kind": "group_token",
+            "access_token": bot_token,
+            "oidc_audience": "https://ephor.local",
+            "server_scan_enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let conn_id = conn["id"].as_str().unwrap();
+
+    // Guided import with `trigger_initial_scan: true` enqueues an `import`-triggered ScanJob!
+    let imported: Value = client
+        .post(format!(
+            "{q_base}/api/v1/organizations/default/integrations/gitlab/{conn_id}/import"
+        ))
+        .header(COOKIE, &q_admin.cookie)
+        .header(ORIGIN, q_base)
+        .header("X-CSRF-Token", &q_admin.csrf)
+        .json(&json!({
+            "projects": [{ "gitlab_project_id": 777, "slug": "import-init-proj" }],
+            "trigger_initial_scan": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let job_ids = imported["scan_job_ids"].as_array().unwrap();
+    assert_eq!(job_ids.len(), 1);
+    let init_job_id = job_ids[0].as_str().unwrap();
+
+    let init_job: Value = client
+        .get(format!(
+            "{q_base}/api/v1/organizations/default/projects/import-init-proj/scan-jobs/{init_job_id}"
+        ))
+        .header(COOKIE, &q_admin.cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(init_job["trigger_kind"], "import");
+    assert_eq!(init_job["status"], "queued");
+
+    // Cancel queued ScanJob -> immediately `cancelled`, scanner queue job marked `completed`, audited.
+    let cancel_resp = client
+        .post(format!(
+            "{q_base}/api/v1/organizations/default/projects/import-init-proj/scan-jobs/{init_job_id}/cancel"
+        ))
+        .header(COOKIE, &q_admin.cookie)
+        .header(ORIGIN, q_base)
+        .header("X-CSRF-Token", &q_admin.csrf)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancel_resp.status(), StatusCode::OK);
+    let cancelled_body: Value = cancel_resp.json().await.unwrap();
+    assert_eq!(cancelled_body["status"], "cancelled");
+
+    let queue_status: String = sqlx::query_scalar(
+        "SELECT status FROM jobs WHERE queue = 'scanner' AND payload->>'scan_job_id' = $1",
+    )
+    .bind(init_job_id)
+    .fetch_one(queued_server.pool())
+    .await
+    .unwrap();
+    assert_eq!(queue_status, "completed");
+
+    let audit_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE action = 'scan_job.cancelled' AND target_id = $1",
+    )
+    .bind(init_job_id)
+    .fetch_one(queued_server.pool())
+    .await
+    .unwrap();
+    assert_eq!(audit_count, 1);
+
+    queued_server.shutdown().await;
+
+    // Part B: Running cancellation + crash lease recovery + workspace purge.
+    let work_dir = TempDirGuard::new("ephor-cancel-workdir");
+    let Some(run_server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        outbound_ssrf_policy: loopback_policy(),
+        run_worker: true,
+        run_scanner: true,
+        scanner_engine_provider: Some(Arc::new(SlowEngineProvider(Duration::from_millis(800)))),
+        scanner_heartbeat_interval: Some(Duration::from_millis(100)),
+        scanner_work_dir: Some(work_dir.path().to_path_buf()),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        gl_handle.abort();
+        return;
+    };
+
+    let r_base = run_server.base_url();
+    let r_admin = login(&client, r_base, ADMIN_EMAIL, ADMIN_PASS).await;
+    let r_conn: Value = client
+        .post(format!(
+            "{r_base}/api/v1/organizations/default/integrations/gitlab"
+        ))
+        .header(COOKIE, &r_admin.cookie)
+        .header(ORIGIN, r_base)
+        .header("X-CSRF-Token", &r_admin.csrf)
+        .json(&json!({
+            "display_name": "Running Cancel GitLab",
+            "base_url": gitlab_url,
+            "auth_kind": "group_token",
+            "access_token": bot_token,
+            "oidc_audience": "https://ephor.local",
+            "server_scan_enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let r_conn_id = r_conn["id"].as_str().unwrap();
+
+    client
+        .post(format!(
+            "{r_base}/api/v1/organizations/default/integrations/gitlab/{r_conn_id}/import"
+        ))
+        .header(COOKIE, &r_admin.cookie)
+        .header(ORIGIN, r_base)
+        .header("X-CSRF-Token", &r_admin.csrf)
+        .json(&json!({ "projects": [{ "gitlab_project_id": 777, "slug": "cancel-run-proj" }] }))
+        .send()
+        .await
+        .unwrap();
+
+    let slow_job: Value = client
+        .post(format!(
+            "{r_base}/api/v1/organizations/default/projects/cancel-run-proj/scan-jobs"
+        ))
+        .header(COOKIE, &r_admin.cookie)
+        .header(ORIGIN, r_base)
+        .header("X-CSRF-Token", &r_admin.csrf)
+        .json(&json!({ "pillars": ["sast"] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let slow_id = slow_job["id"].as_str().unwrap();
+
+    // Wait until the scanner transitions the job to `running`.
+    let start_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let cur: Value = client
+            .get(format!(
+                "{r_base}/api/v1/organizations/default/projects/cancel-run-proj/scan-jobs/{slow_id}"
+            ))
+            .header(COOKIE, &r_admin.cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if cur["status"] == "running" {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < start_deadline,
+            "never started: {cur}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let cancel_running = client
+        .post(format!(
+            "{r_base}/api/v1/organizations/default/projects/cancel-run-proj/scan-jobs/{slow_id}/cancel"
+        ))
+        .header(COOKIE, &r_admin.cookie)
+        .header(ORIGIN, r_base)
+        .header("X-CSRF-Token", &r_admin.csrf)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancel_running.status(), StatusCode::OK);
+
+    let done =
+        wait_for_scan_job_terminal(&client, r_base, &r_admin, "cancel-run-proj", slow_id).await;
+    assert_eq!(done["status"], "cancelled", "expected cancelled: {done}");
+
+    // Wait briefly for the background blocking thread to release the workspace Arc, then verify purge.
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let leftover: Vec<_> = fs::read_dir(work_dir.path()).unwrap().flatten().collect();
+    assert!(leftover.is_empty(), "leftover workspaces: {leftover:?}");
+
+    // Simulate a crashed pod holding an expired lease on a `running` ScanJob -> scanner reclaims and finishes it!
+    let proj_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM projects WHERE slug = 'cancel-run-proj'")
+            .fetch_one(run_server.pool())
+            .await
+            .unwrap();
+    let org_id: Uuid = sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default'")
+        .fetch_one(run_server.pool())
+        .await
+        .unwrap();
+    let crashed_scan_job_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO scan_jobs (
+            organization_id, project_id, trigger_kind, ref_kind, ref_short_name,
+            requested_pillars, status, started_at
+         )
+         VALUES ($1, $2, 'manual', 'branch', 'main', ARRAY['sca'], 'running', now() - INTERVAL '10 minutes')
+         RETURNING id",
+    )
+    .bind(org_id)
+    .bind(proj_id)
+    .fetch_one(run_server.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO jobs (queue, job_type, payload, status, attempts, max_attempts, locked_at, locked_by)
+         VALUES ('scanner', 'execute_scan_job', $1, 'running', 1, 3, now() - INTERVAL '10 minutes', 'crashed-pod-1')",
+    )
+    .bind(json!({ "scan_job_id": crashed_scan_job_id }))
+    .execute(run_server.pool())
+    .await
+    .unwrap();
+
+    let recovered = wait_for_scan_job_terminal(
+        &client,
+        r_base,
+        &r_admin,
+        "cancel-run-proj",
+        &crashed_scan_job_id.to_string(),
+    )
+    .await;
+    assert_eq!(
+        recovered["status"], "succeeded",
+        "crash recovery failed: {recovered}"
+    );
+
+    // Attempting to cancel a finished (`succeeded`) ScanJob returns 409 Conflict.
+    let cancel_finished = client
+        .post(format!(
+            "{r_base}/api/v1/organizations/default/projects/cancel-run-proj/scan-jobs/{crashed_scan_job_id}/cancel"
+        ))
+        .header(COOKIE, &r_admin.cookie)
+        .header(ORIGIN, r_base)
+        .header("X-CSRF-Token", &r_admin.csrf)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancel_finished.status(), StatusCode::CONFLICT);
+
+    gl_handle.abort();
+    run_server.shutdown().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn scan_job_enforces_timeout_and_workspace_size_quotas_with_cleanup() {
+    let fixture = build_bare_git_fixture();
+    let bot_token = "glpat-quotas-token";
+    let (gitlab_url, _gl_state, gl_handle) =
+        spawn_gitlab_with_git_http(fixture.bare_dir.clone(), bot_token).await;
+
+    // 1. Workspace byte quota failure + cleanup.
+    let ws_dir_1 = TempDirGuard::new("ephor-quota-ws");
+    let Some(s1) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        outbound_ssrf_policy: loopback_policy(),
+        run_worker: false,
+        run_scanner: true,
+        scanner_engine_provider: Some(Arc::new(HybridTestEngineProvider)),
+        scanner_max_workspace_bytes: Some(128),
+        scanner_work_dir: Some(ws_dir_1.path().to_path_buf()),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        gl_handle.abort();
+        return;
+    };
+
+    let client = Client::new();
+    let b1 = s1.base_url();
+    let a1 = login(&client, b1, ADMIN_EMAIL, ADMIN_PASS).await;
+    let c1: Value = client
+        .post(format!(
+            "{b1}/api/v1/organizations/default/integrations/gitlab"
+        ))
+        .header(COOKIE, &a1.cookie)
+        .header(ORIGIN, b1)
+        .header("X-CSRF-Token", &a1.csrf)
+        .json(&json!({
+            "display_name": "Quota WS GitLab",
+            "base_url": gitlab_url,
+            "auth_kind": "group_token",
+            "access_token": bot_token,
+            "oidc_audience": "https://ephor.local",
+            "server_scan_enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    client
+        .post(format!(
+            "{b1}/api/v1/organizations/default/integrations/gitlab/{}/import",
+            c1["id"].as_str().unwrap()
+        ))
+        .header(COOKIE, &a1.cookie)
+        .header(ORIGIN, b1)
+        .header("X-CSRF-Token", &a1.csrf)
+        .json(&json!({ "projects": [{ "gitlab_project_id": 777, "slug": "quota-ws-proj" }] }))
+        .send()
+        .await
+        .unwrap();
+    let j1: Value = client
+        .post(format!(
+            "{b1}/api/v1/organizations/default/projects/quota-ws-proj/scan-jobs"
+        ))
+        .header(COOKIE, &a1.cookie)
+        .header(ORIGIN, b1)
+        .header("X-CSRF-Token", &a1.csrf)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let d1 = wait_for_scan_job_terminal(
+        &client,
+        b1,
+        &a1,
+        "quota-ws-proj",
+        j1["id"].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(d1["status"], "failed");
+    assert!(
+        d1["error_message"].as_str().unwrap_or("").contains("quota"),
+        "expected workspace quota diagnostic, got: {d1}"
+    );
+    let left1: Vec<_> = fs::read_dir(ws_dir_1.path()).unwrap().flatten().collect();
+    assert!(
+        left1.is_empty(),
+        "workspace not purged after quota failure: {left1:?}"
+    );
+    s1.shutdown().await;
+
+    // 2. Timeout quota failure + cleanup.
+    let ws_dir_2 = TempDirGuard::new("ephor-quota-timeout");
+    let Some(s2) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        outbound_ssrf_policy: loopback_policy(),
+        run_worker: false,
+        run_scanner: true,
+        scanner_engine_provider: Some(Arc::new(SlowEngineProvider(Duration::from_millis(1200)))),
+        scanner_timeout: Some(Duration::from_millis(300)),
+        scanner_work_dir: Some(ws_dir_2.path().to_path_buf()),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        gl_handle.abort();
+        return;
+    };
+
+    let b2 = s2.base_url();
+    let a2 = login(&client, b2, ADMIN_EMAIL, ADMIN_PASS).await;
+    let c2: Value = client
+        .post(format!(
+            "{b2}/api/v1/organizations/default/integrations/gitlab"
+        ))
+        .header(COOKIE, &a2.cookie)
+        .header(ORIGIN, b2)
+        .header("X-CSRF-Token", &a2.csrf)
+        .json(&json!({
+            "display_name": "Quota Timeout GitLab",
+            "base_url": gitlab_url,
+            "auth_kind": "group_token",
+            "access_token": bot_token,
+            "oidc_audience": "https://ephor.local",
+            "server_scan_enabled": true,
+            "verify_connection": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    client
+        .post(format!(
+            "{b2}/api/v1/organizations/default/integrations/gitlab/{}/import",
+            c2["id"].as_str().unwrap()
+        ))
+        .header(COOKIE, &a2.cookie)
+        .header(ORIGIN, b2)
+        .header("X-CSRF-Token", &a2.csrf)
+        .json(&json!({ "projects": [{ "gitlab_project_id": 777, "slug": "quota-to-proj" }] }))
+        .send()
+        .await
+        .unwrap();
+    let j2: Value = client
+        .post(format!(
+            "{b2}/api/v1/organizations/default/projects/quota-to-proj/scan-jobs"
+        ))
+        .header(COOKIE, &a2.cookie)
+        .header(ORIGIN, b2)
+        .header("X-CSRF-Token", &a2.csrf)
+        .json(&json!({ "pillars": ["sast"] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let d2 = wait_for_scan_job_terminal(
+        &client,
+        b2,
+        &a2,
+        "quota-to-proj",
+        j2["id"].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(d2["status"], "failed");
+    assert!(
+        d2["error_message"].as_str().unwrap_or("").contains("Délai"),
+        "expected timeout diagnostic, got: {d2}"
+    );
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let left2: Vec<_> = fs::read_dir(ws_dir_2.path()).unwrap().flatten().collect();
+    assert!(
+        left2.is_empty(),
+        "workspace not purged after timeout: {left2:?}"
+    );
+
+    gl_handle.abort();
+    s2.shutdown().await;
+}

@@ -80,8 +80,39 @@ fn remove_dir_force(dir: &Path) {
     if !dir.exists() {
         return;
     }
-    clear_readonly_recursive(dir);
-    let _ = fs::remove_dir_all(dir);
+    let mut last_err = None;
+    for attempt in 0..30 {
+        clear_readonly_recursive(dir);
+        match fs::remove_dir_all(dir) {
+            Ok(()) => return,
+            Err(err) => {
+                if !dir.exists() {
+                    return;
+                }
+                last_err = Some(err);
+            }
+        }
+        if attempt < 29 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    if let Some(err) = last_err {
+        tracing::warn!(path = %dir.display(), error = %err, "failed removing ephemeral workspace");
+    }
+}
+
+async fn kill_child_tree(child: &mut tokio::process::Child) {
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    }
+    let _ = child.kill().await;
 }
 
 fn clear_readonly_recursive(path: &Path) {
@@ -491,32 +522,38 @@ async fn run_hardened_git(
     let null_path = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
     let mut cmd = Command::new("git");
-    cmd.current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", null_path)
-        .env(
-            "GIT_ALLOW_PROTOCOL",
-            if allow_http { "https:http" } else { "https" },
-        )
-        .arg("-c")
-        .arg(format!("core.hooksPath={null_path}"))
-        .arg("-c")
-        .arg("core.fsmonitor=false")
-        .arg("-c")
-        .arg("core.symlinks=false")
-        .arg("-c")
-        .arg("protocol.allow=never")
-        .arg("-c")
-        .arg("protocol.https.allow=always")
-        .arg("-c")
-        .arg("http.followRedirects=false")
-        .arg("-c")
-        .arg("credential.helper=");
+    cmd.current_dir(
+        cwd.parent()
+            .and_then(Path::parent)
+            .unwrap_or_else(|| Path::new(".")),
+    )
+    .arg("-C")
+    .arg(cwd)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true)
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .env("GIT_CONFIG_NOSYSTEM", "1")
+    .env("GIT_CONFIG_GLOBAL", null_path)
+    .env(
+        "GIT_ALLOW_PROTOCOL",
+        if allow_http { "https:http" } else { "https" },
+    )
+    .arg("-c")
+    .arg(format!("core.hooksPath={null_path}"))
+    .arg("-c")
+    .arg("core.fsmonitor=false")
+    .arg("-c")
+    .arg("core.symlinks=false")
+    .arg("-c")
+    .arg("protocol.allow=never")
+    .arg("-c")
+    .arg("protocol.https.allow=always")
+    .arg("-c")
+    .arg("http.followRedirects=false")
+    .arg("-c")
+    .arg("credential.helper=");
 
     if allow_http {
         cmd.arg("-c").arg("protocol.http.allow=always");
@@ -538,31 +575,45 @@ async fn run_hardened_git(
 
     cmd.args(args);
 
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|err| format!("Impossible de lancer `git` : {err}"))?;
 
-    let output = tokio::select! {
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+
+    let status = tokio::select! {
         biased;
         () = cancel.cancelled() => {
+            // Close pipes and terminate the entire child process tree (e.g. git + git-remote-http)
+            // so all file handles are released before TempWorkspace drops.
+            drop(stdout_pipe);
+            drop(stderr_pipe);
+            kill_child_tree(&mut child).await;
             return Err("ScanJob annulé pendant le fetch Git.".to_string());
         }
-        res = child.wait_with_output() => {
+        res = child.wait() => {
             res.map_err(|err| format!("Erreur d’exécution `git` : {err}"))?
         }
     };
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let scrubbed = scrub_secrets(&stderr, redact_values);
-        let snippet: String = scrubbed.trim().chars().take(400).collect();
-        return Err(format!(
-            "Échec de la commande Git ({}) : {snippet}",
-            output.status
-        ));
+    let mut stdout_bytes = Vec::new();
+    if let Some(ref mut out) = stdout_pipe {
+        let _ = tokio::io::AsyncReadExt::read_to_end(out, &mut stdout_bytes).await;
+    }
+    let mut stderr_bytes = Vec::new();
+    if let Some(ref mut err_pipe) = stderr_pipe {
+        let _ = tokio::io::AsyncReadExt::read_to_end(err_pipe, &mut stderr_bytes).await;
     }
 
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
+        let scrubbed = scrub_secrets(&stderr, redact_values);
+        let snippet: String = scrubbed.trim().chars().take(400).collect();
+        return Err(format!("Échec de la commande Git ({status}) : {snippet}"));
+    }
+
+    Ok(String::from_utf8_lossy(&stdout_bytes).into_owned())
 }
 
 fn scrub_secrets(input: &str, secrets: &[&str]) -> String {

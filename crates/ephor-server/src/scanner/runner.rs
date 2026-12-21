@@ -259,12 +259,33 @@ async fn execute_scan_job(
     })?;
 
     let timeout_cancel = cancel.child_token();
-    let timeout_fut = tokio::time::timeout(ctx.config.job_timeout, async {
-        run_scan_pipeline(pool, ctx, &scan_job, &timeout_cancel).await
+    let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let timeout_flag = Arc::clone(&timed_out);
+    let timeout_trigger = timeout_cancel.clone();
+    let job_timeout = ctx.config.job_timeout;
+    let timer_handle = tokio::spawn(async move {
+        tokio::select! {
+            () = timeout_trigger.cancelled() => {}
+            () = tokio::time::sleep(job_timeout) => {
+                timeout_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                timeout_trigger.cancel();
+            }
+        }
     });
 
-    match timeout_fut.await {
-        Ok(Ok(scan_run_id)) => {
+    let pipeline_res = run_scan_pipeline(pool, ctx, &scan_job, &timeout_cancel).await;
+    timeout_cancel.cancel();
+    let _ = timer_handle.await;
+
+    if timed_out.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(ScanJobExecError::Permanent(format!(
+            "Délai maximal d’exécution dépassé ({} s).",
+            ctx.config.job_timeout.as_secs()
+        )));
+    }
+
+    match pipeline_res {
+        Ok(scan_run_id) => {
             tracing::info!(
                 %scan_job_id,
                 %scan_run_id,
@@ -273,14 +294,7 @@ async fn execute_scan_job(
             );
             Ok(())
         }
-        Ok(Err(err)) => Err(err),
-        Err(_) => {
-            timeout_cancel.cancel();
-            Err(ScanJobExecError::Permanent(format!(
-                "Délai maximal d’exécution dépassé ({} s).",
-                ctx.config.job_timeout.as_secs()
-            )))
-        }
+        Err(err) => Err(err),
     }
 }
 
@@ -343,10 +357,15 @@ async fn run_scan_pipeline(
     .await;
 
     let engine_provider = Arc::clone(&ctx.engine_provider);
-    let repo_root = fetched.workspace.repo_dir().to_path_buf();
+    let commit_sha = fetched.commit_sha.clone();
     let scan_target = fetched.scan_target.clone();
+    let workspace = Arc::new(fetched.workspace);
+    let ws_for_blocking = Arc::clone(&workspace);
     let run_pillars = pillars.clone();
-    let mut report = tokio::task::spawn_blocking(move || {
+
+    let blocking_handle = tokio::task::spawn_blocking(move || {
+        let ws_guard = ws_for_blocking;
+        let repo_root = ws_guard.repo_dir().to_path_buf();
         let safe_cfg = load_safe_repo_config(&repo_root, &scan_target, &run_pillars);
         let scanners = engine_provider.build_scanners(&run_pillars);
         let request = ScanRequest {
@@ -368,12 +387,21 @@ async fn run_scan_pipeline(
         out.warnings.sort();
         out.warnings.dedup();
         out
-    })
-    .await
-    .map_err(|err| ScanJobExecError::Permanent(format!("scanner engine task panicked: {err}")))?;
+    });
 
-    let commit_sha = fetched.commit_sha.clone();
-    drop(fetched);
+    drop(workspace);
+
+    let mut report = tokio::select! {
+        biased;
+        () = cancel.cancelled() => {
+            return Err(ScanJobExecError::Cancelled);
+        }
+        res = blocking_handle => {
+            res.map_err(|err| {
+                ScanJobExecError::Permanent(format!("scanner engine task panicked: {err}"))
+            })?
+        }
+    };
 
     if cancel.is_cancelled() {
         return Err(ScanJobExecError::Cancelled);

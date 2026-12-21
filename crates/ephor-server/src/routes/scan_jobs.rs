@@ -16,8 +16,8 @@ use crate::middleware::SessionUser;
 use crate::rbac::{require_project_role, RbacRole};
 use crate::routes::projects::find_project;
 use crate::scanner::{
-    create_or_deduplicate_scan_job, find_scan_job, list_project_scan_jobs,
-    normalize_requested_pillars, ScanJobResponse, ScanJobTrigger,
+    cancel_scan_job as cancel_scan_job_db, create_or_deduplicate_scan_job, find_scan_job,
+    list_project_scan_jobs, normalize_requested_pillars, ScanJobResponse, ScanJobTrigger,
 };
 use crate::state::AppState;
 
@@ -222,6 +222,64 @@ pub async fn get_scan_job(
 
     let row = find_scan_job(&state.pool, project.id, job_id).await?;
     Ok(Json(ScanJobResponse::try_from(row)?))
+}
+
+/// Cancels a `Queued` or `Running` `ScanJob` (`Developer+`, recorded in `AuditLog`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/organizations/{org}/projects/{project}/scan-jobs/{job_id}/cancel",
+    tag = "scan_jobs",
+    params(
+        ("org" = String, Path, description = "Organization slug or UUID"),
+        ("project" = String, Path, description = "Project slug or UUID"),
+        ("job_id" = Uuid, Path, description = "ScanJob UUID"),
+    ),
+    responses(
+        (status = 200, description = "ScanJob cancelled or cancellation requested", body = ScanJobResponse),
+        (status = 403, description = "Requires Developer+ role on project", body = ApiErrorBody),
+        (status = 404, description = "Organization, project, or ScanJob not found", body = ApiErrorBody),
+        (status = 409, description = "ScanJob is already succeeded or failed", body = ApiErrorBody),
+    )
+)]
+pub async fn cancel_scan_job(
+    State(state): State<AppState>,
+    SessionUser(session): SessionUser,
+    Path((org_ref, project_ref, job_id)): Path<(String, String, Uuid)>,
+) -> ApiResult<Json<ScanJobResponse>> {
+    let org = db::find_organization(&state.pool, &org_ref).await?;
+    let project = find_project(&state.pool, org.id, &project_ref).await?;
+    require_project_role(
+        &state.pool,
+        session.user.id,
+        org.id,
+        project.id,
+        RbacRole::Developer,
+    )
+    .await?;
+
+    let row = cancel_scan_job_db(&state.pool, project.id, job_id).await?;
+    let response = ScanJobResponse::try_from(row)?;
+
+    let target_id = response.id.to_string();
+    let _ = audit::record_event(
+        &state.pool,
+        AuditEvent {
+            organization_id: org.id,
+            actor_user_id: Some(session.user.id),
+            actor_label: &session.user.email,
+            action: "scan_job.cancelled",
+            target_type: "scan_job",
+            target_id: Some(&target_id),
+            metadata: json!({
+                "project_slug": project.slug,
+                "status": response.status,
+                "git_ref": response.git_ref,
+            }),
+        },
+    )
+    .await;
+
+    Ok(Json(response))
 }
 
 fn resolve_requested_ref(

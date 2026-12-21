@@ -73,6 +73,7 @@ use utoipa::OpenApi;
         crate::routes::scan_jobs::create_scan_job,
         crate::routes::scan_jobs::list_scan_jobs,
         crate::routes::scan_jobs::get_scan_job,
+        crate::routes::scan_jobs::cancel_scan_job,
         crate::routes::alerts::list_org_alerts,
         crate::routes::alerts::list_project_alerts,
         crate::routes::alerts::get_alert,

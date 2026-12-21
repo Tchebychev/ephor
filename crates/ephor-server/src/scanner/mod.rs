@@ -634,3 +634,100 @@ pub async fn list_project_scan_jobs(
 
     Ok(rows)
 }
+
+/// Cancels a `Queued` or `Running` `ScanJob` scoped to `project_id`.
+///
+/// - `queued`: immediately transitions to `cancelled` and marks the matching `pending` scanner
+///   queue row `completed` so no worker starts it.
+/// - `running`: records `cancel_requested_at = now()` so the running scanner's heartbeat cancels
+///   its execution token, kills child processes, purges the workspace, and transitions to `cancelled`.
+/// - `cancelled`: idempotent `Ok`.
+/// - `succeeded` / `failed`: returns `409 Conflict`.
+pub async fn cancel_scan_job(
+    pool: &PgPool,
+    project_id: Uuid,
+    job_id: Uuid,
+) -> ApiResult<ScanJobRow> {
+    let mut tx = pool.begin().await?;
+    let existing: Option<ScanJobRow> = sqlx::query_as(
+        "SELECT id, organization_id, project_id, schedule_id, trigger_kind,
+                ref_kind, ref_short_name, requested_pillars, status, requested_by,
+                resolved_commit_sha, scan_run_id, cancel_requested_at, error_message,
+                started_at, finished_at, created_at, updated_at
+         FROM scan_jobs
+         WHERE id = $1 AND project_id = $2
+         FOR UPDATE",
+    )
+    .bind(job_id)
+    .bind(project_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let row =
+        existing.ok_or_else(|| ApiError::not_found(format!("scan job '{job_id}' not found")))?;
+
+    match row.status.as_str() {
+        "queued" => {
+            let updated: ScanJobRow = sqlx::query_as(
+                "UPDATE scan_jobs
+                 SET status = 'cancelled',
+                     cancel_requested_at = COALESCE(cancel_requested_at, now()),
+                     finished_at = now(),
+                     updated_at = now()
+                 WHERE id = $1
+                 RETURNING id, organization_id, project_id, schedule_id, trigger_kind,
+                           ref_kind, ref_short_name, requested_pillars, status, requested_by,
+                           resolved_commit_sha, scan_run_id, cancel_requested_at, error_message,
+                           started_at, finished_at, created_at, updated_at",
+            )
+            .bind(job_id)
+            .fetch_one(&mut *tx)
+            .await?;
+
+            sqlx::query(
+                "UPDATE jobs
+                 SET status = 'completed',
+                     completed_at = now(),
+                     updated_at = now()
+                 WHERE queue = $1
+                   AND status = 'pending'
+                   AND payload->>'scan_job_id' = $2",
+            )
+            .bind(JOB_QUEUE_SCANNER)
+            .bind(job_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+
+            tx.commit().await?;
+            Ok(updated)
+        }
+        "running" => {
+            let updated: ScanJobRow = sqlx::query_as(
+                "UPDATE scan_jobs
+                 SET cancel_requested_at = COALESCE(cancel_requested_at, now()),
+                     updated_at = now()
+                 WHERE id = $1
+                 RETURNING id, organization_id, project_id, schedule_id, trigger_kind,
+                           ref_kind, ref_short_name, requested_pillars, status, requested_by,
+                           resolved_commit_sha, scan_run_id, cancel_requested_at, error_message,
+                           started_at, finished_at, created_at, updated_at",
+            )
+            .bind(job_id)
+            .fetch_one(&mut *tx)
+            .await?;
+
+            tx.commit().await?;
+            Ok(updated)
+        }
+        "cancelled" => {
+            tx.rollback().await?;
+            Ok(row)
+        }
+        other => {
+            tx.rollback().await?;
+            Err(ApiError::conflict(format!(
+                "impossible d’annuler un ScanJob déjà terminé (statut : {other})"
+            )))
+        }
+    }
+}

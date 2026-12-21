@@ -8,10 +8,12 @@ import {
   Loader2,
   Play,
   RefreshCw,
+  Square,
   XCircle,
 } from "lucide-react";
 
 import { api, ApiClientError } from "../api/client";
+import { ConfirmDialog } from "./ConfirmDialog";
 import type {
   AuthMeResponse,
   Organization,
@@ -79,6 +81,7 @@ export function ProjectScanJobsPanel({
     secrets: true,
   });
   const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [jobToCancel, setJobToCancel] = useState<ScanJobResponse | null>(null);
 
   const chosenPillars = (["sast", "sca", "secrets"] as const).filter((p) => selectedPillars[p]);
 
@@ -121,6 +124,33 @@ export function ProjectScanJobsPanel({
           err instanceof ApiClientError || err instanceof Error
             ? err.message
             : "Impossible de lancer l’analyse serveur.",
+      });
+    },
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: (jobId: string) => api.cancelScanJob(organization.slug, project.slug, jobId),
+    onSuccess: (job) => {
+      setJobToCancel(null);
+      setFeedback({
+        kind: "ok",
+        text:
+          job.status === "cancelled"
+            ? "Analyse serveur annulée."
+            : "Demande d’annulation transmise au Scanner.",
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["project-scan-jobs", organization.slug, project.slug],
+      });
+    },
+    onError: (err) => {
+      setJobToCancel(null);
+      setFeedback({
+        kind: "err",
+        text:
+          err instanceof ApiClientError || err instanceof Error
+            ? err.message
+            : "Impossible d’annuler cette analyse.",
       });
     },
   });
@@ -365,28 +395,42 @@ export function ProjectScanJobsPanel({
                           {formatTimestamp(job.created_at)}
                         </td>
                         <td style={{ padding: "6px 8px", fontSize: 11.5 }}>
-                          {job.status === "failed" && job.error_message ? (
-                            <span style={{ color: "var(--st-open-fg)" }}>{job.error_message}</span>
-                          ) : job.status === "succeeded" && onSelectGitRef ? (
-                            <button
-                              type="button"
-                              className="cc-btn"
-                              style={{ padding: "2px 7px", fontSize: 11 }}
-                              onClick={() => {
-                                onSelectGitRef(job.git_ref);
-                                void queryClient.invalidateQueries({ queryKey: ["alerts"] });
-                                void queryClient.invalidateQueries({
-                                  queryKey: ["project-git-refs", organization.slug, project.slug],
-                                });
-                              }}
-                            >
-                              Voir les alertes
-                            </button>
-                          ) : (
-                            <span style={{ color: "var(--text-muted)" }}>
-                              {job.requested_pillars.join(", ")}
-                            </span>
-                          )}
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            {job.status === "failed" && job.error_message ? (
+                              <span style={{ color: "var(--st-open-fg)" }}>{job.error_message}</span>
+                            ) : job.status === "succeeded" && onSelectGitRef ? (
+                              <button
+                                type="button"
+                                className="cc-btn"
+                                style={{ padding: "2px 7px", fontSize: 11 }}
+                                onClick={() => {
+                                  onSelectGitRef(job.git_ref);
+                                  void queryClient.invalidateQueries({ queryKey: ["alerts"] });
+                                  void queryClient.invalidateQueries({
+                                    queryKey: ["project-git-refs", organization.slug, project.slug],
+                                  });
+                                }}
+                              >
+                                Voir les alertes
+                              </button>
+                            ) : (
+                              <span style={{ color: "var(--text-muted)" }}>
+                                {job.requested_pillars.join(", ")}
+                              </span>
+                            )}
+                            {canTrigger && (job.status === "queued" || job.status === "running") && (
+                              <button
+                                type="button"
+                                className="cc-btn cc-btn-danger"
+                                data-testid={`cancel-scan-job-${job.id}`}
+                                disabled={cancelMutation.isPending}
+                                onClick={() => setJobToCancel(job)}
+                                style={{ padding: "2px 7px", fontSize: 11 }}
+                              >
+                                <Square size={10} /> Annuler
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -397,6 +441,26 @@ export function ProjectScanJobsPanel({
           )}
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(jobToCancel)}
+        title="Annuler cette analyse serveur ?"
+        description={
+          jobToCancel ? (
+            <>
+              L’analyse sur <code className="font-mono">{jobToCancel.git_ref}</code> sera
+              interrompue et son espace de travail temporaire sera purgé.
+            </>
+          ) : null
+        }
+        confirmLabel="Annuler l’analyse"
+        pendingLabel="Annulation…"
+        pending={cancelMutation.isPending}
+        onCancel={() => setJobToCancel(null)}
+        onConfirm={() => {
+          if (jobToCancel) cancelMutation.mutate(jobToCancel.id);
+        }}
+      />
     </section>
   );
 }

@@ -825,6 +825,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{org}/projects/{project}/scan-jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancels a `Queued` or `Running` `ScanJob` (`Developer+`, recorded in `AuditLog`). */
+        post: operations["cancel_scan_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{org}/retention": {
         parameters: {
             query?: never;
@@ -2353,11 +2370,18 @@ export interface components {
         ImportGitHubRepositoriesRequest: {
             /** @description One or more GitHub repositories to import and bind by immutable `repository_id`. */
             repositories: components["schemas"]["ImportGitHubRepoItem"][];
+            /**
+             * @description When `true` and `server_scan_enabled = true` on this installation, enqueues an initial
+             *     `ScanJob` (`trigger_kind = import`) on each imported project's default branch.
+             */
+            trigger_initial_scan?: boolean;
         };
         /** @description Response returned by `POST /api/v1/organizations/{org}/integrations/github/{id}/import`. */
         ImportGitHubRepositoriesResponse: {
             /** @description Newly imported and linked projects. */
             imported: components["schemas"]["GitHubProjectLinkResponse"][];
+            /** @description `ScanJob` UUIDs enqueued when `trigger_initial_scan = true` and `server_scan_enabled = true`. */
+            scan_job_ids?: string[];
         };
         /** @description Single project item in `POST /api/v1/organizations/{org}/integrations/gitlab/{id}/import`. */
         ImportGitLabProjectItem: {
@@ -2383,11 +2407,18 @@ export interface components {
         ImportGitLabProjectsRequest: {
             /** @description One or more GitLab projects to import and link to immutable `gitlab_project_id`s. */
             projects: components["schemas"]["ImportGitLabProjectItem"][];
+            /**
+             * @description When `true` and `server_scan_enabled = true` on this connection, enqueues an initial
+             *     `ScanJob` (`trigger_kind = import`) on each imported project's default branch.
+             */
+            trigger_initial_scan?: boolean;
         };
         /** @description Response returned with `201 Created` by `POST /api/v1/organizations/{org}/integrations/gitlab/{id}/import`. */
         ImportGitLabProjectsResponse: {
             /** @description Successfully imported and linked GitLab projects. */
             imported: components["schemas"]["ImportedGitLabProjectResponse"][];
+            /** @description `ScanJob` UUIDs enqueued when `trigger_initial_scan = true` and `server_scan_enabled = true`. */
+            scan_job_ids?: string[];
         };
         /** @description Details of one imported GitLab project. */
         ImportedGitLabProjectResponse: {
@@ -6611,6 +6642,60 @@ export interface operations {
             };
             /** @description Organization, project, or ScanJob not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    cancel_scan_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Project slug or UUID */
+                project: string;
+                /** @description ScanJob UUID */
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ScanJob cancelled or cancellation requested */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanJobResponse"];
+                };
+            };
+            /** @description Requires Developer+ role on project */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization, project, or ScanJob not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description ScanJob is already succeeded or failed */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

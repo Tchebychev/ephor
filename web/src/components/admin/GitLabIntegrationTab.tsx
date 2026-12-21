@@ -89,6 +89,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
   );
   const [importAllowedSourcesCsv, setImportAllowedSourcesCsv] = useState("");
   const [importSubpath, setImportSubpath] = useState("");
+  const [importTriggerInitialScan, setImportTriggerInitialScan] = useState(true);
   const [importFeedback, setImportFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(
     null,
   );
@@ -99,10 +100,11 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
   });
 
   const connections = connectionsQuery.data ?? [];
-  const activeConnId =
-    selectedConnId && connections.some((c) => c.id === selectedConnId)
-      ? selectedConnId
-      : (connections[0]?.id ?? null);
+  const activeConn =
+    (selectedConnId ? connections.find((c) => c.id === selectedConnId) : undefined) ??
+    connections[0] ??
+    null;
+  const activeConnId = activeConn?.id ?? null;
 
   const remoteProjectsQuery = useQuery({
     queryKey: ["gitlab-remote-projects", organization.slug, activeConnId, submittedSearch],
@@ -324,13 +326,18 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
           require_protected_ref: importRequireProtected,
           allowed_source_project_ids: allowedSources,
         })),
+        trigger_initial_scan: Boolean(activeConn?.server_scan_enabled && importTriggerInitialScan),
       });
     },
     onSuccess: (res) => {
       setSelectedIds({});
+      const jobsCount = res.scan_job_ids?.length ?? 0;
       setImportFeedback({
         kind: "ok",
-        text: `${res.imported.length} projet(s) GitLab importé(s) avec liaison project_id immuable.`,
+        text:
+          jobsCount > 0
+            ? `${res.imported.length} projet(s) GitLab importé(s) et ${jobsCount} analyse(s) initiale(s) mise(s) en file.`
+            : `${res.imported.length} projet(s) GitLab importé(s) avec liaison project_id immuable.`,
       });
       void queryClient.invalidateQueries({ queryKey: ["projects", organization.slug] });
       void queryClient.invalidateQueries({ queryKey: ["gitlab-connections", organization.slug] });
@@ -998,7 +1005,25 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
                   </tbody>
                 </table>
 
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                  {activeConn?.server_scan_enabled && (
+                    <label
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 6,
+                        fontSize: 12,
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        data-testid="gitlab-import-initial-scan"
+                        checked={importTriggerInitialScan}
+                        onChange={(e) => setImportTriggerInitialScan(e.target.checked)}
+                      />
+                      Lancer une analyse initiale sur la branche par défaut après l’import
+                    </label>
+                  )}
                   <button
                     type="button"
                     className="cc-btn cc-btn-primary"

@@ -19,6 +19,7 @@ use crate::crypto::{
 };
 use crate::db;
 use crate::error::{ApiError, ApiErrorBody, ApiResult};
+use crate::git_refs::GitRefKind;
 use crate::integrations::github::client::{
     split_repo_full_name, validate_rsa_private_key_pem, GitHubApiClient, GitHubRepository,
     DEFAULT_GITHUB_API_BASE_URL, DEFAULT_GITHUB_OIDC_ISSUER_URL,
@@ -35,6 +36,7 @@ use crate::middleware::SessionUser;
 use crate::rbac::{require_org_role, RbacRole};
 use crate::routes::projects::{find_project, ProjectRow};
 use crate::routes::ConnectionTestResponse;
+use crate::scanner::{create_or_deduplicate_scan_job, ScanJobTrigger};
 use crate::state::AppState;
 
 /// Non-secret API representation of a configured GitHub App / GHES installation.
@@ -303,6 +305,10 @@ pub struct ImportGitHubRepoItem {
 pub struct ImportGitHubRepositoriesRequest {
     /// One or more GitHub repositories to import and bind by immutable `repository_id`.
     pub repositories: Vec<ImportGitHubRepoItem>,
+    /// When `true` and `server_scan_enabled = true` on this installation, enqueues an initial
+    /// `ScanJob` (`trigger_kind = import`) on each imported project's default branch.
+    #[serde(default)]
+    pub trigger_initial_scan: bool,
 }
 
 /// API representation of a project's immutable GitHub link & PR/OIDC settings.
@@ -341,6 +347,9 @@ pub struct GitHubProjectLinkResponse {
 pub struct ImportGitHubRepositoriesResponse {
     /// Newly imported and linked projects.
     pub imported: Vec<GitHubProjectLinkResponse>,
+    /// `ScanJob` UUIDs enqueued when `trigger_initial_scan = true` and `server_scan_enabled = true`.
+    #[serde(default)]
+    pub scan_job_ids: Vec<Uuid>,
 }
 
 /// Request payload for `PUT /api/v1/organizations/{org}/projects/{project}/integrations/github`.
@@ -1511,9 +1520,34 @@ pub async fn import_github_repositories(
         .await;
     }
 
+    let mut scan_job_ids = Vec::new();
+    if payload.trigger_initial_scan && inst.server_scan_enabled {
+        let pillars = ephor_core::model::Pillar::all();
+        for link in &imported {
+            if let Ok(outcome) = create_or_deduplicate_scan_job(
+                &state.pool,
+                org.id,
+                link.project_id,
+                None,
+                ScanJobTrigger::Import,
+                GitRefKind::Branch,
+                &link.default_branch,
+                &pillars,
+                Some(session.user.id),
+            )
+            .await
+            {
+                scan_job_ids.push(outcome.job.id);
+            }
+        }
+    }
+
     Ok((
         StatusCode::CREATED,
-        Json(ImportGitHubRepositoriesResponse { imported }),
+        Json(ImportGitHubRepositoriesResponse {
+            imported,
+            scan_job_ids,
+        }),
     ))
 }
 

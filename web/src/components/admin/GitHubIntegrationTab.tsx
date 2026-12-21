@@ -70,6 +70,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
   const [repoFilter, setRepoFilter] = useState("");
   const [selectedRepoIds, setSelectedRepoIds] = useState<Record<number, boolean>>({});
   const [slugOverrides, setSlugOverrides] = useState<Record<number, string>>({});
+  const [importTriggerInitialScan, setImportTriggerInitialScan] = useState(true);
   const [importError, setImportError] = useState<string | null>(null);
   const [importSuccess, setImportSuccess] = useState<string | null>(null);
   const [copiedWebhookId, setCopiedWebhookId] = useState<string | null>(null);
@@ -337,13 +338,19 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
           slug: slugOverrides[repo.repository_id]?.trim() || null,
           name: repo.name,
         })),
+        trigger_initial_scan: Boolean(
+          activeInstallation.server_scan_enabled && importTriggerInitialScan,
+        ),
       });
     },
     onSuccess: (res) => {
       setSelectedRepoIds({});
       setImportError(null);
+      const jobsCount = res.scan_job_ids?.length ?? 0;
       setImportSuccess(
-        `${res.imported.length} dépôt(s) importé(s) et lié(s) sur repository_id immuable.`,
+        jobsCount > 0
+          ? `${res.imported.length} dépôt(s) importé(s) et ${jobsCount} analyse(s) initiale(s) mise(s) en file.`
+          : `${res.imported.length} dépôt(s) importé(s) et lié(s) sur repository_id immuable.`,
       );
       void queryClient.invalidateQueries({
         queryKey: ["github-repos", organization.slug, activeInstallation?.id],
@@ -824,6 +831,26 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
               </button>
             </div>
           </div>
+
+          {activeInstallation.server_scan_enabled && (
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                fontSize: 12,
+                marginBottom: 10,
+              }}
+            >
+              <input
+                type="checkbox"
+                data-testid="gh-import-initial-scan"
+                checked={importTriggerInitialScan}
+                onChange={(e) => setImportTriggerInitialScan(e.target.checked)}
+              />
+              Lancer une analyse initiale sur la branche par défaut après l’import
+            </label>
+          )}
 
           {importError && (
             <div style={{ fontSize: 12, color: "#f87171", marginBottom: 8 }}>{importError}</div>

@@ -76,7 +76,7 @@ sqlx = { version = "0.9", default-features = false, features = [
 ] }
 subtle = "2.6"
 thiserror.workspace = true
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "process", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "process", "time", "io-util"] }
 tokio-util = "0.7"
 tower = "0.5"
 tower-http = { version = "0.7", features = [

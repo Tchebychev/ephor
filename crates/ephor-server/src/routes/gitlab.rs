@@ -21,6 +21,7 @@ use crate::crypto::{
 };
 use crate::db;
 use crate::error::{ApiError, ApiErrorBody, ApiResult};
+use crate::git_refs::GitRefKind;
 use crate::integrations::gitlab::client::{
     build_connection_http_client, normalize_gitlab_base_url, GitLabClient, GitLabClientError,
 };
@@ -37,6 +38,7 @@ use crate::net::SsrfPolicy;
 use crate::rbac::{require_org_role, RbacRole};
 use crate::routes::projects::{hydrate_project, ProjectRow};
 use crate::routes::ConnectionTestResponse;
+use crate::scanner::{create_or_deduplicate_scan_job, ScanJobTrigger};
 use crate::state::AppState;
 
 /// Maximum incoming GitLab webhook payload size (5 MiB).
@@ -1009,9 +1011,34 @@ pub async fn import_gitlab_projects(
         });
     }
 
+    let mut scan_job_ids = Vec::new();
+    if payload.trigger_initial_scan && connection.server_scan_enabled {
+        let pillars = ephor_core::model::Pillar::all();
+        for item in &imported {
+            if let Ok(outcome) = create_or_deduplicate_scan_job(
+                &state.pool,
+                org.id,
+                item.project.id,
+                None,
+                ScanJobTrigger::Import,
+                GitRefKind::Branch,
+                &item.project.default_branch,
+                &pillars,
+                Some(session.user.id),
+            )
+            .await
+            {
+                scan_job_ids.push(outcome.job.id);
+            }
+        }
+    }
+
     Ok((
         StatusCode::CREATED,
-        Json(ImportGitLabProjectsResponse { imported }),
+        Json(ImportGitLabProjectsResponse {
+            imported,
+            scan_job_ids,
+        }),
     ))
 }
 
