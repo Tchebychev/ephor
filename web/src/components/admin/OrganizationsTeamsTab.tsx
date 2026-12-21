@@ -1,17 +1,19 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, Trash2, UserPlus, Users } from "lucide-react";
+import { Building2, Pencil, Plus, Trash2, UserPlus, Users } from "lucide-react";
 
 import { api, ApiClientError } from "../../api/client";
 import type { AdminTabProps } from "../../extensions/registry";
 import type { QualityGateSeverity, RbacRole } from "../../types/domain";
 import { roleLabel } from "../../types/domain";
+import { AdminModal } from "./AdminModal";
 
 const SEVERITIES: QualityGateSeverity[] = ["info", "low", "medium", "high", "critical"];
 const ROLES: RbacRole[] = ["viewer", "developer", "security_lead", "admin"];
 
 export function OrganizationsTeamsTab({ organization, onSelectOrganization }: AdminTabProps) {
   const queryClient = useQueryClient();
+  const [activeModal, setActiveModal] = useState<"organization" | "teams" | "members" | null>(null);
 
   // Org settings state
   const [orgName, setOrgName] = useState(organization.name);
@@ -31,6 +33,7 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
   const [teamName, setTeamName] = useState("");
   const [teamErr, setTeamErr] = useState<string | null>(null);
   const [selectedTeamSlug, setSelectedTeamSlug] = useState<string | null>(null);
+  const [editingTeamSlug, setEditingTeamSlug] = useState<string | null>(null);
 
   // Team N:N project binding state
   const [bindProjectSlug, setBindProjectSlug] = useState("");
@@ -43,6 +46,9 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
   const [userPassword, setUserPassword] = useState("");
   const [userRole, setUserRole] = useState<RbacRole>("developer");
   const [userErr, setUserErr] = useState<string | null>(null);
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [memberRole, setMemberRole] = useState<RbacRole>("developer");
+  const [memberErr, setMemberErr] = useState<string | null>(null);
 
   useEffect(() => {
     setOrgName(organization.name);
@@ -81,8 +87,9 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
         allow_developer_accepted_risk: allowDevAr,
       }),
     onSuccess: () => {
-      setOrgFeedback("Paramètres Organization enregistrés.");
+      setOrgFeedback(null);
       void queryClient.invalidateQueries({ queryKey: ["organizations"] });
+      setActiveModal(null);
     },
     onError: (err) => {
       setOrgFeedback(err instanceof ApiClientError ? err.message : "Erreur de mise à jour.");
@@ -101,6 +108,7 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
       setCreateOrgErr(null);
       void queryClient.invalidateQueries({ queryKey: ["organizations"] });
       void queryClient.invalidateQueries({ queryKey: ["auth-me"] });
+      setActiveModal(null);
       onSelectOrganization(created.slug);
     },
     onError: (err) => {
@@ -118,6 +126,7 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
       setTeamSlug("");
       setTeamName("");
       setTeamErr(null);
+      setEditingTeamSlug(null);
       setSelectedTeamSlug(created.slug);
       void queryClient.invalidateQueries({ queryKey: ["teams", organization.slug] });
     },
@@ -131,6 +140,30 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
     onSuccess: (_, slug) => {
       if (selectedTeamSlug === slug) setSelectedTeamSlug(null);
       void queryClient.invalidateQueries({ queryKey: ["teams", organization.slug] });
+    },
+    onError: (err) => {
+      setTeamErr(err instanceof ApiClientError ? err.message : "Impossible de supprimer l’équipe.");
+    },
+  });
+
+  const updateTeamMutation = useMutation({
+    mutationFn: () => {
+      if (!editingTeamSlug) throw new Error("Select a team before editing it.");
+      return api.updateTeam(organization.slug, editingTeamSlug, teamName.trim());
+    },
+    onSuccess: (updated) => {
+      setEditingTeamSlug(null);
+      setTeamSlug("");
+      setTeamName("");
+      setTeamErr(null);
+      setSelectedTeamSlug(updated.slug);
+      void queryClient.invalidateQueries({ queryKey: ["teams", organization.slug] });
+      void queryClient.invalidateQueries({
+        queryKey: ["team-detail", organization.slug, updated.slug],
+      });
+    },
+    onError: (err) => {
+      setTeamErr(err instanceof ApiClientError ? err.message : "Impossible de modifier l’équipe.");
     },
   });
 
@@ -195,17 +228,89 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
     },
   });
 
+  const updateMemberRoleMutation = useMutation({
+    mutationFn: () => {
+      if (!editingMemberId) throw new Error("Select a member before changing its role.");
+      return api.upsertOrgMember(organization.slug, editingMemberId, memberRole);
+    },
+    onSuccess: () => {
+      setEditingMemberId(null);
+      setMemberErr(null);
+      void queryClient.invalidateQueries({ queryKey: ["org-members", organization.slug] });
+    },
+    onError: (err) => {
+      setMemberErr(
+        err instanceof ApiClientError ? err.message : "Impossible de modifier le rôle du membre.",
+      );
+    },
+  });
+
   const teams = teamsQuery.data ?? [];
   const members = membersQuery.data ?? [];
   const projects = projectsQuery.data ?? [];
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-      {/* Organization Settings + Create Org */}
+      <div className="cc-admin-action-grid">
+        <section className="cc-card cc-admin-action-card">
+          <Building2 size={18} aria-hidden="true" />
+          <div>
+            <h3>Organisation</h3>
+            <p>{organization.name} <span className="font-mono">({organization.slug})</span></p>
+          </div>
+          <button
+            type="button"
+            className="cc-btn cc-btn-primary"
+            data-testid="open-organization-modal"
+            onClick={() => setActiveModal("organization")}
+          >
+            Gérer l’organisation
+          </button>
+        </section>
+        <section className="cc-card cc-admin-action-card">
+          <Users size={18} aria-hidden="true" />
+          <div>
+            <h3>Équipes</h3>
+            <p>{teams.length} équipe{teams.length === 1 ? "" : "s"} dans cette organisation.</p>
+          </div>
+          <button
+            type="button"
+            className="cc-btn cc-btn-primary"
+            data-testid="open-teams-modal"
+            onClick={() => setActiveModal("teams")}
+          >
+            Gérer les équipes
+          </button>
+        </section>
+        <section className="cc-card cc-admin-action-card">
+          <UserPlus size={18} aria-hidden="true" />
+          <div>
+            <h3>Membres & comptes locaux</h3>
+            <p>{members.length} membre{members.length === 1 ? "" : "s"} dans cette organisation.</p>
+          </div>
+          <button
+            type="button"
+            className="cc-btn cc-btn-primary"
+            data-testid="open-members-modal"
+            onClick={() => setActiveModal("members")}
+          >
+            Gérer les membres
+          </button>
+        </section>
+      </div>
+
+      <AdminModal
+        open={activeModal === "organization"}
+        title="Organisation"
+        description="Modifier les paramètres de l’organisation active ou en créer une autre."
+        onClose={() => setActiveModal(null)}
+        busy={updateOrgMutation.isPending || createOrgMutation.isPending}
+        testId="organization-management-modal"
+      >
       <div style={{ display: "grid", gridTemplateColumns: "1.3fr 1fr", gap: 16 }}>
         <section className="cc-card">
           <h3 style={{ margin: "0 0 10px", fontSize: 14, color: "var(--text-strong)" }}>
-            Paramètres Organization — <span className="font-mono">{organization.slug}</span>
+            Paramètres de l’organisation — <span className="font-mono">{organization.slug}</span>
           </h3>
           <form
             onSubmit={(e) => {
@@ -225,7 +330,7 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
                 />
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                <span style={{ color: "var(--text-muted)" }}>Quality Gate défaut</span>
+                <span style={{ color: "var(--text-muted)" }}>Security Gate par défaut</span>
                 <select
                   className="cc-input"
                   value={orgQg}
@@ -272,7 +377,7 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
 
         <section className="cc-card">
           <h3 style={{ margin: "0 0 10px", fontSize: 14, color: "var(--text-strong)" }}>
-            Nouvelle Organization
+            Créer une organisation
           </h3>
           <form
             onSubmit={(e) => {
@@ -283,6 +388,7 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
           >
             <input
               className="cc-input font-mono"
+              data-testid="organization-create-slug"
               placeholder="Slug (ex. acme-corp)"
               value={newOrgSlug}
               onChange={(e) => setNewOrgSlug(e.target.value)}
@@ -290,6 +396,7 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
             />
             <input
               className="cc-input"
+              data-testid="organization-create-name"
               placeholder="Nom (ex. Acme Security)"
               value={newOrgName}
               onChange={(e) => setNewOrgName(e.target.value)}
@@ -299,6 +406,7 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
             <button
               type="submit"
               className="cc-btn cc-btn-primary"
+              data-testid="create-organization-btn"
               disabled={createOrgMutation.isPending}
             >
               <Plus size={13} /> Créer Organization
@@ -306,8 +414,17 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
           </form>
         </section>
       </div>
+      </AdminModal>
 
       {/* Teams CRUD & N:N Project Role Bindings */}
+      <AdminModal
+        open={activeModal === "teams"}
+        title="Équipes"
+        description="Créer, modifier et gérer les membres et les accès projet des équipes."
+        onClose={() => setActiveModal(null)}
+        busy={createTeamMutation.isPending || updateTeamMutation.isPending}
+        testId="teams-management-modal"
+      >
       <section className="cc-card" data-testid="teams-section">
         <div
           style={{
@@ -334,7 +451,8 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              createTeamMutation.mutate();
+              if (editingTeamSlug) updateTeamMutation.mutate();
+              else createTeamMutation.mutate();
             }}
             style={{ display: "flex", gap: 8, flexWrap: "wrap" }}
           >
@@ -344,6 +462,7 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
               placeholder="slug (ex. appsec)"
               value={teamSlug}
               onChange={(e) => setTeamSlug(e.target.value)}
+              disabled={Boolean(editingTeamSlug)}
               required
               style={{ width: 150 }}
             />
@@ -359,11 +478,25 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
             <button
               type="submit"
               className="cc-btn cc-btn-primary"
-              data-testid="create-team-btn"
-              disabled={createTeamMutation.isPending}
+              data-testid={editingTeamSlug ? "save-team-btn" : "create-team-btn"}
+              disabled={createTeamMutation.isPending || updateTeamMutation.isPending}
             >
-              <Plus size={13} /> Créer Team
+              {editingTeamSlug ? "Enregistrer" : <><Plus size={13} /> Créer une équipe</>}
             </button>
+            {editingTeamSlug && (
+              <button
+                type="button"
+                className="cc-btn"
+                onClick={() => {
+                  setEditingTeamSlug(null);
+                  setTeamSlug("");
+                  setTeamName("");
+                  setTeamErr(null);
+                }}
+              >
+                Annuler
+              </button>
+            )}
           </form>
         </div>
 
@@ -413,6 +546,22 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
                   <button
                     type="button"
                     className="cc-btn"
+                    data-testid={`edit-team-${t.slug}`}
+                    aria-label={`Modifier l’équipe ${t.name}`}
+                    onClick={() => {
+                      setSelectedTeamSlug(t.slug);
+                      setEditingTeamSlug(t.slug);
+                      setTeamSlug(t.slug);
+                      setTeamName(t.name);
+                      setTeamErr(null);
+                    }}
+                    style={{ padding: "4px 6px" }}
+                  >
+                    <Pencil size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    className="cc-btn cc-btn-danger"
                     title="Supprimer l'équipe"
                     onClick={() => deleteTeamMutation.mutate(t.slug)}
                     style={{ padding: "4px 6px" }}
@@ -491,13 +640,15 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
                         {m.email}
                         <button
                           type="button"
+                          className="cc-btn cc-btn-danger"
+                          aria-label={`Retirer ${m.email} de l’équipe`}
                           onClick={() => removeTeamMemberMutation.mutate(m.id)}
                           style={{
-                            background: "none",
-                            border: "none",
-                            color: "var(--text-muted)",
-                            padding: 0,
+                            padding: "1px 3px",
+                            minWidth: 18,
+                            minHeight: 18,
                             marginLeft: 4,
+                            fontSize: 10,
                           }}
                         >
                           ×
@@ -583,8 +734,17 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
           </div>
         </div>
       </section>
+      </AdminModal>
 
       {/* Local User Provisioning & Organization Members */}
+      <AdminModal
+        open={activeModal === "members"}
+        title="Membres & comptes locaux"
+        description="Créer un compte local et gérer les rôles des membres de l’organisation."
+        onClose={() => setActiveModal(null)}
+        busy={createUserMutation.isPending || updateMemberRoleMutation.isPending}
+        testId="members-management-modal"
+      >
       <section className="cc-card">
         <h3
           style={{
@@ -613,6 +773,7 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
           <input
             type="email"
             className="cc-input"
+            data-testid="local-user-email"
             placeholder="email@company.local"
             value={userEmail}
             onChange={(e) => setUserEmail(e.target.value)}
@@ -620,6 +781,7 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
           />
           <input
             className="cc-input"
+            data-testid="local-user-name"
             placeholder="Nom complet"
             value={userName}
             onChange={(e) => setUserName(e.target.value)}
@@ -628,6 +790,7 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
           <input
             type="password"
             className="cc-input"
+            data-testid="local-user-password"
             placeholder="Mot de passe (8+ car.)"
             value={userPassword}
             onChange={(e) => setUserPassword(e.target.value)}
@@ -636,6 +799,7 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
           />
           <select
             className="cc-input"
+            data-testid="local-user-role"
             value={userRole}
             onChange={(e) => setUserRole(e.target.value as RbacRole)}
           >
@@ -648,42 +812,104 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
           <button
             type="submit"
             className="cc-btn cc-btn-primary"
+            data-testid="create-local-user-btn"
             disabled={createUserMutation.isPending}
           >
             Créer
           </button>
         </form>
         {userErr && <div style={{ fontSize: 12, color: "#f87171", marginBottom: 8 }}>{userErr}</div>}
+        {memberErr && <div style={{ fontSize: 12, color: "#f87171", marginBottom: 8 }}>{memberErr}</div>}
 
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
           <thead>
             <tr style={{ borderBottom: "1px solid var(--border-subtle)", textAlign: "left" }}>
               <th style={{ padding: "6px 8px", color: "var(--text-dim)" }}>Utilisateur</th>
               <th style={{ padding: "6px 8px", color: "var(--text-dim)" }}>Email</th>
-              <th style={{ padding: "6px 8px", color: "var(--text-dim)" }}>Rôle Org</th>
+              <th style={{ padding: "6px 8px", color: "var(--text-dim)" }}>Rôle organisation</th>
               <th style={{ padding: "6px 8px", color: "var(--text-dim)" }}>Statut</th>
+              <th style={{ padding: "6px 8px", color: "var(--text-dim)" }}>Actions</th>
             </tr>
           </thead>
           <tbody>
             {members.map((m) => (
-              <tr key={m.user_id} style={{ borderBottom: "1px solid var(--border-row)" }}>
+              <tr
+                key={m.user_id}
+                data-testid={`org-member-${m.email}`}
+                style={{ borderBottom: "1px solid var(--border-row)" }}
+              >
                 <td style={{ padding: "7px 8px", fontWeight: 600 }}>{m.display_name}</td>
                 <td className="font-mono" style={{ padding: "7px 8px", color: "var(--text-muted)" }}>
                   {m.email}
                 </td>
                 <td style={{ padding: "7px 8px" }}>
-                  <span className="cc-badge" style={{ background: "var(--bg-count)" }}>
-                    {roleLabel(m.role)}
-                  </span>
+                  {editingMemberId === m.user_id ? (
+                    <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                      <select
+                        className="cc-input"
+                        data-testid="member-role-select"
+                        value={memberRole}
+                        onChange={(e) => setMemberRole(e.target.value as RbacRole)}
+                      >
+                        {ROLES.map((role) => (
+                          <option key={role} value={role}>
+                            {roleLabel(role)}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="cc-btn cc-btn-primary"
+                        data-testid="save-member-role-btn"
+                        disabled={updateMemberRoleMutation.isPending}
+                        onClick={() => updateMemberRoleMutation.mutate()}
+                      >
+                        Enregistrer
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="cc-badge" style={{ background: "var(--bg-count)" }}>
+                      {roleLabel(m.role)}
+                    </span>
+                  )}
                 </td>
                 <td style={{ padding: "7px 8px", color: "var(--text-muted)" }}>
                   {m.is_active ? "Actif" : "Désactivé"}
+                </td>
+                <td style={{ padding: "7px 8px" }}>
+                  {editingMemberId !== m.user_id && (
+                    <button
+                      type="button"
+                      className="cc-btn"
+                      data-testid="edit-member-role"
+                      onClick={() => {
+                        setEditingMemberId(m.user_id);
+                        setMemberRole(m.role);
+                        setMemberErr(null);
+                      }}
+                    >
+                      <Pencil size={12} /> Modifier le rôle
+                    </button>
+                  )}
+                  {editingMemberId === m.user_id && (
+                    <button
+                      type="button"
+                      className="cc-btn"
+                      onClick={() => {
+                        setEditingMemberId(null);
+                        setMemberErr(null);
+                      }}
+                    >
+                      Annuler
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </section>
+      </AdminModal>
     </div>
   );
 }
