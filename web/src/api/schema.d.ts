@@ -2068,6 +2068,10 @@ export interface components {
             slug: string;
             /** @description Optional relative monorepo subpath (e.g. `"services/billing"`). */
             subpath?: string | null;
+            /** @description Optional project tags, with keys and values chosen by the caller. */
+            tags?: {
+                [key: string]: string;
+            } | null;
         };
         /** @description Request payload for `POST /api/v1/organizations/{org}/projects/{project}/scan-jobs`. */
         CreateScanJobRequest: {
@@ -2928,6 +2932,10 @@ export interface components {
             slug: string;
             /** @description Optional relative subpath for monorepos. */
             subpath?: string | null;
+            /** @description Organization-defined key/value tags assigned to this project. */
+            tags?: {
+                [key: string]: string;
+            };
             /** @description Configured `TrackedBranch` entries for this project. */
             tracked_branches: components["schemas"]["TrackedBranch"][];
             /**
@@ -3667,6 +3675,10 @@ export interface components {
             quality_gate_min_severity?: components["schemas"]["QualityGateSeverity"] | null;
             /** @description Updated relative monorepo subpath (`Some(Some("..."))` sets, `Some(None)` clears). */
             subpath?: string | null;
+            /** @description Replacement project tag map; omit to keep existing tags or send an empty map to clear them. */
+            tags?: {
+                [key: string]: string;
+            } | null;
         };
         /** @description Request body for `PUT /api/v1/organizations/{org}/retention`. */
         UpdateRetentionPolicyRequest: {

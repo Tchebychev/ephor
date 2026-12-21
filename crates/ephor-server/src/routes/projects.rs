@@ -1,6 +1,6 @@
 //! `Project` CRUD, default `TrackedBranch`, Quality Gate override, and direct project membership routes.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -8,7 +8,7 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -144,6 +144,9 @@ pub struct ProjectResponse {
     pub scm_repo_full_name: Option<String>,
     /// Configured `TrackedBranch` entries for this project.
     pub tracked_branches: Vec<TrackedBranch>,
+    /// Organization-defined key/value tags assigned to this project.
+    #[serde(default)]
+    pub tags: BTreeMap<String, String>,
     /// Exact count of active (`open`, untriaged, non-suppressed) tracked-branch alerts on this project.
     #[serde(default)]
     pub open_alerts_count: i64,
@@ -175,6 +178,9 @@ pub struct CreateProjectRequest {
     /// Optional Quality Gate severity override (inherits org default when omitted).
     #[serde(default)]
     pub quality_gate_min_severity: Option<QualityGateSeverity>,
+    /// Optional project tags, with keys and values chosen by the caller.
+    #[serde(default)]
+    pub tags: Option<BTreeMap<String, String>>,
 }
 
 /// Request payload for `PATCH /api/v1/organizations/{org}/projects/{project}`.
@@ -194,6 +200,70 @@ pub struct UpdateProjectRequest {
     #[serde(default, deserialize_with = "deserialize_double_option")]
     #[schema(value_type = Option<QualityGateSeverity>)]
     pub quality_gate_min_severity: Option<Option<QualityGateSeverity>>,
+    /// Replacement project tag map; omit to keep existing tags or send an empty map to clear them.
+    #[serde(default)]
+    pub tags: Option<BTreeMap<String, String>>,
+}
+
+const MAX_PROJECT_TAGS: usize = 50;
+const MAX_PROJECT_TAG_KEY_CHARS: usize = 64;
+const MAX_PROJECT_TAG_VALUE_CHARS: usize = 256;
+
+fn normalize_project_tags(tags: BTreeMap<String, String>) -> ApiResult<BTreeMap<String, String>> {
+    if tags.len() > MAX_PROJECT_TAGS {
+        return Err(ApiError::bad_request(format!(
+            "a project can have at most {MAX_PROJECT_TAGS} tags"
+        )));
+    }
+
+    let mut normalized = BTreeMap::new();
+    for (key, value) in tags {
+        let key = key.trim();
+        let value = value.trim();
+        if key.is_empty() || key.chars().count() > MAX_PROJECT_TAG_KEY_CHARS {
+            return Err(ApiError::bad_request(format!(
+                "tag keys must be 1..={MAX_PROJECT_TAG_KEY_CHARS} characters"
+            )));
+        }
+        if value.is_empty() || value.chars().count() > MAX_PROJECT_TAG_VALUE_CHARS {
+            return Err(ApiError::bad_request(format!(
+                "tag values must be 1..={MAX_PROJECT_TAG_VALUE_CHARS} characters"
+            )));
+        }
+        if normalized
+            .insert(key.to_string(), value.to_string())
+            .is_some()
+        {
+            return Err(ApiError::bad_request(
+                "tag keys must be unique after trimming whitespace",
+            ));
+        }
+    }
+
+    Ok(normalized)
+}
+
+async fn replace_project_tags(
+    tx: &mut Transaction<'_, Postgres>,
+    project_id: Uuid,
+    tags: &BTreeMap<String, String>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM project_tags WHERE project_id = $1")
+        .bind(project_id)
+        .execute(&mut **tx)
+        .await?;
+
+    if tags.is_empty() {
+        return Ok(());
+    }
+
+    let mut query =
+        QueryBuilder::<Postgres>::new("INSERT INTO project_tags (project_id, tag_key, tag_value) ");
+    query.push_values(tags, |mut row, (key, value)| {
+        row.push_bind(project_id).push_bind(key).push_bind(value);
+    });
+    query.build().execute(&mut **tx).await?;
+    Ok(())
 }
 
 #[allow(clippy::option_option)]
@@ -236,6 +306,63 @@ struct ProjectAlertCountsRow {
     critical_alerts_count: i64,
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct ProjectTagRow {
+    project_id: Uuid,
+    tag_key: String,
+    tag_value: String,
+}
+
+async fn load_project_tags(
+    pool: &PgPool,
+    project_ids: &[Uuid],
+) -> ApiResult<HashMap<Uuid, BTreeMap<String, String>>> {
+    let rows: Vec<ProjectTagRow> = sqlx::query_as(
+        "SELECT project_id, tag_key, tag_value
+         FROM project_tags
+         WHERE project_id = ANY($1)
+         ORDER BY project_id, tag_key",
+    )
+    .bind(project_ids)
+    .fetch_all(pool)
+    .await?;
+
+    let mut tags_by_project = HashMap::<Uuid, BTreeMap<String, String>>::new();
+    for tag in rows {
+        tags_by_project
+            .entry(tag.project_id)
+            .or_default()
+            .insert(tag.tag_key, tag.tag_value);
+    }
+
+    Ok(tags_by_project)
+}
+
+async fn load_project_branches(
+    pool: &PgPool,
+    project_ids: &[Uuid],
+) -> ApiResult<HashMap<Uuid, Vec<TrackedBranch>>> {
+    let branches: Vec<TrackedBranch> = sqlx::query_as(
+        "SELECT id, project_id, name, is_default, created_at, updated_at
+         FROM tracked_branches
+         WHERE project_id = ANY($1) AND ref_kind = 'branch'
+         ORDER BY project_id, is_default DESC, name ASC",
+    )
+    .bind(project_ids)
+    .fetch_all(pool)
+    .await?;
+
+    let mut branches_by_project = HashMap::<Uuid, Vec<TrackedBranch>>::new();
+    for branch in branches {
+        branches_by_project
+            .entry(branch.project_id)
+            .or_default()
+            .push(branch);
+    }
+
+    Ok(branches_by_project)
+}
+
 pub(crate) async fn hydrate_projects(
     pool: &PgPool,
     org: &Organization,
@@ -247,25 +374,8 @@ pub(crate) async fn hydrate_projects(
 
     let project_ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
 
-    let all_branches: Vec<TrackedBranch> = sqlx::query_as(
-        "SELECT id, project_id, name, is_default, created_at, updated_at
-         FROM tracked_branches
-         WHERE project_id = ANY($1) AND ref_kind = 'branch'
-         ORDER BY project_id, is_default DESC, name ASC",
-    )
-    .bind(&project_ids)
-    .fetch_all(pool)
-    .await?;
-
-    let mut branches_by_project: HashMap<Uuid, Vec<TrackedBranch>> =
-        HashMap::with_capacity(rows.len());
-    for branch in all_branches {
-        branches_by_project
-            .entry(branch.project_id)
-            .or_default()
-            .push(branch);
-    }
-
+    let mut branches_by_project = load_project_branches(pool, &project_ids).await?;
+    let mut tags_by_project = load_project_tags(pool, &project_ids).await?;
     let count_rows: Vec<ProjectAlertCountsRow> = sqlx::query_as(
         "SELECT
             a.project_id,
@@ -339,6 +449,7 @@ pub(crate) async fn hydrate_projects(
             scm_external_repo_id: row.scm_external_repo_id,
             scm_repo_full_name: row.scm_repo_full_name,
             tracked_branches: branches,
+            tags: tags_by_project.remove(&row.id).unwrap_or_default(),
             open_alerts_count,
             critical_alerts_count,
             server_scan_eligible,
@@ -468,6 +579,7 @@ pub async fn create_project(
     let qg_override = payload
         .quality_gate_min_severity
         .map(|s| s.as_str().to_string());
+    let tags = normalize_project_tags(payload.tags.unwrap_or_default())?;
 
     let mut tx = state.pool.begin().await?;
     let row: ProjectRow = sqlx::query_as(
@@ -486,6 +598,8 @@ pub async fn create_project(
     .bind(&qg_override)
     .fetch_one(&mut *tx)
     .await?;
+
+    replace_project_tags(&mut tx, row.id, &tags).await?;
 
     sqlx::query(
         "INSERT INTO tracked_branches (project_id, name, is_default)
@@ -693,6 +807,7 @@ pub async fn update_project(
         Some(opt) => opt.map(|s| s.as_str().to_string()),
         None => current.quality_gate_min_severity.clone(),
     };
+    let next_tags = payload.tags.map(normalize_project_tags).transpose()?;
 
     let mut tx = state.pool.begin().await?;
     let updated: ProjectRow = sqlx::query_as(
@@ -714,6 +829,10 @@ pub async fn update_project(
     .bind(&next_qg)
     .fetch_one(&mut *tx)
     .await?;
+
+    if let Some(tags) = &next_tags {
+        replace_project_tags(&mut tx, current.id, tags).await?;
+    }
 
     if next_branch != current.default_branch {
         promote_default_tracked_branch(&mut tx, current.id, &next_branch).await?;
