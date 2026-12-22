@@ -1,0 +1,6 @@
+812415990 test.ephor.ci:b:jar:2.0
+1715876585 test.ephor.ci:a:jar:2.0:compile
+1229754153 test.ephor:leaf-c:jar:1.0:compile
+#
+1715876585 1229754153 compile
+812415990 1715876585 compile

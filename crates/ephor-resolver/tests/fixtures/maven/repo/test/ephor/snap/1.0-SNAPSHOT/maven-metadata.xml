@@ -1,0 +1,19 @@
+<metadata modelVersion="1.1.0">
+  <groupId>test.ephor</groupId>
+  <artifactId>snap</artifactId>
+  <version>1.0-SNAPSHOT</version>
+  <versioning>
+    <snapshot>
+      <timestamp>20260101.000000</timestamp>
+      <buildNumber>1</buildNumber>
+    </snapshot>
+    <lastUpdated>20260101000000</lastUpdated>
+    <snapshotVersions>
+      <snapshotVersion>
+        <extension>pom</extension>
+        <value>1.0-20260101.000000-1</value>
+        <updated>20260101000000</updated>
+      </snapshotVersion>
+    </snapshotVersions>
+  </versioning>
+</metadata>

@@ -1,0 +1,9 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor.gradle</groupId>
+  <artifactId>old-name</artifactId>
+  <version>1.0</version>
+  <distributionManagement>
+    <relocation><artifactId>new-name</artifactId></relocation>
+  </distributionManagement>
+</project>

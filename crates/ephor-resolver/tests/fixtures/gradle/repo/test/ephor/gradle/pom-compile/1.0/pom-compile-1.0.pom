@@ -1,0 +1,11 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor.gradle</groupId>
+  <artifactId>pom-compile</artifactId>
+  <version>1.0</version>
+  <dependencies>
+    <dependency><groupId>${project.groupId}</groupId><artifactId>pom-excluded</artifactId><version>1.0</version></dependency>
+    <dependency><groupId>${project.groupId}</groupId><artifactId>pom-deep</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>test.ephor.gradle</groupId><artifactId>gm-api</artifactId><version>0.9</version></dependency>
+  </dependencies>
+</project>

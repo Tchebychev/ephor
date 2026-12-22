@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor</groupId>
+  <artifactId>opt-flags</artifactId>
+  <version>1.0</version>
+  <properties>
+    <t>true</t>
+    <opt.flag>false</opt.flag>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>test.ephor</groupId>
+      <artifactId>leaf</artifactId>
+      <version>1.0</version>
+      <classifier>flag-true</classifier>
+      <optional>${t}</optional>
+    </dependency>
+    <dependency>
+      <groupId>test.ephor</groupId>
+      <artifactId>leaf</artifactId>
+      <version>1.0</version>
+      <classifier>flag-false</classifier>
+      <optional>${opt.flag}</optional>
+    </dependency>
+  </dependencies>
+</project>

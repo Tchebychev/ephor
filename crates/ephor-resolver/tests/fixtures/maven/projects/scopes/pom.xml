@@ -1,0 +1,19 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor.project</groupId>
+  <artifactId>scopes</artifactId>
+  <version>1.0</version>
+  <dependencies>
+    <dependency><groupId>test.ephor</groupId><artifactId>matrix-compile</artifactId><version>1.0</version></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>matrix-runtime</artifactId><version>1.0</version><scope>runtime</scope></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>matrix-provided</artifactId><version>1.0</version><scope>provided</scope></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>matrix-test</artifactId><version>1.0</version><scope>test</scope></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>direct-test</classifier><scope>test</scope></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>optional-lib</artifactId><version>1.0</version></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>optional-direct</artifactId><version>1.0</version><optional>true</optional></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>webapp</artifactId><version>1.0</version><type>war</type></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>invalid-lib</artifactId><version>1.0</version></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>missing</artifactId><version>1.0</version></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>tool</artifactId><version>1.0</version><scope>system</scope><systemPath>${project.basedir}/pom.xml</systemPath></dependency>
+  </dependencies>
+</project>

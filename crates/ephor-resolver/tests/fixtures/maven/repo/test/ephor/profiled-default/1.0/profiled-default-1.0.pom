@@ -1,0 +1,28 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor</groupId>
+  <artifactId>profiled-default</artifactId>
+  <version>1.0</version>
+  <profiles>
+    <profile>
+      <id>lib-default</id>
+      <activation><activeByDefault>true</activeByDefault></activation>
+      <dependencies>
+        <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>pd-default</classifier></dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <id>lib-property</id>
+      <activation><property><name>ephor.fixture.unset</name></property></activation>
+      <dependencies>
+        <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>pd-property</classifier></dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <id>extra</id>
+      <dependencies>
+        <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>pd-extra</classifier></dependency>
+      </dependencies>
+    </profile>
+  </profiles>
+</project>

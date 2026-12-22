@@ -1,0 +1,14 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>test.ephor.reactor</groupId>
+    <artifactId>parent</artifactId>
+    <version>1.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>api</artifactId>
+  <dependencies>
+    <dependency><groupId>${project.groupId}</groupId><artifactId>core</artifactId></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf-a</artifactId><version>1.0</version></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>optional-lib</artifactId><version>1.0</version></dependency>
+  </dependencies>
+</project>

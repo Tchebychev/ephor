@@ -1,0 +1,24 @@
+731979931 test.ephor.project:profiles:jar:1.0
+2082740895 test.ephor:profiled-lib:jar:1.0:compile
+1492980244 test.ephor:leaf:jar:lib-jdk11:1.0:compile
+863661360 test.ephor:profiled-default:jar:1.0:compile
+690070378 test.ephor:leaf:jar:pd-default:1.0:compile
+729005419 test.ephor:leaf:jar:settings-property:1.0:compile
+360528453 test.ephor:leaf:jar:p-property:1.0:compile
+1963906615 test.ephor:leaf:jar:p-jdk:1.0:compile
+1368391951 test.ephor:leaf:jar:p-os:1.0:compile
+1732146867 test.ephor:leaf:jar:p-file:1.0:compile
+468567811 test.ephor:leaf:jar:p-extra:1.0:compile
+416355623 test.ephor:leaf:jar:p-config:1.0:compile
+#
+2082740895 1492980244 compile
+731979931 2082740895 compile
+863661360 690070378 compile
+731979931 863661360 compile
+731979931 729005419 compile
+731979931 360528453 compile
+731979931 1963906615 compile
+731979931 1368391951 compile
+731979931 1732146867 compile
+731979931 468567811 compile
+731979931 416355623 compile

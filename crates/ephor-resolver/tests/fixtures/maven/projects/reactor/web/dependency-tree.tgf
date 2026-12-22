@@ -1,0 +1,18 @@
+1946904104 test.ephor.reactor:web:war:1.0-SNAPSHOT
+670959005 test.ephor.reactor:api:jar:1.0-SNAPSHOT:compile
+1986679541 test.ephor.reactor:core:jar:1.0-SNAPSHOT:compile
+70528019 test.ephor:leaf-a:jar:2.0:compile
+731979931 test.ephor:optional-lib:jar:1.0:compile
+2082740895 test.ephor:leaf:jar:required:1.0:compile
+1492980244 test.ephor.reactor:core:test-jar:tests:1.0-SNAPSHOT:test
+2106390956 test.ephor:leaf-c:jar:1.0:compile
+1594600318 test.ephor:leaf-b:jar:1.0:compile
+#
+670959005 1986679541 compile
+670959005 70528019 compile
+731979931 2082740895 compile
+670959005 731979931 compile
+1946904104 670959005 compile
+1492980244 2106390956 compile
+1946904104 1492980244 test
+1946904104 1594600318 compile

@@ -1,0 +1,20 @@
+1223820621 test.ephor.project:management:jar:1.0
+1262092760 test.ephor:leaf-a:jar:1.0:compile
+1826777478 test.ephor:leaf-c:jar:1.0:runtime
+737335019 test.ephor:managed-lib:jar:1.0:compile
+1835848160 test.ephor:leaf:jar:scope-managed:1.0:runtime
+1990828041 test.ephor:leaf:jar:optional-managed:1.0:compile (optional)
+158882051 test.ephor:excl-mid:jar:1.0:compile
+872452937 test.ephor:leaf-b:jar:2.0:compile
+1063823352 test.ephor:leaf:jar:versioned:2.0:provided
+83554804 test.ephor:leaf:jar:grand:1.0:compile
+#
+1223820621 1262092760 compile
+1223820621 1826777478 runtime
+737335019 1835848160 runtime
+737335019 1990828041 compile
+158882051 872452937 compile
+737335019 158882051 compile
+1223820621 737335019 compile
+1223820621 1063823352 provided
+1223820621 83554804 compile

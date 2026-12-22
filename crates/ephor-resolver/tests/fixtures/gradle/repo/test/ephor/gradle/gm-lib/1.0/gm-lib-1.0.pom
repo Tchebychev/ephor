@@ -1,0 +1,11 @@
+<project>
+  <!-- do_not_remove: published-with-gradle-metadata -->
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor.gradle</groupId>
+  <artifactId>gm-lib</artifactId>
+  <version>1.0</version>
+  <dependencies>
+    <!-- Ignored: the module metadata is authoritative. -->
+    <dependency><groupId>test.ephor.gradle</groupId><artifactId>pom-deep</artifactId><version>1.0</version></dependency>
+  </dependencies>
+</project>

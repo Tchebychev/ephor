@@ -1,0 +1,13 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor</groupId>
+  <artifactId>managed-lib</artifactId>
+  <version>1.0</version>
+  <dependencies>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf-a</artifactId><version>3.0</version></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>scope-managed</classifier></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>optional-managed</classifier></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>excl-mid</artifactId><version>1.0</version></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>managed-test</classifier><scope>test</scope></dependency>
+  </dependencies>
+</project>

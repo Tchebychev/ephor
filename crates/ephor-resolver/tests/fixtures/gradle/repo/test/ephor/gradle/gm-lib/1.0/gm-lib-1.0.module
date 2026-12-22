@@ -1,0 +1,42 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "test.ephor.gradle",
+    "module": "gm-lib",
+    "version": "1.0",
+    "attributes": { "org.gradle.status": "release" }
+  },
+  "variants": [
+    {
+      "name": "apiElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        { "group": "test.ephor.gradle", "module": "gm-api", "version": { "requires": "1.0" } }
+      ]
+    },
+    {
+      "name": "runtimeElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        { "group": "test.ephor.gradle", "module": "gm-api", "version": { "requires": "1.0" } },
+        { "group": "test.ephor.gradle", "module": "gm-runtime", "version": { "requires": "1.0" } }
+      ]
+    },
+    {
+      "name": "javadocElements",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.docstype": "javadoc",
+        "org.gradle.usage": "java-runtime"
+      }
+    }
+  ]
+}

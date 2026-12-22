@@ -1,0 +1,14 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor</groupId>
+  <artifactId>matrix-compile</artifactId>
+  <version>1.0</version>
+  <dependencies>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>cc</classifier></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>cr</classifier><scope>runtime</scope></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>cp</classifier><scope>provided</scope></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>ct</classifier><scope>test</scope></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>shared</classifier></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>direct-test</classifier></dependency>
+  </dependencies>
+</project>

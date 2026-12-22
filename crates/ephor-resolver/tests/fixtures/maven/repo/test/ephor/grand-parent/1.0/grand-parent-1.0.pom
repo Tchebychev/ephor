@@ -1,0 +1,20 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor</groupId>
+  <artifactId>grand-parent</artifactId>
+  <version>1.0</version>
+  <packaging>pom</packaging>
+  <properties>
+    <leaf.version>1.0</leaf.version>
+    <grand.version>1.0</grand.version>
+  </properties>
+  <dependencyManagement>
+    <dependencies>
+      <dependency><groupId>test.ephor</groupId><artifactId>leaf-b</artifactId><version>2.0</version></dependency>
+      <dependency><groupId>test.ephor</groupId><artifactId>leaf-c</artifactId><version>1.0</version><scope>test</scope></dependency>
+    </dependencies>
+  </dependencyManagement>
+  <dependencies>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>${grand.version}</version><classifier>grand</classifier></dependency>
+  </dependencies>
+</project>

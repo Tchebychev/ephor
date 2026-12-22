@@ -1,0 +1,60 @@
+786036472 test.ephor.project:mediation:jar:1.0
+622609024 test.ephor:conflict-deep:jar:1.0:compile
+895812217 test.ephor:conflict-mid:jar:1.0:compile
+1107984450 test.ephor:conflict-near:jar:1.0:compile
+848484634 test.ephor:leaf-a:jar:2.0:compile
+1495382332 test.ephor:order-first:jar:1.0:compile
+263103706 test.ephor:leaf-b:jar:1.0:compile
+430976509 test.ephor:order-second:jar:1.0:compile
+1036938712 test.ephor:excl-root:jar:1.0:compile
+1777519364 test.ephor:excl-mid:jar:1.0:compile
+327170708 test.ephor:leaf:jar:x1:1.0:compile
+189215452 test.ephor:excl-group:jar:1.0:compile
+1160326849 test.ephor:excl-group-mid:jar:1.0:compile
+981231499 test.ephor:leaf:jar:x2:1.0:compile
+683327178 test.ephor:excl-all:jar:1.0:compile
+450476243 test.ephor:excl-any:jar:1.0:compile
+378196591 test.ephor:leaf:jar:x4:1.0:compile
+1335082762 test.ephor:cycle-a:jar:1.0:compile
+841090268 test.ephor:cycle-b:jar:1.0:compile
+1701461355 test.ephor:leaf:jar:cycle:1.0:compile
+632521219 test.ephor:new-lib:jar:1.0:compile
+2005537360 test.ephor:leaf:jar:relocated:1.0:compile
+1437396121 test.ephor:moved:jar:2.0:compile
+1629032994 test.ephor:leaf:jar:moved:1.0:compile
+1484994456 test.ephor:snap:jar:1.0-SNAPSHOT:compile
+2134681162 test.ephor:leaf:jar:snapshot:1.0:compile
+1296450832 test.ephor:leaf-c:test-jar:tests:1.0:compile
+1692915352 test.ephor:leaf-c:ejb-client:client:1.0:compile
+622396011 test.ephor:leaf-c:java-source:sources:1.0:compile
+1066270324 test.ephor:leaf-c:jar:custom:1.0:compile
+#
+622609024 895812217 compile
+786036472 622609024 compile
+1107984450 848484634 compile
+786036472 1107984450 compile
+1495382332 263103706 compile
+786036472 1495382332 compile
+786036472 430976509 compile
+1777519364 327170708 compile
+1036938712 1777519364 compile
+786036472 1036938712 compile
+1160326849 981231499 compile
+189215452 1160326849 compile
+786036472 189215452 compile
+786036472 683327178 compile
+450476243 378196591 compile
+786036472 450476243 compile
+841090268 1701461355 compile
+1335082762 841090268 compile
+786036472 1335082762 compile
+632521219 2005537360 compile
+786036472 632521219 compile
+1437396121 1629032994 compile
+786036472 1437396121 compile
+1484994456 2134681162 compile
+786036472 1484994456 compile
+786036472 1296450832 compile
+786036472 1692915352 compile
+786036472 622396011 compile
+786036472 1066270324 compile

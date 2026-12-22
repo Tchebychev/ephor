@@ -1,0 +1,10 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor</groupId>
+  <artifactId>excl-group-mid</artifactId>
+  <version>1.0</version>
+  <dependencies>
+    <dependency><groupId>test.ephor.other</groupId><artifactId>thing</artifactId><version>1.0</version></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>x2</classifier></dependency>
+  </dependencies>
+</project>

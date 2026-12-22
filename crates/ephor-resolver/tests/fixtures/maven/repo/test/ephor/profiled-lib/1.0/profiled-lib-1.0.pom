@@ -1,0 +1,29 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor</groupId>
+  <artifactId>profiled-lib</artifactId>
+  <version>1.0</version>
+  <profiles>
+    <profile>
+      <id>modern-jdk</id>
+      <activation><jdk>[11,)</jdk></activation>
+      <dependencies>
+        <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>lib-jdk11</classifier></dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <id>old-jdk</id>
+      <activation><jdk>1.8</jdk></activation>
+      <dependencies>
+        <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>lib-jdk8</classifier></dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <id>lib-default</id>
+      <activation><activeByDefault>true</activeByDefault></activation>
+      <dependencies>
+        <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>lib-default</classifier></dependency>
+      </dependencies>
+    </profile>
+  </profiles>
+</project>

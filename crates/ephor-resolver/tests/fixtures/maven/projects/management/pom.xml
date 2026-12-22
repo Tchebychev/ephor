@@ -1,0 +1,31 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>test.ephor</groupId>
+    <artifactId>mid-parent</artifactId>
+    <version>1.0</version>
+    <relativePath/>
+  </parent>
+  <groupId>test.ephor.project</groupId>
+  <artifactId>management</artifactId>
+  <version>1.0</version>
+  <dependencyManagement>
+    <dependencies>
+      <dependency><groupId>test.ephor</groupId><artifactId>bom-one</artifactId><version>1.0</version><type>pom</type><scope>import</scope></dependency>
+      <dependency><groupId>test.ephor</groupId><artifactId>bom-nested</artifactId><version>1.0</version><type>pom</type><scope>import</scope></dependency>
+      <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>scope-managed</classifier><scope>runtime</scope></dependency>
+      <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>optional-managed</classifier><optional>true</optional></dependency>
+      <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>managed-test</classifier><scope>compile</scope></dependency>
+      <dependency>
+        <groupId>test.ephor</groupId><artifactId>excl-mid</artifactId><version>1.0</version>
+        <exclusions><exclusion><groupId>test.ephor</groupId><artifactId>leaf</artifactId></exclusion></exclusions>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+  <dependencies>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf-a</artifactId></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf-c</artifactId></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>managed-lib</artifactId><version>1.0</version></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>${leaf.version}</version><classifier>versioned</classifier><scope>provided</scope></dependency>
+  </dependencies>
+</project>

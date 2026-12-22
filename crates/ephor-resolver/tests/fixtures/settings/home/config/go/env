@@ -1,0 +1,2 @@
+GOPRIVATE=*.corp.test,github.com/acme/*
+GOFLAGS=-mod=mod

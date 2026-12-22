@@ -1,0 +1,11 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor</groupId>
+  <artifactId>old-lib</artifactId>
+  <version>1.0</version>
+  <distributionManagement>
+    <relocation>
+      <artifactId>new-lib</artifactId>
+    </relocation>
+  </distributionManagement>
+</project>
