@@ -1,0 +1,301 @@
+name: Server E2E, Helm & Air-Gapped OCI
+
+on:
+  push:
+    branches: [main, feat/ephor-server]
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+      - "LICENSE"
+  pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+      - "LICENSE"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  postgres-integration:
+    name: Server & CLI Upload Integration (PostgreSQL 16)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+    env:
+      EPHOR_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
+      EPHOR_REQUIRE_POSTGRES: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: server-pg-e2e-${{ hashFiles('Cargo.toml') }}
+
+      - name: Run ephor-server PostgreSQL integration suite
+        run: cargo test -p ephor-server
+
+      - name: Run ephor CLI upload/push end-to-end suite
+        run: cargo test -p ephor-cli --test upload_push_e2e
+
+  web-spa-e2e:
+    name: Web Console SPA & Playwright E2E (PostgreSQL 16)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+    env:
+      EPHOR_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
+      EPHOR_REQUIRE_POSTGRES: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: server-web-e2e-${{ hashFiles('Cargo.toml') }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build ephor-server binary for Playwright E2E harness
+        run: cargo build -p ephor-server --bin ephor-server
+
+      - name: Install web dependencies, typecheck, and build SPA
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run build
+
+      - name: Install Playwright Chromium
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E suite against live ephor-server + PostgreSQL
+        working-directory: web
+        run: npm run test:e2e
+
+  helm-and-oci-airgapped:
+    name: Helm Chart (HA / Standalone / Air-Gapped) & Isolated OCI Server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+
+      - name: Lint official ephor-server Helm chart
+        run: helm lint charts/ephor-server
+
+      - name: Validate Helm template manifests (HA, standalone, and air-gapped)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 - <<'PY'
+          import subprocess
+          import yaml
+
+          def render(extra_args):
+              cmd = ["helm", "template", "ephor", "charts/ephor-server"] + extra_args
+              res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+              docs = [d for d in yaml.safe_load_all(res.stdout) if d is not None]
+              return docs, res.stdout
+
+          def assert_strict_security(docs, mode_name):
+              workloads = [d for d in docs if d.get("kind") in ("Deployment", "Job")]
+              assert workloads, f"{mode_name}: expected >=1 Deployment/Job"
+              for w in workloads:
+                  name = w["metadata"]["name"]
+                  pod_spec = w["spec"]["template"]["spec"]
+                  psc = pod_spec.get("securityContext", {})
+                  assert psc.get("runAsNonRoot") is True, f"{mode_name}/{name}: pod runAsNonRoot != true"
+                  assert psc.get("seccompProfile", {}).get("type") == "RuntimeDefault", f"{mode_name}/{name}: pod seccompProfile != RuntimeDefault"
+                  for c in pod_spec.get("containers", []):
+                      sc = c.get("securityContext", {})
+                      assert sc.get("runAsNonRoot") is True, f"{mode_name}/{name}/{c['name']}: runAsNonRoot != true"
+                      assert sc.get("readOnlyRootFilesystem") is True, f"{mode_name}/{name}/{c['name']}: readOnlyRootFilesystem != true"
+                      assert sc.get("allowPrivilegeEscalation") is False, f"{mode_name}/{name}/{c['name']}: allowPrivilegeEscalation != false"
+                      assert sc.get("capabilities", {}).get("drop") == ["ALL"], f"{mode_name}/{name}/{c['name']}: capabilities.drop != ['ALL']"
+                      assert sc.get("seccompProfile", {}).get("type") == "RuntimeDefault", f"{mode_name}/{name}/{c['name']}: seccompProfile != RuntimeDefault"
+
+          # 1. HA default mode
+          ha_docs, _ = render([])
+          assert_strict_security(ha_docs, "ha-default")
+          ha_kinds = {(d["kind"], d["metadata"]["name"]) for d in ha_docs}
+          for expected in [
+              ("Deployment", "ephor-ephor-server-api"),
+              ("Deployment", "ephor-ephor-server-worker"),
+              ("HorizontalPodAutoscaler", "ephor-ephor-server-api"),
+              ("PodDisruptionBudget", "ephor-ephor-server-api"),
+              ("PodDisruptionBudget", "ephor-ephor-server-worker"),
+              ("Job", "ephor-ephor-server-migrate"),
+              ("Service", "ephor-ephor-server"),
+              ("Service", "ephor-ephor-server-metrics"),
+          ]:
+              assert expected in ha_kinds, f"HA missing {expected}"
+          api_svc = next(d for d in ha_docs if d["kind"] == "Service" and d["metadata"]["name"] == "ephor-ephor-server")
+          assert all(p["port"] != 9090 for p in api_svc["spec"]["ports"]), "Public API Service must never expose :9090"
+          migrate_job = next(d for d in ha_docs if d["kind"] == "Job" and d["metadata"]["name"] == "ephor-ephor-server-migrate")
+          assert migrate_job["metadata"]["annotations"]["helm.sh/hook"] == "post-install,pre-upgrade"
+
+          # 2. Standalone + devBundled PostgreSQL (+ NetworkPolicy)
+          st_docs, _ = render(["--set", "mode=standalone", "--set", "postgresql.devBundled.enabled=true", "--set", "networkPolicy.enabled=true"])
+          assert_strict_security(st_docs, "standalone-dev")
+          st_kinds = {(d["kind"], d["metadata"]["name"]) for d in st_docs}
+          assert ("Deployment", "ephor-ephor-server") in st_kinds
+          assert ("Deployment", "ephor-ephor-server-postgresql") in st_kinds
+          assert ("Deployment", "ephor-ephor-server-api") not in st_kinds
+          assert ("Deployment", "ephor-ephor-server-worker") not in st_kinds
+          assert ("Job", "ephor-ephor-server-migrate") not in st_kinds, "job-migrate must not render when devBundled=true"
+          pg_np = next(d for d in st_docs if d["kind"] == "NetworkPolicy" and d["metadata"]["name"] == "ephor-ephor-server-postgresql-dev")
+          assert pg_np["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/component"] == "postgresql-dev"
+          assert any(p["port"] == 5432 and p["protocol"] == "TCP" for rule in pg_np["spec"]["ingress"] for p in rule["ports"])
+
+          # 3. Air-gapped enterprise mode
+          ag_docs, ag_raw = render([
+              "--set", "global.imageRegistry=registry.internal:5000",
+              "--set", "imagePullSecrets[0].name=regcred",
+              "--set", "secrets.existingSecret=ephor-external-secrets",
+              "--set", "extraCaCerts.configMapName=corp-root-ca",
+              "--set", "ingress.enabled=true",
+              "--set", "gatewayApi.enabled=true",
+              "--set", "gatewayApi.hostnames[0]=ephor.corp.local",
+              "--set", "networkPolicy.enabled=true",
+              "--set", "metrics.serviceMonitor.enabled=true",
+          ])
+          assert_strict_security(ag_docs, "air-gapped")
+          assert "ghcr.io" not in ag_raw, "Air-gapped render must not reference ghcr.io"
+          ag_kind_types = {d["kind"] for d in ag_docs}
+          for expected in ("Ingress", "HTTPRoute", "NetworkPolicy", "ServiceMonitor"):
+              assert expected in ag_kind_types, f"Air-gapped render missing {expected}"
+          for w in [d for d in ag_docs if d["kind"] in ("Deployment", "Job")]:
+              ps = w["spec"]["template"]["spec"]
+              assert ps.get("imagePullSecrets") == [{"name": "regcred"}]
+              assert any(v["name"] == "extra-ca-certs" and v["configMap"]["name"] == "corp-root-ca" for v in ps.get("volumes", []))
+              c = ps["containers"][0]
+              assert c["image"].startswith("registry.internal:5000/tchebychev/ephor-server:")
+              env_map = {e["name"]: e.get("value") for e in c["env"]}
+              assert env_map.get("EPHOR_EXTRA_CA_CERTS") == "/etc/ephor/certs/ca-certificates.crt"
+              if w["kind"] == "Deployment":
+                  enc_keys = next((e for e in c["env"] if e["name"] == "EPHOR_ENCRYPTION_KEYS"), None)
+                  assert enc_keys is not None, "EPHOR_ENCRYPTION_KEYS must be wired for zero-downtime key rotation"
+                  ref = enc_keys["valueFrom"]["secretKeyRef"]
+                  assert ref["name"] == "ephor-external-secrets"
+                  assert ref["key"] == "EPHOR_ENCRYPTION_KEYS"
+                  assert ref["optional"] is True
+
+          print("All Helm HA, standalone, and air-gapped structural checks PASSED.")
+          PY
+
+      - name: Build hardened multi-stage OCI server image
+        run: docker build -f packaging/docker/Dockerfile.server -t ephor-server:e2e .
+
+      - name: Verify non-root read-only CLI execution under --network=none
+        run: |
+          set -euo pipefail
+          docker run --rm --network=none --read-only --cap-drop=ALL \
+            --security-opt=no-new-privileges \
+            ephor-server:e2e openapi | python3 -c 'import json, sys; d = json.load(sys.stdin); assert d["openapi"].startswith("3.1."); assert "/api/v1/organizations/{org}/retention" in d["paths"]; print("Offline OpenAPI 3.1 check OK")'
+
+      - name: Verify air-gapped runtime startup, /healthz, SPA, and internal :9090/metrics on --internal network
+        run: |
+          set -euo pipefail
+          docker network create --internal ephor-airgap-net
+
+          docker run -d --name ephor-e2e-pg --network ephor-airgap-net \
+            -e POSTGRES_USER=ephor \
+            -e POSTGRES_HOST_AUTH_METHOD=trust \
+            -e POSTGRES_DB=ephor \
+            postgres:16-alpine
+
+          for i in $(seq 1 30); do
+            if docker exec ephor-e2e-pg pg_isready -U ephor -d ephor >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          docker run -d --name ephor-e2e-srv --network ephor-airgap-net \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges \
+            -e DATABASE_URL=postgres://ephor@ephor-e2e-pg:5432/ephor \
+            -e EPHOR_SESSION_COOKIE_SECURE=false \
+            ephor-server:e2e serve --role all --auto-migrate
+
+          # Probe exclusively from inside the isolated --internal Docker network (zero internet egress).
+          docker run --rm --network ephor-airgap-net curlimages/curl:8.12.1 sh -eu -c '
+            for i in $(seq 1 30); do
+              if curl -fsS http://ephor-e2e-srv:8080/readyz >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+
+            HEALTH=$(curl -fsS http://ephor-e2e-srv:8080/healthz)
+            echo "healthz: ${HEALTH}"
+            echo "${HEALTH}" | grep -q "\"status\":\"ok\""
+
+            READY=$(curl -fsS http://ephor-e2e-srv:8080/readyz)
+            echo "readyz: ${READY}"
+            echo "${READY}" | grep -q "\"database\":\"ok\""
+
+            SPA_HTML=$(curl -fsS http://ephor-e2e-srv:8080/)
+            echo "${SPA_HTML}" | grep -qi "<!doctype html>"
+            if echo "${SPA_HTML}" | grep -Eq "https?://"; then
+              echo "ERROR: external URL found in embedded SPA index.html" >&2
+              exit 1
+            fi
+
+            PUBLIC_METRICS=$(curl -sS http://ephor-e2e-srv:8080/metrics)
+            if echo "${PUBLIC_METRICS}" | grep -q "ephor_http_requests_total"; then
+              echo "ERROR: Prometheus metrics exposed on public :8080 port!" >&2
+              exit 1
+            fi
+
+            INTERNAL_METRICS=$(curl -fsS http://ephor-e2e-srv:9090/metrics)
+            echo "${INTERNAL_METRICS}" | grep -q "ephor_http_requests_total"
+            echo "${INTERNAL_METRICS}" | grep -q "ephor_db_pool_connections"
+            echo "${INTERNAL_METRICS}" | grep -q "ephor_jobs_pending"
+            echo "Air-gapped container runtime verification PASSED."
+          '
+
+      - name: Clean up isolated Docker test containers and network
+        if: always()
+        run: |
+          docker rm -f ephor-e2e-srv ephor-e2e-pg >/dev/null 2>&1 || true
+          docker network rm ephor-airgap-net >/dev/null 2>&1 || true

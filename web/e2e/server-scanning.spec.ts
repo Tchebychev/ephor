@@ -1,0 +1,230 @@
+import { generateKeyPairSync } from "node:crypto";
+import { expect, test, type Page } from "@playwright/test";
+
+import { startE2eServer, type E2eServerContext } from "./helpers/server-harness";
+
+let server: E2eServerContext;
+
+test.beforeAll(async () => {
+  server = await startE2eServer();
+});
+
+test.afterAll(async () => {
+  await server?.stop();
+});
+
+async function login(page: Page, path: string, email: string, password: string) {
+  await page.goto(`${server.baseUrl}${path}`);
+  await page.getByTestId("login-email-input").fill(email);
+  await page.getByTestId("login-password-input").fill(password);
+  await page.getByTestId("login-submit-btn").click();
+}
+
+test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, cron ScanSchedule preview/CRUD & RBAC", async ({
+  page,
+}) => {
+  // 1. Login as Admin, configure a GitHub installation with server_scan_enabled = true via API,
+  //    and mock remote repo browse so guided import UI shows the initial-scan checkbox.
+  await login(page, "/admin/github", server.adminEmail, server.adminPassword);
+  await expect(page.getByTestId("admin-page")).toBeVisible();
+
+  const { privateKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: "pkcs1", format: "pem" },
+    publicKeyEncoding: { type: "spki", format: "pem" },
+  });
+
+  // Fetch CSRF from /api/v1/auth/me cookie-authed request context via page.evaluate.
+  const inst = await page.evaluate(
+    async ({ orgSlug, pem }) => {
+      const meResp = await fetch("/api/v1/auth/me", { credentials: "include" });
+      const me = (await meResp.json()) as { csrf_token: string };
+      const resp = await fetch(`/api/v1/organizations/${orgSlug}/integrations/github`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": me.csrf_token,
+        },
+        body: JSON.stringify({
+          name: "E2E Server Scan App",
+          app_id: 9001,
+          installation_id: 9002,
+          api_base_url: "https://api.github.com",
+          private_key_pem: pem,
+          oidc_audience: window.location.origin,
+          server_scan_enabled: true,
+          verify_connection: false,
+        }),
+      });
+      if (!resp.ok) throw new Error(`Create installation failed: ${resp.status}`);
+      return (await resp.json()) as { id: string };
+    },
+    { orgSlug: server.orgSlug, pem: privateKey },
+  );
+
+  await page.route(
+    new RegExp(`/integrations/github/${inst.id}/repositories$`),
+    (route) =>
+      route.fulfill({
+        json: [
+          {
+            repository_id: 55101,
+            repository_owner_id: 77,
+            full_name: "acme/payments-api",
+            name: "payments-api",
+            owner_login: "acme",
+            default_branch: "main",
+            private: true,
+            html_url: "https://github.com/acme/payments-api",
+            already_imported: false,
+            linked_project_slug: null,
+          },
+        ],
+      }),
+  );
+
+  await page.reload();
+  await expect(page.getByTestId(`gh-server-scan-badge-${inst.id}`)).toContainText(
+    "Analyse serveur active",
+  );
+  const browseProjectsButton = page.getByTestId(`open-github-projects-${inst.id}`);
+  await expect(browseProjectsButton).toHaveText("Parcourir les projets");
+  await browseProjectsButton.click();
+  await expect(page.getByTestId("github-project-import-dialog")).toBeVisible();
+  const initialScanCheckbox = page.getByTestId("gh-import-initial-scan");
+  await expect(initialScanCheckbox).toBeVisible();
+  await expect(initialScanCheckbox).toBeChecked();
+
+  // Import the repo with initial scan enabled -> creates project + initial queued ScanJob.
+  const importCard = page.getByTestId("gh-repo-import-card");
+  await expect(importCard.locator('input[aria-label^="Slug Ephor"]')).toHaveCount(0);
+  await importCard.locator('tbody input[type="checkbox"]').first().check();
+  const importDone = page.waitForResponse(
+    (res) =>
+      res.url().endsWith(`/integrations/github/${inst.id}/import`) &&
+      res.request().method() === "POST",
+  );
+  await page.getByTestId("gh-import-selected-btn").click();
+  const importResp = await importDone;
+  expect(importResp.status()).toBe(201);
+  expect(importResp.request().postDataJSON()).toMatchObject({ trigger_initial_scan: true });
+  const importJson = (await importResp.json()) as {
+    imported: Array<{ project_slug: string }>;
+    scan_job_ids: string[];
+  };
+  expect(importJson.scan_job_ids.length).toBe(1);
+  expect(importJson.imported[0].project_slug).toBe("payments-api-2");
+  const initJobId = importJson.scan_job_ids[0];
+
+  // 2. Navigate to the imported project's workbench -> verify ScanJobs panel, cancel initial job,
+  //    then trigger a manual ScanJob with custom pillars.
+  await page.goto(`${server.baseUrl}/?project=payments-api-2`);
+  await expect(page.getByTestId("project-scan-jobs-panel")).toBeVisible();
+  await page.getByTestId("toggle-scan-jobs-btn").click();
+
+  const initialRow = page.getByTestId(`scan-job-row-${initJobId}`);
+  await expect(initialRow).toBeVisible();
+  await expect(initialRow).toContainText("Import");
+  await expect(initialRow).toContainText("En file");
+  const scanJobBranchSelector = page.getByTestId("scan-job-ref-name-input");
+  expect(await scanJobBranchSelector.evaluate((element) => element.tagName)).toBe("SELECT");
+  await expect(scanJobBranchSelector).toHaveValue("main");
+
+  // Cancel via ConfirmDialog.
+  const cancelScanJobButton = page.getByTestId(`cancel-scan-job-${initJobId}`);
+  await expect(cancelScanJobButton.locator("svg")).toHaveClass(/lucide-x/);
+  await cancelScanJobButton.click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toBeVisible();
+  await dialog.getByTestId("confirm-dialog-confirm").click();
+  await expect(initialRow).toContainText("Annulé");
+
+  // Trigger manual ScanJob with SAST + Secrets only on tag `v1.0.0`.
+  await page.getByTestId("scan-job-ref-kind-select").selectOption("tag");
+  await page.getByTestId("scan-job-ref-name-input").fill("v1.0.0");
+  await page.getByTestId("scan-job-pillar-sca").uncheck();
+  const triggerDone = page.waitForResponse(
+    (res) =>
+      res.url().endsWith("/projects/payments-api-2/scan-jobs") &&
+      res.request().method() === "POST",
+  );
+  await page.getByTestId("scan-job-submit-btn").click();
+  const triggerResp = await triggerDone;
+  expect(triggerResp.status()).toBe(202);
+  expect(triggerResp.request().postDataJSON()).toMatchObject({
+    ref_kind: "tag",
+    ref_name: "v1.0.0",
+    pillars: ["sast", "secrets"],
+  });
+
+  // 3. Switch to Planifications (Cron) tab -> verify default UTC, test < 1h validation, preview, CRUD (incl. edit + pillars) & delete confirm.
+  await page.getByTestId("project-scan-schedules-tab").click();
+  await expect(page.getByTestId("create-scan-schedule-form")).toBeVisible();
+  await expect(page.getByTestId("schedule-timezone-input")).toHaveValue("UTC");
+
+  await page.getByTestId("schedule-cron-input").fill("*/5 * * * *");
+  await page.getByTestId("schedule-preview-btn").click();
+  await expect(page.getByTestId("schedule-feedback")).toContainText("1 heure");
+
+  await page.getByTestId("cron-preset-0___6______").click();
+  await expect(page.getByTestId("schedule-cron-input")).toHaveValue("0 */6 * * *");
+  await page.getByTestId("schedule-preview-btn").click();
+  await expect(page.getByTestId("schedule-preview-list")).toBeVisible();
+
+  const createSched = page.waitForResponse(
+    (res) =>
+      res.url().endsWith("/projects/payments-api-2/scan-schedules") &&
+      res.request().method() === "POST",
+  );
+  await page.getByTestId("schedule-create-btn").click();
+  const createdSchedResp = await createSched;
+  expect(createdSchedResp.status()).toBe(201);
+  const sched = (await createdSchedResp.json()) as { id: string };
+
+  const schedRow = page.getByTestId(`scan-schedule-row-${sched.id}`);
+  await expect(schedRow).toContainText("0 */6 * * *");
+  await expect(schedRow).toContainText("UTC");
+  await expect(schedRow).toContainText("Active");
+
+  // Edit schedule: update cron, timezone, and pillars (disable SCA).
+  await page.getByTestId(`edit-schedule-${sched.id}`).click();
+  await page.getByTestId("schedule-cron-input").fill("0 4 * * *");
+  await page.getByTestId("schedule-timezone-input").fill("Europe/Paris");
+  await page.getByTestId("schedule-pillar-sca").uncheck();
+  const updateSched = page.waitForResponse(
+    (res) =>
+      res.url().endsWith(`/projects/payments-api-2/scan-schedules/${sched.id}`) &&
+      res.request().method() === "PUT",
+  );
+  await page.getByTestId("schedule-save-btn").click();
+  const updatedSchedResp = await updateSched;
+  expect(updatedSchedResp.status()).toBe(200);
+  await expect(schedRow).toContainText("0 4 * * *");
+  await expect(schedRow).toContainText("Europe/Paris");
+  await expect(schedRow).toContainText("sast, secrets");
+
+  await page.getByTestId(`toggle-schedule-${sched.id}`).click();
+  await expect(schedRow).toContainText("En pause");
+
+  // 4. Verify Developer RBAC in a separate browser context: sees schedules read-only, no create/delete form.
+  const devContext = await page.context().browser()!.newContext();
+  const devPage = await devContext.newPage();
+  try {
+    await login(devPage, "/?project=payments-api-2", server.devEmail, server.devPassword);
+    await expect(devPage.getByTestId("project-scan-jobs-panel")).toBeVisible();
+    await devPage.getByTestId("toggle-scan-jobs-btn").click();
+    await expect(devPage.getByTestId("trigger-server-scan-btn")).toBeVisible();
+    await devPage.getByTestId("project-scan-schedules-tab").click();
+    await expect(devPage.getByTestId(`scan-schedule-row-${sched.id}`)).toBeVisible();
+    await expect(devPage.getByTestId("create-scan-schedule-form")).toHaveCount(0);
+  } finally {
+    await devContext.close();
+  }
+
+  // Delete schedule with ConfirmDialog as Admin.
+  await page.getByTestId(`delete-schedule-${sched.id}`).click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByTestId("confirm-dialog-confirm").click();
+  await expect(schedRow).toHaveCount(0);
+});

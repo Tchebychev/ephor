@@ -1,0 +1,129 @@
+{{- if .Values.scanner.enabled -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ephor-server.fullname" . }}-scanner
+  labels:
+    {{- include "ephor-server.labels" . | nindent 4 }}
+    app.kubernetes.io/component: scanner
+spec:
+  replicas: {{ .Values.scanner.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "ephor-server.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: scanner
+  template:
+    metadata:
+      {{- with .Values.scanner.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "ephor-server.labels" . | nindent 8 }}
+        app.kubernetes.io/component: scanner
+        ephor.io/metrics: "true"
+        {{- with .Values.scanner.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "ephor-server.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+      {{- include "ephor-server.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: 120
+      containers:
+        - name: ephor-scanner
+          image: {{ include "ephor-server.scannerImage" . | quote }}
+          imagePullPolicy: {{ .Values.scanner.image.pullPolicy }}
+          args:
+            - serve
+            - --role
+            - scanner
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          {{- if .Values.metrics.enabled }}
+          ports:
+            - name: http-metrics
+              containerPort: {{ .Values.metrics.port }}
+              protocol: TCP
+          {{- end }}
+          env:
+            {{- include "ephor-server.commonEnv" . | nindent 12 }}
+            - name: TMPDIR
+              value: "/tmp/ephor-scans"
+            - name: EPHOR_SCANNER_CONCURRENCY
+              value: {{ printf "%.0f" (float64 .Values.scanner.concurrency) | quote }}
+            - name: EPHOR_SCANNER_TIMEOUT_SECS
+              value: {{ printf "%.0f" (float64 .Values.scanner.timeoutSecs) | quote }}
+            - name: EPHOR_SCANNER_MAX_WORKSPACE_BYTES
+              value: {{ printf "%.0f" (float64 .Values.scanner.maxWorkspaceBytes) | quote }}
+            - name: EPHOR_SCANNER_WORK_DIR
+              value: "/tmp/ephor-scans"
+            {{- if .Values.scanner.osvSyncIntervalSecs }}
+            - name: EPHOR_SCANNER_OSV_SYNC_INTERVAL_SECS
+              value: {{ printf "%.0f" (float64 .Values.scanner.osvSyncIntervalSecs) | quote }}
+            {{- end }}
+            {{- with .Values.scanner.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.scanner.resources | nindent 12 }}
+          volumeMounts:
+            - name: scan-workspace
+              mountPath: /tmp/ephor-scans
+            {{- if .Values.scanner.osvDb.existingClaim }}
+            - name: osv-db
+              mountPath: /opt/ephor/cache/osv-db
+              readOnly: {{ .Values.scanner.osvDb.readOnly }}
+            {{- end }}
+            {{- if include "ephor-server.hasExtraCaCerts" . }}
+            - name: extra-ca-certs
+              mountPath: {{ .Values.extraCaCerts.mountPath | quote }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: scan-workspace
+          emptyDir:
+            sizeLimit: {{ .Values.scanner.workDir.sizeLimit | default "4Gi" }}
+        {{- if .Values.scanner.osvDb.existingClaim }}
+        - name: osv-db
+          persistentVolumeClaim:
+            claimName: {{ .Values.scanner.osvDb.existingClaim | quote }}
+            readOnly: {{ .Values.scanner.osvDb.readOnly }}
+        {{- end }}
+        {{- if include "ephor-server.hasExtraCaCerts" . }}
+        - name: extra-ca-certs
+          {{- if .Values.extraCaCerts.configMapName }}
+          configMap:
+            name: {{ .Values.extraCaCerts.configMapName | quote }}
+          {{- else if .Values.extraCaCerts.secretName }}
+          secret:
+            secretName: {{ .Values.extraCaCerts.secretName | quote }}
+          {{- end }}
+        {{- end }}
+      {{- if .Values.scanner.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- range .Values.scanner.topologySpreadConstraints }}
+        - maxSkew: {{ .maxSkew }}
+          topologyKey: {{ .topologyKey | quote }}
+          whenUnsatisfiable: {{ .whenUnsatisfiable | quote }}
+          labelSelector:
+            matchLabels:
+              {{- include "ephor-server.selectorLabels" $ | nindent 14 }}
+              app.kubernetes.io/component: scanner
+        {{- end }}
+      {{- end }}
+      {{- with .Values.scanner.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.scanner.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.scanner.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

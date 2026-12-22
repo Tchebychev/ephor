@@ -63,7 +63,12 @@ impl OsvAdapter {
         }
     }
 
-    fn run_osv_scan(&self, scan_root: &Path, offline: bool) -> Result<Vec<Finding>, EngineError> {
+    fn run_osv_scan(
+        &self,
+        scan_root: &Path,
+        offline: bool,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Vec<Finding>, EngineError> {
         let mut cmd = Command::new(&self.binary);
         cmd.arg("scan")
             .arg("source")
@@ -83,15 +88,7 @@ impl OsvAdapter {
 
         cmd.arg(scan_root);
 
-        let output = cmd.output().map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                EngineError::MissingBinary {
-                    binary: self.binary.display().to_string(),
-                }
-            } else {
-                EngineError::ExecutionFailed(err.to_string())
-            }
-        })?;
+        let output = crate::process::run_cancellable_output(&mut cmd, &self.binary, cancel)?;
 
         let code = output.status.code().unwrap_or(2);
         if code == 128 {
@@ -116,6 +113,7 @@ impl OsvAdapter {
         offline: bool,
         scope: &DiffScope,
         current: Vec<Finding>,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Vec<Finding>, EngineError> {
         let scoped = retain_changed_lockfiles(current, &scope.changed_lockfiles);
         if scoped.is_empty() {
@@ -136,7 +134,7 @@ impl OsvAdapter {
             return Ok(scoped);
         }
 
-        let base_findings = self.run_osv_scan(base_dir.path(), offline)?;
+        let base_findings = self.run_osv_scan(base_dir.path(), offline, cancel)?;
         Ok(filter_new_sca_findings(scoped, &base_findings))
     }
 }
@@ -160,6 +158,14 @@ impl Scanner for OsvAdapter {
     }
 
     fn scan(&self, request: &ScanRequest) -> Result<Vec<Finding>, EngineError> {
+        self.scan_cancellable(request, None)
+    }
+
+    fn scan_cancellable(
+        &self,
+        request: &ScanRequest,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Vec<Finding>, EngineError> {
         let diff_scope = if matches!(request.mode, ScanMode::Diff { .. } | ScanMode::Staged) {
             let scope = request.diff_scope.as_ref();
             let changed = scope.is_some_and(|s| s.lockfiles_changed);
@@ -178,12 +184,18 @@ impl Scanner for OsvAdapter {
             return Err(EngineError::ExecutionFailed(reason));
         }
 
-        let current_findings = self.run_osv_scan(&request.target, request.offline)?;
+        let current_findings = self.run_osv_scan(&request.target, request.offline, cancel)?;
         let Some(scope) = diff_scope else {
             return Ok(current_findings);
         };
 
-        self.filter_diff_findings(&request.target, request.offline, scope, current_findings)
+        self.filter_diff_findings(
+            &request.target,
+            request.offline,
+            scope,
+            current_findings,
+            cancel,
+        )
     }
 }
 

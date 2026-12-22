@@ -144,6 +144,21 @@ pub fn write_relative_file(root: &Path, rel: &str, content: &str) {
     fs::write(&full, content).expect("write fixture file");
 }
 
+pub(crate) fn copy_source_tree(source: &Path, destination: &Path) {
+    fs::create_dir_all(destination).expect("create isolated source directory");
+    for entry in fs::read_dir(source).expect("read source directory") {
+        let entry = entry.expect("read source entry");
+        let source_path = entry.path();
+        let destination_path = destination.join(entry.file_name());
+        let file_type = entry.file_type().expect("inspect source entry");
+        if file_type.is_dir() {
+            copy_source_tree(&source_path, &destination_path);
+        } else if file_type.is_file() {
+            fs::copy(&source_path, &destination_path).expect("copy source file");
+        }
+    }
+}
+
 pub(crate) fn run_git(repo: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .current_dir(repo)
@@ -585,8 +600,10 @@ fn real_gitleaks_self_scans_workspace_crates_with_zero_false_positives() {
         return;
     }
 
-    let crates_dir = workspace_root().join("crates");
-    let output = run_ephor_secrets_scan(&crates_dir, "json", &[]);
+    let source_snapshot = TempDirGuard::new("ephor-gitleaks-source-self-scan");
+    let isolated_crates_dir = source_snapshot.path().join("crates");
+    copy_source_tree(&workspace_root().join("crates"), &isolated_crates_dir);
+    let output = run_ephor_secrets_scan(&isolated_crates_dir, "json", &[]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(

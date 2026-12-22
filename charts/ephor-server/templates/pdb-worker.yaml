@@ -1,0 +1,15 @@
+{{- if and (eq .Values.mode "ha") .Values.worker.podDisruptionBudget.enabled -}}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "ephor-server.fullname" . }}-worker
+  labels:
+    {{- include "ephor-server.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  minAvailable: {{ .Values.worker.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "ephor-server.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+{{- end }}

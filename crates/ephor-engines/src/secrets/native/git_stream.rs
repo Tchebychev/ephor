@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ephor_core::exclude::ExcludeMatcher;
 use ephor_core::fingerprint::normalize_path;
@@ -26,6 +27,18 @@ pub trait GitHistoryBackend: Send + Sync + std::fmt::Debug {
         target: &Path,
         excludes: &ExcludeMatcher,
     ) -> Result<Vec<Finding>, EngineError>;
+
+    /// Variant of [`GitHistoryBackend::scan_full_history`] that terminates `git` promptly when
+    /// `cancel` flips `true`.
+    fn scan_full_history_cancellable(
+        &self,
+        detector: &NativeSecretsDetector,
+        target: &Path,
+        excludes: &ExcludeMatcher,
+        _cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<Finding>, EngineError> {
+        self.scan_full_history(detector, target, excludes)
+    }
 
     /// Streams PR commit-range diffs (`<base>..HEAD`) through `detector`.
     fn scan_diff_range(
@@ -61,7 +74,17 @@ impl GitHistoryBackend for CliGitHistoryBackend {
         target: &Path,
         excludes: &ExcludeMatcher,
     ) -> Result<Vec<Finding>, EngineError> {
-        scan_git_full_history(detector, target, excludes)
+        scan_git_full_history(detector, target, excludes, None)
+    }
+
+    fn scan_full_history_cancellable(
+        &self,
+        detector: &NativeSecretsDetector,
+        target: &Path,
+        excludes: &ExcludeMatcher,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<Finding>, EngineError> {
+        scan_git_full_history(detector, target, excludes, cancel)
     }
 
     fn scan_diff_range(
@@ -101,6 +124,7 @@ pub(crate) fn scan_git_full_history(
     detector: &NativeSecretsDetector,
     target: &Path,
     excludes: &ExcludeMatcher,
+    cancel: Option<&AtomicBool>,
 ) -> Result<Vec<Finding>, EngineError> {
     let Some(ctx) = resolve_git_context(target) else {
         return Ok(Vec::new());
@@ -122,7 +146,7 @@ pub(crate) fn scan_git_full_history(
         args.push(sub.clone());
     }
 
-    stream_git_diff(detector, &ctx, &args, excludes)
+    stream_git_diff(detector, &ctx, &args, excludes, cancel)
 }
 
 /// Streams PR commit-range diffs (`git log <base>..HEAD -p`) through `detector`.
@@ -155,7 +179,7 @@ pub(crate) fn scan_git_diff_range(
         args.push(sub.clone());
     }
 
-    stream_git_diff(detector, &ctx, &args, excludes)
+    stream_git_diff(detector, &ctx, &args, excludes, None)
 }
 
 /// Streams staged index changes (`git diff --cached`) through `detector`.
@@ -183,7 +207,7 @@ pub(crate) fn scan_git_staged(
         args.push(sub.clone());
     }
 
-    stream_git_diff(detector, &ctx, &args, excludes)
+    stream_git_diff(detector, &ctx, &args, excludes, None)
 }
 
 fn resolve_diff_git_range(base_ref: &str, diff_scope: Option<&DiffScope>) -> String {
@@ -243,11 +267,17 @@ fn stream_git_diff(
     ctx: &GitTargetContext,
     args: &[String],
     excludes: &ExcludeMatcher,
+    cancel: Option<&AtomicBool>,
 ) -> Result<Vec<Finding>, EngineError> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(EngineError::ExecutionFailed("cancelled".to_string()));
+    }
+
     let mut child = Command::new("git")
         .arg("-C")
         .arg(&ctx.repo_root)
         .args(args)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -266,12 +296,19 @@ fn stream_git_diff(
         .take()
         .ok_or_else(|| EngineError::ExecutionFailed("failed to capture git stdout".to_string()))?;
 
-    let findings = parse_git_diff_stream(
+    let findings = match parse_git_diff_stream_cancellable(
         BufReader::new(stdout),
         detector,
         ctx.subpath.as_deref(),
         excludes,
-    )?;
+        cancel,
+    ) {
+        Ok(findings) => findings,
+        Err(err) => {
+            crate::process::kill_child_tree(&mut child);
+            return Err(err);
+        }
+    };
 
     let output = child
         .wait_with_output()
@@ -298,11 +335,22 @@ fn stream_git_diff(
 }
 
 /// Parses a streaming unified diff (`git log -p` or `git diff --cached`) in bounded line memory.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn parse_git_diff_stream<R: BufRead>(
+    reader: R,
+    detector: &NativeSecretsDetector,
+    subpath_prefix: Option<&str>,
+    excludes: &ExcludeMatcher,
+) -> Result<Vec<Finding>, EngineError> {
+    parse_git_diff_stream_cancellable(reader, detector, subpath_prefix, excludes, None)
+}
+
+fn parse_git_diff_stream_cancellable<R: BufRead>(
     mut reader: R,
     detector: &NativeSecretsDetector,
     subpath_prefix: Option<&str>,
     excludes: &ExcludeMatcher,
+    cancel: Option<&AtomicBool>,
 ) -> Result<Vec<Finding>, EngineError> {
     let mut findings = Vec::new();
     let mut buf = Vec::new();
@@ -311,6 +359,9 @@ pub(crate) fn parse_git_diff_stream<R: BufRead>(
     let mut current_new_line: u32 = 0;
 
     loop {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(EngineError::ExecutionFailed("cancelled".to_string()));
+        }
         buf.clear();
         let bytes_read = reader
             .read_until(b'\n', &mut buf)

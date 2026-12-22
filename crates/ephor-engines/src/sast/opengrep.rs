@@ -43,6 +43,14 @@ impl Scanner for OpenGrepAdapter {
     }
 
     fn scan(&self, request: &ScanRequest) -> Result<Vec<Finding>, EngineError> {
+        self.scan_cancellable(request, None)
+    }
+
+    fn scan_cancellable(
+        &self,
+        request: &ScanRequest,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Vec<Finding>, EngineError> {
         let mut cmd = Command::new(&self.binary);
         cmd.arg("scan")
             .arg("--json")
@@ -87,15 +95,7 @@ impl Scanner for OpenGrepAdapter {
             }
         }
 
-        let output = cmd.output().map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                EngineError::MissingBinary {
-                    binary: self.binary.display().to_string(),
-                }
-            } else {
-                EngineError::ExecutionFailed(err.to_string())
-            }
-        })?;
+        let output = crate::process::run_cancellable_output(&mut cmd, &self.binary, cancel)?;
 
         let findings = handle_command_output(&output, Some(&request.target))?;
         match (&request.mode, &request.diff_scope) {

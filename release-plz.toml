@@ -19,8 +19,13 @@ changelog_include = [
     "ephor-engines",
     "ephor-reporters",
     "ephor-toolchain",
+    "ephor-server",
 ]
 git_tag_enable = true
 git_tag_name = "{{ version }}"
 git_release_enable = true
 git_release_name = "{{ version }}"
+
+[[package]]
+name = "ephor-server"
+release = false

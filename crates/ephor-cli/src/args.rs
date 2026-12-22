@@ -1,3 +1,4 @@
+use std::fmt;
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -20,6 +21,8 @@ pub struct Cli {
 pub enum Commands {
     /// Scan a repository or diff across SAST, SCA, and Secrets (offline by default).
     Scan(ScanArgs),
+    /// Opt-in: upload an existing native ephor JSON or SARIF 2.1.0 report to ephor-server.
+    Push(PushArgs),
     /// Opt-in: download SHA-256 verified engine binaries and offline vulnerability databases.
     Setup(SetupArgs),
     /// Opt-in: refresh local offline vulnerability databases and rule packs.
@@ -28,6 +31,62 @@ pub enum Commands {
     Baseline(BaselineArgs),
     /// Inspect local engines, versions, offline DBs, and rules (100% offline).
     Doctor(DoctorArgs),
+}
+
+/// Shared opt-in `ephor-server` connection and Git/CI context flags.
+#[derive(Default, Args)]
+pub struct ServerUploadArgs {
+    /// Base URL of ephor-server (overrides `EPHOR_SERVER_URL` and `ephor.toml` `[server].url`).
+    #[arg(long, value_name = "URL")]
+    pub server: Option<String>,
+
+    /// Target project in `<org>/<slug>` format (overrides `EPHOR_PROJECT` and `ephor.toml` `[server].project`).
+    #[arg(long, value_name = "ORG/SLUG")]
+    pub project: Option<String>,
+
+    /// API token or bearer JWT (overrides `EPHOR_API_TOKEN` and CI OIDC auto-detection).
+    #[arg(long, value_name = "TOKEN")]
+    pub token: Option<String>,
+
+    /// Custom PEM CA bundle for TLS verification (overrides `EPHOR_CA_CERT` and `ephor.toml` `[server].ca_cert`).
+    #[arg(long, value_name = "PEM_PATH")]
+    pub ca_cert: Option<PathBuf>,
+
+    /// Git commit SHA override (auto-detected from Git or CI environment if omitted).
+    #[arg(long, value_name = "SHA")]
+    pub commit: Option<String>,
+
+    /// Git ref override (use `refs/tags/...` for a tag; otherwise detected from Git or CI).
+    #[arg(long = "ref", value_name = "REF")]
+    pub git_ref: Option<String>,
+
+    /// Pull Request / Merge Request number for PR-delta evaluation.
+    #[arg(long, value_name = "N")]
+    pub pr_number: Option<u32>,
+
+    /// Target base branch for PR/MR delta comparison.
+    #[arg(long, value_name = "REF")]
+    pub pr_base_branch: Option<String>,
+
+    /// Explicit idempotency key override (deterministic key computed automatically if omitted).
+    #[arg(long, value_name = "KEY")]
+    pub idempotency_key: Option<String>,
+}
+
+impl fmt::Debug for ServerUploadArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerUploadArgs")
+            .field("server", &self.server)
+            .field("project", &self.project)
+            .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .field("ca_cert", &self.ca_cert)
+            .field("commit", &self.commit)
+            .field("git_ref", &self.git_ref)
+            .field("pr_number", &self.pr_number)
+            .field("pr_base_branch", &self.pr_base_branch)
+            .field("idempotency_key", &self.idempotency_key)
+            .finish()
+    }
 }
 
 #[derive(Debug, Args)]
@@ -84,6 +143,51 @@ pub struct ScanArgs {
     /// Override the secrets scanning engine (`gitleaks` or `native`).
     #[arg(long, value_enum)]
     pub secrets_engine: Option<SecretsEngineArg>,
+
+    /// Opt-in: upload the canonical JSON `ScanReport` to ephor-server after scanning.
+    #[arg(long)]
+    pub upload: bool,
+
+    /// Log a warning and preserve the local scan exit code if uploading fails (disables fail-closed exit code 2).
+    #[arg(long)]
+    pub allow_upload_failure: bool,
+
+    #[command(flatten)]
+    pub server: ServerUploadArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct PushArgs {
+    /// Path to a native ephor JSON `ScanReport` or SARIF 2.1.0 report file.
+    pub file: PathBuf,
+
+    /// Report format (`json` or `sarif`; auto-detected from file contents if omitted).
+    #[arg(long, value_enum)]
+    pub format: Option<PushFormatArg>,
+
+    /// Scan execution mode associated with this report (`full`, `diff`, or `staged`).
+    #[arg(long, value_enum, default_value_t = PushModeArg::Full)]
+    pub mode: PushModeArg,
+
+    /// Explicit path to `ephor.toml`.
+    #[arg(long, short = 'c')]
+    pub config: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub server: ServerUploadArgs,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum PushFormatArg {
+    Json,
+    Sarif,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum PushModeArg {
+    Full,
+    Diff,
+    Staged,
 }
 
 #[derive(Debug, Args)]

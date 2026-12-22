@@ -1,0 +1,789 @@
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Check,
+  Copy,
+  Edit3,
+  Lock,
+  Plus,
+  Shield,
+  Trash2,
+  WifiOff,
+} from "lucide-react";
+
+import { api, ApiClientError } from "../../api/client";
+import {
+  oidcApi,
+  type GroupMappingRule,
+  type OidcProviderResponse,
+} from "../../api/oidc";
+import type { AdminTabProps } from "../../extensions/registry";
+import type { RbacRole } from "../../types/domain";
+import { roleLabel } from "../../types/domain";
+import { createWithUniqueSlug } from "../../utils/slug";
+import { ConfirmDialog } from "../ConfirmDialog";
+import { AdminWizardModal } from "./AdminWizardModal";
+import {
+  AdminListWithDetails,
+  integrationHealthDetails,
+  integrationStatus,
+} from "./AdminListWithDetails";
+import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
+import { useIntegrationHealth } from "./useIntegrationHealth";
+
+const ROLES: RbacRole[] = ["viewer", "developer", "security_lead", "admin"];
+
+interface MappingDraft {
+  idp_group: string;
+  team_slug: string;
+  org_role: "" | RbacRole;
+}
+
+const EMPTY_MAPPING: MappingDraft = {
+  idp_group: "",
+  team_slug: "",
+  org_role: "",
+};
+
+function parsePinnedJwksInput(raw: string): {
+  value: Record<string, unknown> | null;
+  error: string | null;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return {
+      value: null,
+      error: "Collez le document JSON JWKS public (ex: {\"keys\": [...]}) pour le mode hors-ligne.",
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return { value: null, error: "JSON JWKS invalide (erreur de syntaxe)." };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { value: null, error: "Le document JWKS doit être un objet JSON." };
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (!Array.isArray(obj.keys) || obj.keys.length === 0) {
+    return {
+      value: null,
+      error: "Le document JWKS doit contenir un tableau 'keys' non vide.",
+    };
+  }
+  const forbidden = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
+  for (const key of obj.keys) {
+    if (!key || typeof key !== "object" || Array.isArray(key)) {
+      return { value: null, error: "Chaque entrée de 'keys' doit être un objet JWK." };
+    }
+    const keyObj = key as Record<string, unknown>;
+    for (const field of forbidden) {
+      if (keyObj[field] !== undefined && keyObj[field] !== null) {
+        return {
+          value: null,
+          error: `Clé privée/secrète détectée (champ '${field}') : seules les clés publiques JWKS sont autorisées.`,
+        };
+      }
+    }
+  }
+  return { value: obj, error: null };
+}
+
+export function SsoOidcTab({ organization }: AdminTabProps) {
+  const queryClient = useQueryClient();
+
+  const [editingSlug, setEditingSlug] = useState<string | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [formVersion, setFormVersion] = useState(0);
+  const [displayName, setDisplayName] = useState("");
+  const [issuerUrl, setIssuerUrl] = useState("");
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+  const [clearClientSecret, setClearClientSecret] = useState(false);
+  const [scopesText, setScopesText] = useState("openid profile email groups");
+  const [groupsClaim, setGroupsClaim] = useState("groups");
+  const [enabled, setEnabled] = useState(true);
+  const [offlineJwks, setOfflineJwks] = useState(false);
+  const [pinnedJwksText, setPinnedJwksText] = useState("");
+  const [mappings, setMappings] = useState<MappingDraft[]>([]);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [formNotice, setFormNotice] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [providerToDelete, setProviderToDelete] = useState<OidcProviderResponse | null>(null);
+  const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
+
+  const providersQuery = useQuery({
+    queryKey: ["oidc-providers", organization.slug],
+    queryFn: () => oidcApi.listProviders(organization.slug),
+  });
+  const publicProvidersQuery = useQuery({
+    queryKey: ["public-auth-providers"],
+    queryFn: () => api.listPublicAuthProviders(),
+  });
+  const integrationHealth = useIntegrationHealth(organization.slug);
+
+  const teamsQuery = useQuery({
+    queryKey: ["teams", organization.slug],
+    queryFn: () => api.listTeams(organization.slug),
+  });
+
+  function resetForm() {
+    setFormVersion((version) => version + 1);
+    setEditorOpen(false);
+    setEditingSlug(null);
+    setDisplayName("");
+    setIssuerUrl("");
+    setClientId("");
+    setClientSecret("");
+    setClearClientSecret(false);
+    setScopesText("openid profile email groups");
+    setGroupsClaim("groups");
+    setEnabled(true);
+    setOfflineJwks(false);
+    setPinnedJwksText("");
+    setMappings([]);
+    setFormError(null);
+    setFormNotice(null);
+  }
+
+  function openCreateForm() {
+    resetForm();
+    setEditorOpen(true);
+  }
+
+  function startEdit(provider: OidcProviderResponse) {
+    setFormVersion((version) => version + 1);
+    setEditorOpen(true);
+    setEditingSlug(provider.slug);
+    setDisplayName(provider.display_name);
+    setIssuerUrl(provider.issuer_url);
+    setClientId(provider.client_id);
+    setClientSecret("");
+    setClearClientSecret(false);
+    setScopesText(provider.scopes.join(" "));
+    setGroupsClaim(provider.groups_claim);
+    setEnabled(provider.enabled);
+    setOfflineJwks(provider.pinned_jwks_enabled);
+    setPinnedJwksText(
+      provider.pinned_jwks_json
+        ? JSON.stringify(provider.pinned_jwks_json, null, 2)
+        : "",
+    );
+    setMappings(
+      provider.group_mappings.map((rule) => ({
+        idp_group: rule.idp_group,
+        team_slug: rule.team_slug ?? "",
+        org_role: rule.org_role ?? "",
+      })),
+    );
+    setFormError(null);
+    setFormNotice(null);
+  }
+
+  function updateMapping(index: number, patch: Partial<MappingDraft>) {
+    setMappings((prev) => prev.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  }
+
+  function buildValidatedMappings(): { rules: GroupMappingRule[] | null; error: string | null } {
+    const rules: GroupMappingRule[] = [];
+    for (const row of mappings) {
+      const idpGroup = row.idp_group.trim();
+      const teamSlug = row.team_slug.trim();
+      const orgRole = row.org_role;
+      if (!idpGroup && !teamSlug && !orgRole) {
+        continue;
+      }
+      if (!idpGroup) {
+        return {
+          rules: null,
+          error: "Chaque règle de mapping doit préciser un nom de groupe IdP.",
+        };
+      }
+      if (!teamSlug && !orgRole) {
+        return {
+          rules: null,
+          error: `Le mapping pour '${idpGroup}' doit cibler au moins une Team ou un rôle Organization.`,
+        };
+      }
+      rules.push({
+        idp_group: idpGroup,
+        team_slug: teamSlug || null,
+        org_role: orgRole || null,
+      });
+    }
+    return { rules, error: null };
+  }
+
+  const saveMutation = useMutation({
+    mutationFn: async () => {
+      const { rules, error: mappingErr } = buildValidatedMappings();
+      if (mappingErr || !rules) {
+        throw new Error(mappingErr ?? "Règles de mapping invalides.");
+      }
+
+      let pinnedJwksValue: Record<string, unknown> | null = null;
+      if (offlineJwks) {
+        const parsed = parsePinnedJwksInput(pinnedJwksText);
+        if (parsed.error || !parsed.value) {
+          throw new Error(parsed.error ?? "JWKS épinglé invalide.");
+        }
+        pinnedJwksValue = parsed.value;
+      }
+
+      const scopes = scopesText
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      if (editingSlug) {
+        return oidcApi.updateProvider(organization.slug, editingSlug, {
+          display_name: displayName.trim(),
+          issuer_url: issuerUrl.trim(),
+          client_id: clientId.trim(),
+          client_secret: clientSecret.trim() ? clientSecret.trim() : null,
+          clear_client_secret: clearClientSecret,
+          scopes,
+          groups_claim: groupsClaim.trim() || "groups",
+          pinned_jwks_json: offlineJwks ? pinnedJwksValue : null,
+          clear_pinned_jwks: !offlineJwks,
+          group_mappings: rules,
+          enabled,
+          verify_connection: true,
+        });
+      }
+
+      if (!providersQuery.data || !publicProvidersQuery.data) {
+        throw new Error("Impossible de vérifier l’unicité du slug du fournisseur OIDC.");
+      }
+      const existingSlugs = [
+        ...providersQuery.data.map((provider) => provider.slug),
+        ...publicProvidersQuery.data
+          .filter((provider) => provider.provider_type === "oidc")
+          .map((provider) => provider.slug),
+      ];
+      return createWithUniqueSlug(displayName, existingSlugs, (slug) =>
+        oidcApi.createProvider(organization.slug, {
+          slug,
+          display_name: displayName.trim(),
+          issuer_url: issuerUrl.trim(),
+          client_id: clientId.trim(),
+          client_secret: clientSecret.trim() ? clientSecret.trim() : null,
+          scopes,
+          groups_claim: groupsClaim.trim() || "groups",
+          pinned_jwks_json: offlineJwks ? pinnedJwksValue : null,
+          group_mappings: rules,
+          enabled,
+          verify_connection: true,
+        }),
+      );
+    },
+    onSuccess: (saved) => {
+      const wasEdit = Boolean(editingSlug);
+      resetForm();
+      setFormNotice(
+        wasEdit
+          ? `Fournisseur OIDC '${saved.display_name}' vérifié et mis à jour.`
+          : `Fournisseur OIDC '${saved.display_name}' vérifié et créé (client_secret chiffré en AEAD).`,
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ["oidc-providers", organization.slug],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
+      void queryClient.invalidateQueries({ queryKey: ["auth-modes"] });
+      void queryClient.invalidateQueries({ queryKey: ["public-auth-providers"] });
+    },
+    onError: (err) => {
+      if (err instanceof ApiClientError) {
+        setFormError(err.message);
+      } else if (err instanceof Error) {
+        setFormError(err.message);
+      } else {
+        setFormError("Erreur lors de l'enregistrement du fournisseur OIDC.");
+      }
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (providerSlug: string) =>
+      oidcApi.deleteProvider(organization.slug, providerSlug),
+    onMutate: () => setDeleteError(null),
+    onSuccess: (_data, deletedSlug) => {
+      setProviderToDelete(null);
+      if (editingSlug === deletedSlug) {
+        resetForm();
+      }
+      void queryClient.invalidateQueries({
+        queryKey: ["oidc-providers", organization.slug],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
+      void queryClient.invalidateQueries({ queryKey: ["auth-modes"] });
+      void queryClient.invalidateQueries({ queryKey: ["public-auth-providers"] });
+    },
+    onError: (err) => {
+      setProviderToDelete(null);
+      setDeleteError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Erreur lors de la suppression du fournisseur OIDC.",
+      );
+    },
+  });
+
+  async function copyCallbackUrl(provider: OidcProviderResponse) {
+    const fullUrl = `${window.location.origin}${provider.callback_path}`;
+    try {
+      await navigator.clipboard.writeText(fullUrl);
+      setCopiedSlug(provider.slug);
+      setTimeout(() => setCopiedSlug((cur) => (cur === provider.slug ? null : cur)), 2000);
+    } catch {
+      setCopiedSlug(null);
+    }
+  }
+
+  const providers = providersQuery.data ?? [];
+  const teams = teamsQuery.data ?? [];
+  const cardItems = providers.map((provider) => {
+    const health = integrationHealth.healthById.get(provider.id);
+    const status = integrationStatus(health, {
+      enabled: provider.enabled,
+      loading: integrationHealth.isLoading,
+      unavailable: integrationHealth.unavailable,
+    });
+    return {
+      id: provider.id,
+      testId: `oidc-provider-row-${provider.slug}`,
+      selectorTestId: `oidc-provider-select-${provider.slug}`,
+      name: provider.display_name,
+      kind: "OIDC · PKCE",
+      subtitle: provider.slug,
+      summary: `${provider.client_id} · ${provider.scopes.join(" ")} · ${provider.group_mappings.length} mapping(s)`,
+      statusLabel: status.label,
+      statusTone: status.tone,
+      statusContent: provider.enabled ? (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "flex-end",
+            flexWrap: "wrap",
+            gap: 6,
+          }}
+        >
+          <IntegrationHealthBadge
+            health={health}
+            loading={integrationHealth.isLoading}
+            unavailable={integrationHealth.unavailable}
+            testId={`oidc-health-${provider.id}`}
+          />
+          <span
+            className="cc-chip"
+            style={{ background: "var(--st-mitigated-bg)", color: "var(--st-mitigated-fg)" }}
+          >
+            Actif
+          </span>
+        </div>
+      ) : (
+        <span
+          className="cc-chip"
+          style={{ background: "var(--st-fp-bg)", color: "var(--st-fp-fg)" }}
+        >
+          Désactivé
+        </span>
+      ),
+      badges: (
+        <>
+          {provider.has_client_secret && (
+            <span className="cc-chip">
+              <Lock size={11} /> Secret AEAD
+            </span>
+          )}
+          {provider.pinned_jwks_enabled && (
+            <span
+              className="cc-chip"
+              style={{ background: "var(--pil-sca-bg)", color: "var(--pil-sca-fg)" }}
+            >
+              <WifiOff size={11} /> JWKS épinglé
+            </span>
+          )}
+        </>
+      ),
+      details: [
+        { label: "Issuer", value: provider.issuer_url },
+        { label: "Client ID", value: provider.client_id },
+        {
+          label: "Redirect URI",
+          value: `${window.location.origin}${provider.callback_path}`,
+        },
+        { label: "Claim groupes", value: provider.groups_claim },
+        { label: "Mappings", value: String(provider.group_mappings.length) },
+        { label: "Secret client", value: provider.has_client_secret ? "Configuré" : "Non configuré" },
+        { label: "JWKS épinglé", value: provider.pinned_jwks_enabled ? "Oui" : "Non" },
+        ...integrationHealthDetails(health),
+      ],
+    };
+  });
+
+  const configuredProviders = (
+    <>
+      <section className="cc-card">
+        <div className="cc-admin-section-header" data-testid="oidc-section-header">
+          <div>
+            <h3
+              style={{
+                margin: 0,
+                fontSize: 14,
+                color: "var(--text-strong)",
+                display: "flex",
+                alignItems: "center",
+                gap: 7,
+              }}
+            >
+              <Shield size={15} />
+              Fournisseurs SSO OpenID Connect (PKCE S256)
+            </h3>
+          </div>
+          <button
+            type="button"
+            className="cc-btn cc-btn-primary"
+            data-testid="open-oidc-editor"
+            onClick={openCreateForm}
+          >
+            <Plus size={13} /> Ajouter un fournisseur
+          </button>
+        </div>
+
+        {providersQuery.isLoading ? (
+          <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+            Chargement des fournisseurs OIDC…
+          </div>
+        ) : (
+          <AdminListWithDetails
+            listLabel="Fournisseurs OIDC"
+            items={cardItems}
+            emptyMessage={
+              <div
+                data-testid="oidc-empty-state"
+              >
+                Aucun fournisseur OIDC configuré pour <strong>{organization.name}</strong>. Utilisez le
+                formulaire ci-dessus pour ajouter un fournisseur (Okta, Entra ID, Keycloak, Ping, Authentik…).
+              </div>
+            }
+            renderActions={(item) => {
+              const provider = providers.find(({ id }) => id === item.id);
+              if (!provider) return null;
+              return (
+                <>
+                  <button
+                    type="button"
+                    className="cc-btn"
+                    data-testid={`oidc-edit-${provider.slug}`}
+                    onClick={() => startEdit(provider)}
+                    disabled={saveMutation.isPending}
+                  >
+                    <Edit3 size={12} /> Modifier
+                  </button>
+                  <button
+                    type="button"
+                    className="cc-btn cc-btn-danger"
+                    data-testid={`oidc-delete-${provider.slug}`}
+                    disabled={deleteMutation.isPending || saveMutation.isPending}
+                    onClick={() => setProviderToDelete(provider)}
+                  >
+                    <Trash2 size={12} /> Supprimer
+                  </button>
+                  <button
+                    type="button"
+                    className="cc-btn"
+                    data-testid={`oidc-copy-callback-${provider.slug}`}
+                    onClick={() => void copyCallbackUrl(provider)}
+                  >
+                    {copiedSlug === provider.slug ? <Check size={12} /> : <Copy size={12} />}
+                    {copiedSlug === provider.slug ? "Copié" : "Copier l’URI"}
+                  </button>
+                </>
+              );
+            }}
+          />
+        )}
+        {deleteError && <p className="cc-wizard-feedback" role="alert">{deleteError}</p>}
+      </section>
+    </>
+  );
+
+  return (
+    <div data-testid="sso-oidc-tab" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+      {!editorOpen && formNotice && (
+        <p className="cc-wizard-feedback" role="status" data-testid="oidc-save-feedback">
+          {formNotice}
+        </p>
+      )}
+      <AdminWizardModal
+        key={formVersion}
+        open={editorOpen}
+        onClose={resetForm}
+        modalTestId="oidc-editor-modal"
+        focusOnMount={formVersion > 0}
+        testId="oidc-provider-form"
+        submitTestId="oidc-submit-btn"
+        title={editingSlug ? `Modifier le fournisseur OIDC : ${editingSlug}` : "Ajouter un fournisseur OIDC"}
+        saveLabel="Enregistrer"
+        savingLabel="Vérification…"
+        saving={saveMutation.isPending}
+        onSave={() => {
+          setFormError(null);
+          setFormNotice(null);
+          saveMutation.mutate();
+        }}
+        onCancel={resetForm}
+        feedback={
+          formError
+            ? { kind: "err", text: formError, testId: "oidc-form-error" }
+            : formNotice
+              ? { kind: "ok", text: formNotice, testId: "oidc-form-notice" }
+              : null
+        }
+        steps={[
+          {
+            label: "Fournisseur",
+            heading: "Identifier le fournisseur",
+            help: "Le nom s’affiche sur la page de connexion. Le slug est généré à partir du nom et reste stable après sa création.",
+            fields: (
+              <>
+                <label className="cc-wizard-field">
+                  <span>Nom d’affichage</span>
+                  <input
+                    className="cc-input"
+                    data-testid="oidc-display-name-input"
+                    placeholder="SSO de l’entreprise"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    required
+                  />
+                </label>
+                <label className="cc-wizard-field">
+                  <span>URL de l’émetteur OIDC</span>
+                  <input
+                    type="url"
+                    className="cc-input font-mono"
+                    data-testid="oidc-issuer-input"
+                    placeholder="https://idp.example.com/realms/ephor"
+                    value={issuerUrl}
+                    onChange={(e) => setIssuerUrl(e.target.value)}
+                    required
+                  />
+                </label>
+              </>
+            ),
+          },
+          {
+            label: "Client OIDC",
+            heading: "Configurer le client OIDC",
+            help: "Utilisez les identifiants de l’application enregistrée auprès du fournisseur d’identité. Après l’enregistrement, l’URI de redirection est disponible dans la liste.",
+            fields: (
+              <>
+                <label className="cc-wizard-field">
+                  <span>Client ID</span>
+                  <input
+                    className="cc-input font-mono"
+                    data-testid="oidc-client-id-input"
+                    placeholder="ephor-console"
+                    value={clientId}
+                    onChange={(e) => setClientId(e.target.value)}
+                    required
+                  />
+                </label>
+                <div className="cc-wizard-field">
+                  <label htmlFor="oidc-client-secret">Secret client</label>
+                  <input
+                    id="oidc-client-secret"
+                    type="password"
+                    autoComplete="new-password"
+                    className="cc-input font-mono"
+                    data-testid="oidc-client-secret-input"
+                    aria-describedby="oidc-secret-hint"
+                    value={clientSecret}
+                    onChange={(e) => {
+                      setClientSecret(e.target.value);
+                      if (e.target.value) setClearClientSecret(false);
+                    }}
+                    disabled={clearClientSecret}
+                  />
+                  <small id="oidc-secret-hint" className="cc-wizard-hint">
+                    {editingSlug ? "Laissez vide pour conserver le secret actuel." : "Facultatif pour un client public PKCE. Le secret est chiffré à l’enregistrement."}
+                  </small>
+                </div>
+                {editingSlug && (
+                  <label className="cc-wizard-check">
+                    <input
+                      type="checkbox"
+                      checked={clearClientSecret}
+                      onChange={(e) => {
+                        setClearClientSecret(e.target.checked);
+                        if (e.target.checked) setClientSecret("");
+                      }}
+                    />
+                    Supprimer le secret client stocké
+                  </label>
+                )}
+                <div className="cc-wizard-field">
+                  <label htmlFor="oidc-scopes">Scopes OIDC</label>
+                  <input
+                    id="oidc-scopes"
+                    className="cc-input font-mono"
+                    data-testid="oidc-scopes-input"
+                    aria-describedby="oidc-scopes-hint"
+                    placeholder="openid profile email groups"
+                    value={scopesText}
+                    onChange={(e) => setScopesText(e.target.value)}
+                  />
+                  <small id="oidc-scopes-hint" className="cc-wizard-hint">
+                    Requis : <code className="font-mono">openid</code> (ajouté automatiquement).
+                    Recommandés : <code className="font-mono">profile</code>,{" "}
+                    <code className="font-mono">email</code> et{" "}
+                    <code className="font-mono">groups</code> pour le mapping de rôles.
+                  </small>
+                </div>
+              </>
+            ),
+          },
+          {
+            label: "Groupes et options",
+            heading: "Définir les groupes et l’activation",
+            help: "Les équipes et rôles dérivés des groupes sont resynchronisés à chaque connexion SSO.",
+            fields: (
+              <>
+                <label className="cc-wizard-field">
+                  <span>Claim OIDC des groupes</span>
+                  <input
+                    className="cc-input font-mono"
+                    data-testid="oidc-groups-claim-input"
+                    placeholder="groups (ou realm_access.roles)"
+                    value={groupsClaim}
+                    onChange={(e) => setGroupsClaim(e.target.value)}
+                  />
+                </label>
+                <div className="cc-wizard-mappings">
+                  <h4>Correspondance des groupes</h4>
+                  {mappings.length === 0 && (
+                    <p className="cc-wizard-hint">Aucune règle. Associez un groupe à une équipe ou à un rôle si nécessaire.</p>
+                  )}
+                  {mappings.map((row, idx) => (
+                    <fieldset className="cc-wizard-mapping" key={idx} data-testid={`oidc-mapping-row-${idx}`}>
+                      <legend className="sr-only">Règle {idx + 1}</legend>
+                      <label className="cc-wizard-field">
+                        <span>Groupe IdP</span>
+                        <input
+                          className="cc-input font-mono"
+                          placeholder="appsec-leads"
+                          value={row.idp_group}
+                          onChange={(e) => updateMapping(idx, { idp_group: e.target.value })}
+                        />
+                      </label>
+                      <label className="cc-wizard-field">
+                        <span>Équipe</span>
+                        <select
+                          className="cc-input"
+                          value={row.team_slug}
+                          onChange={(e) => updateMapping(idx, { team_slug: e.target.value })}
+                        >
+                          <option value="">Aucune équipe</option>
+                          {teams.map((team) => (
+                            <option key={team.id} value={team.slug}>{team.name} ({team.slug})</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="cc-wizard-field">
+                        <span>Rôle dans l’organisation</span>
+                        <select
+                          className="cc-input"
+                          value={row.org_role}
+                          onChange={(e) => updateMapping(idx, { org_role: e.target.value as "" | RbacRole })}
+                        >
+                          <option value="">Aucun rôle</option>
+                          {ROLES.map((role) => (
+                            <option key={role} value={role}>{roleLabel(role)}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <button
+                        type="button"
+                        className="cc-btn cc-btn-danger"
+                        aria-label={`Retirer la règle ${idx + 1}`}
+                        onClick={() => setMappings((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        <Trash2 size={13} aria-hidden="true" />
+                      </button>
+                    </fieldset>
+                  ))}
+                  <button
+                    type="button"
+                    className="cc-btn"
+                    data-testid="oidc-add-mapping-btn"
+                    onClick={() => setMappings((prev) => [...prev, { ...EMPTY_MAPPING }])}
+                  >
+                    <Plus size={12} /> Ajouter une règle
+                  </button>
+                </div>
+                <label className="cc-wizard-check">
+                  <input
+                    type="checkbox"
+                    data-testid="oidc-offline-jwks-toggle"
+                    checked={offlineJwks}
+                    onChange={(e) => setOfflineJwks(e.target.checked)}
+                  />
+                  Épingler les clés publiques JWKS (mode hors ligne)
+                </label>
+                {offlineJwks && (
+                  <label className="cc-wizard-field">
+                    <span>JWKS public (JSON)</span>
+                    <textarea
+                      rows={5}
+                      className="cc-input font-mono"
+                      data-testid="oidc-pinned-jwks-textarea"
+                      placeholder='{"keys":[...]}'
+                      value={pinnedJwksText}
+                      onChange={(e) => setPinnedJwksText(e.target.value)}
+                      required
+                    />
+                  </label>
+                )}
+                <label className="cc-wizard-check">
+                  <input
+                    type="checkbox"
+                    data-testid="oidc-enabled-checkbox"
+                    checked={enabled}
+                    onChange={(e) => setEnabled(e.target.checked)}
+                  />
+                  Afficher le fournisseur sur la page de connexion
+                </label>
+              </>
+            ),
+          },
+        ]}
+      />
+      {configuredProviders}
+      <ConfirmDialog
+        open={Boolean(providerToDelete)}
+        title="Supprimer le fournisseur SSO OIDC ?"
+        description={
+          providerToDelete ? (
+            <>
+              Le fournisseur <strong>{providerToDelete.display_name}</strong> (
+              <code className="font-mono">{providerToDelete.slug}</code>) et son secret client
+              chiffré seront supprimés. Les utilisateurs ne pourront plus se connecter via ce
+              fournisseur.
+            </>
+          ) : null
+        }
+        confirmLabel="Supprimer"
+        pendingLabel="Suppression…"
+        pending={deleteMutation.isPending}
+        onCancel={() => setProviderToDelete(null)}
+        onConfirm={() => {
+          if (providerToDelete) deleteMutation.mutate(providerToDelete.slug);
+        }}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,94 @@
+{{- if .Values.networkPolicy.enabled -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ephor-server.fullname" . }}
+  labels:
+    {{- include "ephor-server.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "ephor-server.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ if eq .Values.mode "standalone" }}{{ .Values.standalone.port }}{{ else }}{{ .Values.api.port }}{{ end }}
+      {{- if .Values.networkPolicy.ingressAllowedNamespaces }}
+      from:
+        {{- range .Values.networkPolicy.ingressAllowedNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+        {{- end }}
+      {{- end }}
+    {{- if .Values.metrics.enabled }}
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.metrics.port }}
+      {{- if .Values.networkPolicy.metricsAllowedNamespaces }}
+      from:
+        {{- range .Values.networkPolicy.metricsAllowedNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
+  egress:
+    {{- if .Values.networkPolicy.allowDnsEgress }}
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    {{- if .Values.postgresql.devBundled.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "ephor-server.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: postgresql-dev
+      ports:
+        - protocol: TCP
+          port: 5432
+    {{- end }}
+    {{- range .Values.networkPolicy.egressPostgresCidrs }}
+    - to:
+        - ipBlock:
+            cidr: {{ . | quote }}
+      ports:
+        - protocol: TCP
+          port: 5432
+    {{- end }}
+    {{- with .Values.networkPolicy.egressExtraRules }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- if .Values.postgresql.devBundled.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ephor-server.fullname" . }}-postgresql-dev
+  labels:
+    {{- include "ephor-server.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgresql-dev
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "ephor-server.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: postgresql-dev
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "ephor-server.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 5432
+{{- end }}
+{{- end }}

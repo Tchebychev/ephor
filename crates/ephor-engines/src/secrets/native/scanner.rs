@@ -72,17 +72,30 @@ impl Scanner for NativeSecretsScanner {
     }
 
     fn scan(&self, request: &ScanRequest) -> Result<Vec<Finding>, EngineError> {
+        self.scan_cancellable(request, None)
+    }
+
+    fn scan_cancellable(
+        &self,
+        request: &ScanRequest,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Vec<Finding>, EngineError> {
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(EngineError::ExecutionFailed("cancelled".to_string()));
+        }
         let detector = self.load_detector()?;
         let (excludes, _warnings) = ExcludeMatcher::from_patterns(&request.excludes);
 
         match &request.mode {
             ScanMode::Full => {
-                let dir_findings = scan_working_tree(&detector, &request.target, &excludes)?;
+                let dir_findings =
+                    scan_working_tree(&detector, &request.target, &excludes, cancel)?;
                 if self.git_backend.is_git_repo(&request.target) {
-                    let history_findings = self.git_backend.scan_full_history(
+                    let history_findings = self.git_backend.scan_full_history_cancellable(
                         &detector,
                         &request.target,
                         &excludes,
+                        cancel,
                     )?;
                     Ok(merge_findings(dir_findings, history_findings))
                 } else {
@@ -107,6 +120,7 @@ fn scan_working_tree(
     detector: &NativeSecretsDetector,
     target: &Path,
     excludes: &ExcludeMatcher,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Vec<Finding>, EngineError> {
     if !target.exists() {
         return Err(EngineError::ExecutionFailed(format!(
@@ -128,8 +142,17 @@ fn scan_working_tree(
     let files = collect_candidate_files(detector, target, excludes);
     let findings: Vec<Finding> = files
         .par_iter()
-        .flat_map(|(abs_path, rel_path)| scan_single_file(detector, abs_path, rel_path))
+        .flat_map(|(abs_path, rel_path)| {
+            if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                return Vec::new();
+            }
+            scan_single_file(detector, abs_path, rel_path)
+        })
         .collect();
+
+    if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Err(EngineError::ExecutionFailed("cancelled".to_string()));
+    }
 
     Ok(findings)
 }

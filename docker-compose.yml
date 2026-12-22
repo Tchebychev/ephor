@@ -1,0 +1,64 @@
+# Local 1-command quickstart for ephor Server (standalone mode: API + Worker + PostgreSQL 16).
+# Usage:
+#   docker compose up --build
+# Then open http://localhost:8080 (sign in with EPHOR_BOOTSTRAP_ADMIN_EMAIL / EPHOR_BOOTSTRAP_ADMIN_PASSWORD).
+#
+# WARNING: This Compose file is intended for local evaluation only.
+# For production HA deployments, use the official Helm chart (`charts/ephor-server/`)
+# with an external HA PostgreSQL cluster and TLS termination.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${EPHOR_PG_USER:-ephor}
+      POSTGRES_PASSWORD: ${EPHOR_PG_PASSWORD:-ephor-local-dev}
+      POSTGRES_DB: ${EPHOR_PG_DB:-ephor}
+    volumes:
+      - ephor_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${EPHOR_PG_USER:-ephor} -d ${EPHOR_PG_DB:-ephor}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  ephor-server:
+    image: ${EPHOR_SERVER_IMAGE:-ghcr.io/tchebychev/ephor-server:0.3.0}
+    build:
+      context: .
+      dockerfile: packaging/docker/Dockerfile.server
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command:
+      - serve
+      - --role
+      - all
+      - --auto-migrate
+    environment:
+      DATABASE_URL: postgres://${EPHOR_PG_USER:-ephor}:${EPHOR_PG_PASSWORD:-ephor-local-dev}@postgres:5432/${EPHOR_PG_DB:-ephor}
+      # DEV-ONLY local evaluation AEAD key (override EPHOR_ENCRYPTION_KEY for non-local usage).
+      EPHOR_ENCRYPTION_KEY: ${EPHOR_ENCRYPTION_KEY:-v1:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
+      EPHOR_PUBLIC_BASE_URL: ${EPHOR_PUBLIC_BASE_URL:-http://localhost:8080}
+      EPHOR_SESSION_COOKIE_SECURE: "false"
+      EPHOR_BOOTSTRAP_ORG_SLUG: ${EPHOR_BOOTSTRAP_ORG_SLUG:-default}
+      EPHOR_BOOTSTRAP_ORG_NAME: ${EPHOR_BOOTSTRAP_ORG_NAME:-Default Organization}
+      EPHOR_BOOTSTRAP_ADMIN_EMAIL: ${EPHOR_BOOTSTRAP_ADMIN_EMAIL:-admin@ephor.local}
+      EPHOR_BOOTSTRAP_ADMIN_PASSWORD: ${EPHOR_BOOTSTRAP_ADMIN_PASSWORD:-change-me-on-first-login}
+      EPHOR_ENABLE_SWAGGER_UI: ${EPHOR_ENABLE_SWAGGER_UI:-true}
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "127.0.0.1:8080:8080"
+      # Internal Prometheus metrics bound to localhost only for local evaluation.
+      - "127.0.0.1:9090:9090"
+    user: "65532:65532"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  ephor_pg_data:

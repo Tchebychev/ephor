@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use rayon::prelude::*;
@@ -30,6 +31,15 @@ pub struct Runner;
 
 impl Runner {
     pub fn run(&self, scanners: &[Box<dyn Scanner>], options: &RunOptions) -> ScanReport {
+        self.run_cancellable(scanners, options, None)
+    }
+
+    pub fn run_cancellable(
+        &self,
+        scanners: &[Box<dyn Scanner>],
+        options: &RunOptions,
+        cancel: Option<&AtomicBool>,
+    ) -> ScanReport {
         let (exclude_matcher, mut warnings) =
             ExcludeMatcher::from_patterns(&options.request.excludes);
 
@@ -41,7 +51,7 @@ impl Runner {
 
         let results: Vec<(EngineOutcome, Vec<Finding>)> = active_scanners
             .par_iter()
-            .map(|scanner| execute_one(*scanner, &options.request))
+            .map(|scanner| execute_one(*scanner, &options.request, cancel))
             .collect();
 
         let target = &options.request.target;
@@ -164,9 +174,13 @@ fn compare_findings(a: &Finding, b: &Finding) -> Ordering {
         .then_with(|| a.rule_id.cmp(&b.rule_id))
 }
 
-fn execute_one(scanner: &dyn Scanner, request: &ScanRequest) -> (EngineOutcome, Vec<Finding>) {
+fn execute_one(
+    scanner: &dyn Scanner,
+    request: &ScanRequest,
+    cancel: Option<&AtomicBool>,
+) -> (EngineOutcome, Vec<Finding>) {
     let start = Instant::now();
-    let result = scanner.scan(request);
+    let result = scanner.scan_cancellable(request, cancel);
     let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
 
     match result {
