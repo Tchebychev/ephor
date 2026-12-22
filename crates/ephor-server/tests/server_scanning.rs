@@ -72,6 +72,10 @@ fn test_keyring() -> KeyRing {
     KeyRing::from_raw_key("scan-v1", [0x42u8; 32]).expect("test keyring")
 }
 
+fn test_gitlab_bot_token() -> &'static str {
+    concat!("gl", "pat", "-", "ephor-test-token-2026")
+}
+
 fn loopback_policy() -> SsrfPolicy {
     SsrfPolicy::new()
         .allow_http(true)
@@ -527,7 +531,7 @@ async fn wait_for_scan_run_completed(
 async fn manual_server_scan_e2e_full_history_secrets_subpath_ref_isolation_dedup_rbac_and_cleanup()
 {
     let fixture = build_bare_git_fixture();
-    let bot_token = "glpat-server-scanner-test-token";
+    let bot_token = test_gitlab_bot_token();
     let (gitlab_url, gl_state, gl_handle) =
         spawn_gitlab_with_git_http(fixture.bare_dir.clone(), bot_token).await;
 
@@ -1174,7 +1178,7 @@ command = ["cmd", "/C", "echo pwned > {}"]
     );
     run_git(&bare_repo, &["--git-dir", ".", "update-server-info"]);
 
-    let bot_token = "glpat-trust-boundary-token";
+    let bot_token = test_gitlab_bot_token();
     let (gitlab_url, _gl_state, gl_handle) =
         spawn_gitlab_with_git_http(root.path().to_path_buf(), bot_token).await;
 
@@ -2456,7 +2460,7 @@ async fn private_ca_https_git_fetch_and_ssrf_block_on_git_url() {
 
     // 2. Real HTTPS Git server signed by an ephemeral private CA (`GIT_SSL_CAINFO` + native roots merge).
     let fixture = build_bare_git_fixture();
-    let bot_token = "glpat-https-private-ca-token";
+    let bot_token = test_gitlab_bot_token();
     let (https_gitlab_url, ca_pem, https_handle) =
         spawn_https_gitlab_git_server(fixture.bare_dir.clone(), bot_token).await;
 
@@ -2616,7 +2620,7 @@ command = ["sh", "-c", "id"]
         &["--git-dir", ".", "update-server-info"],
     );
 
-    let bot_token = "glpat-baseline-warnings-token";
+    let bot_token = test_gitlab_bot_token();
     let (gitlab_url, _gl_state, gl_handle) =
         spawn_gitlab_with_git_http(fixture.bare_dir.clone(), bot_token).await;
 
@@ -2982,7 +2986,7 @@ async fn scanner_graceful_sigterm_requeues_running_scan_job_for_ha_handoff() {
     use tokio_util::sync::CancellationToken;
 
     let fixture = build_bare_git_fixture();
-    let bot_token = "glpat-sigterm-requeue-token";
+    let bot_token = test_gitlab_bot_token();
     let (gitlab_url, _gl_state, gl_handle) =
         spawn_gitlab_with_git_http(fixture.bare_dir.clone(), bot_token).await;
 

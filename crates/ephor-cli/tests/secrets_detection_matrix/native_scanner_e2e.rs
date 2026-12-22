@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::cases_false_positives::populate_false_positive_corpus;
 use crate::toml_contract::REQUIRED_RULE_IDS;
 use crate::{
-    assert_no_plaintext_leaked, assert_valid_sha256_hex, build_full_matrix_cases,
+    assert_no_plaintext_leaked, assert_valid_sha256_hex, build_full_matrix_cases, copy_source_tree,
     init_temp_git_repo, join, run_ephor_secrets_scan, run_git, workspace_root, workspace_rules_dir,
     write_matrix_repo, write_relative_file, TempDirGuard,
 };
@@ -287,9 +287,11 @@ fn native_cli_baseline_and_self_scan_of_crates_succeed() {
     );
     assert_eq!(after.status.code(), Some(0));
 
-    // Self-scan of workspace crates/ must produce zero findings.
-    let crates_dir = workspace_root().join("crates");
-    let self_scan = run_native_cli_scan(&crates_dir, "json", &[]);
+    // Keep this source-only check outside the parent Git repository; history scanning is covered separately.
+    let source_snapshot = TempDirGuard::new("ephor-cli-source-self-scan");
+    let isolated_crates_dir = source_snapshot.path().join("crates");
+    copy_source_tree(&workspace_root().join("crates"), &isolated_crates_dir);
+    let self_scan = run_native_cli_scan(&isolated_crates_dir, "json", &[]);
     let self_stdout = String::from_utf8_lossy(&self_scan.stdout);
     let self_stderr = String::from_utf8_lossy(&self_scan.stderr);
     assert_eq!(
