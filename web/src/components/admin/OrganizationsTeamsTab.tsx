@@ -6,7 +6,7 @@ import { api, ApiClientError } from "../../api/client";
 import type { AdminTabProps } from "../../extensions/registry";
 import type { RbacRole } from "../../types/domain";
 import { roleLabel } from "../../types/domain";
-import { createUniqueSlug } from "../../utils/slug";
+import { createWithUniqueSlug } from "../../utils/slug";
 import { AdminModal } from "./AdminModal";
 
 const ROLES: RbacRole[] = ["viewer", "developer", "security_lead", "admin"];
@@ -100,10 +100,9 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
         throw new Error("Impossible de vérifier l’unicité du slug des organisations.");
       }
       const name = newOrgName.trim();
-      return api.createOrganization({
-        slug: createUniqueSlug(name, organizationsQuery.data.map((item) => item.slug)),
-        name,
-      });
+      return createWithUniqueSlug(name, organizationsQuery.data.map((item) => item.slug), (slug) =>
+        api.createOrganization({ slug, name }),
+      );
     },
     onSuccess: (created) => {
       setNewOrgName("");
@@ -124,10 +123,9 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
         throw new Error("Impossible de vérifier l’unicité du slug des équipes.");
       }
       const name = teamName.trim();
-      return api.createTeam(organization.slug, {
-        slug: createUniqueSlug(name, teamsQuery.data.map((team) => team.slug)),
-        name,
-      });
+      return createWithUniqueSlug(name, teamsQuery.data.map((team) => team.slug), (slug) =>
+        api.createTeam(organization.slug, { slug, name }),
+      );
     },
     onSuccess: (created) => {
       setTeamName("");

@@ -18,7 +18,7 @@ import type {
 } from "../../types/domain";
 import { formatTimestamp } from "../../types/domain";
 import { ConfirmDialog } from "../ConfirmDialog";
-import { createUniqueSlug } from "../../utils/slug";
+import { createWithUniqueSlug } from "../../utils/slug";
 import { AdminWizardModal } from "./AdminWizardModal";
 import {
   AdminListWithDetails,
@@ -190,12 +190,14 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
         ...providersQuery.data.map((provider) => provider.slug),
         ...publicProvidersQuery.data.map((provider) => provider.slug),
       ];
-      return api.createLdapProvider(organization.slug, {
-        ...commonFields,
-        slug: createUniqueSlug(form.display_name, existingSlugs),
-        bind_password: form.bind_password,
-        verify_connection: true,
-      });
+      return createWithUniqueSlug(form.display_name, existingSlugs, (slug) =>
+        api.createLdapProvider(organization.slug, {
+          ...commonFields,
+          slug,
+          bind_password: form.bind_password,
+          verify_connection: true,
+        }),
+      );
     },
     onSuccess: (saved) => {
       const wasEdit = Boolean(form.editingId);

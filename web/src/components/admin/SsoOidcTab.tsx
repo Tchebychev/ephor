@@ -20,7 +20,7 @@ import {
 import type { AdminTabProps } from "../../extensions/registry";
 import type { RbacRole } from "../../types/domain";
 import { roleLabel } from "../../types/domain";
-import { createUniqueSlug } from "../../utils/slug";
+import { createWithUniqueSlug } from "../../utils/slug";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { AdminWizardModal } from "./AdminWizardModal";
 import {
@@ -262,19 +262,21 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
           .filter((provider) => provider.provider_type === "oidc")
           .map((provider) => provider.slug),
       ];
-      return oidcApi.createProvider(organization.slug, {
-        slug: createUniqueSlug(displayName, existingSlugs),
-        display_name: displayName.trim(),
-        issuer_url: issuerUrl.trim(),
-        client_id: clientId.trim(),
-        client_secret: clientSecret.trim() ? clientSecret.trim() : null,
-        scopes,
-        groups_claim: groupsClaim.trim() || "groups",
-        pinned_jwks_json: offlineJwks ? pinnedJwksValue : null,
-        group_mappings: rules,
-        enabled,
-        verify_connection: true,
-      });
+      return createWithUniqueSlug(displayName, existingSlugs, (slug) =>
+        oidcApi.createProvider(organization.slug, {
+          slug,
+          display_name: displayName.trim(),
+          issuer_url: issuerUrl.trim(),
+          client_id: clientId.trim(),
+          client_secret: clientSecret.trim() ? clientSecret.trim() : null,
+          scopes,
+          groups_claim: groupsClaim.trim() || "groups",
+          pinned_jwks_json: offlineJwks ? pinnedJwksValue : null,
+          group_mappings: rules,
+          enabled,
+          verify_connection: true,
+        }),
+      );
     },
     onSuccess: (saved) => {
       const wasEdit = Boolean(editingSlug);

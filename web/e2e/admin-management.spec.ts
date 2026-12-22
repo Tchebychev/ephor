@@ -20,6 +20,27 @@ test("organization, team, and member administration use dedicated dialogs", asyn
   await expect(page.getByTestId("command-center-workbench")).toBeVisible();
   await page.getByTestId("admin-nav-organizations").click();
 
+  const organizationEndpoint = `${server.baseUrl}/api/v1/organizations`;
+  const organizationSlugAttempts: string[] = [];
+  await page.route(organizationEndpoint, async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+
+    const requestBody = route.request().postDataJSON() as { slug: string };
+    organizationSlugAttempts.push(requestBody.slug);
+    if (organizationSlugAttempts.length === 1) {
+      await route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "conflict", message: "Organization slug already exists" }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+
   await page.getByTestId("open-organization-modal").click();
   const organizationDialog = page.getByRole("dialog", { name: "Organisation" });
   await expect(organizationDialog).toBeVisible();
@@ -27,15 +48,17 @@ test("organization, team, and member administration use dedicated dialogs", asyn
   await organizationDialog.getByTestId("organization-create-name").fill("Modal Organization");
   const organizationCreated = page.waitForResponse(
     (response) =>
-      response.url().endsWith("/api/v1/organizations") &&
-      response.request().method() === "POST",
+      response.url() === organizationEndpoint &&
+      response.request().method() === "POST" &&
+      response.status() === 201,
   );
   await organizationDialog.getByTestId("create-organization-btn").click();
   const organizationResponse = await organizationCreated;
   expect(organizationResponse.request().postDataJSON()).toMatchObject({
-    slug: "modal-organization",
+    slug: "modal-organization-2",
     name: "Modal Organization",
   });
+  expect(organizationSlugAttempts).toEqual(["modal-organization", "modal-organization-2"]);
   await expect(organizationDialog).toBeHidden();
 
   await page.getByTestId("open-teams-modal").click();
@@ -45,7 +68,7 @@ test("organization, team, and member administration use dedicated dialogs", asyn
   await teamsDialog.getByTestId("team-name-input").fill("Équipe AppSec");
   const teamCreated = page.waitForResponse(
     (response) =>
-      response.url().endsWith("/api/v1/organizations/modal-organization/teams") &&
+      response.url().endsWith("/api/v1/organizations/modal-organization-2/teams") &&
       response.request().method() === "POST",
   );
   await teamsDialog.getByTestId("create-team-btn").click();
@@ -60,7 +83,7 @@ test("organization, team, and member administration use dedicated dialogs", asyn
   await teamsDialog.getByTestId("team-name-input").fill("Équipe AppSec");
   const duplicateTeamCreated = page.waitForResponse(
     (response) =>
-      response.url().endsWith("/api/v1/organizations/modal-organization/teams") &&
+      response.url().endsWith("/api/v1/organizations/modal-organization-2/teams") &&
       response.request().method() === "POST",
   );
   await teamsDialog.getByTestId("create-team-btn").click();

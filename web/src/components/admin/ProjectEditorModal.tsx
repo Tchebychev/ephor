@@ -10,7 +10,7 @@ import type {
 } from "../../types/domain";
 import { AdminModal } from "./AdminModal";
 import { ProjectTagEditor } from "./ProjectTagEditor";
-import { createUniqueSlug } from "../../utils/slug";
+import { createWithUniqueSlug } from "../../utils/slug";
 
 const SEVERITIES: QualityGateSeverity[] = ["info", "low", "medium", "high", "critical"];
 const LEGACY_GATE_OPTION = "__legacy_threshold__";
@@ -106,19 +106,23 @@ export function ProjectEditorModal({
       if (!existingProjectSlugs) {
         throw new Error("Impossible de vérifier l’unicité du slug des projets.");
       }
-      return api.createProject(organization.slug, {
-        slug: createUniqueSlug(draft.name, existingProjectSlugs),
-        name: draft.name.trim(),
-        default_branch: draft.defaultBranch.trim() || "main",
-        subpath: draft.subpath.trim() || null,
-        ...(canManageSecurityGates
-          ? {
-              security_gate_id:
-                draft.securityGateId === LEGACY_GATE_OPTION ? null : draft.securityGateId || null,
-            }
-          : {}),
-        tags: draft.tags,
-      });
+      return createWithUniqueSlug(draft.name, existingProjectSlugs, (slug) =>
+        api.createProject(organization.slug, {
+          slug,
+          name: draft.name.trim(),
+          default_branch: draft.defaultBranch.trim() || "main",
+          subpath: draft.subpath.trim() || null,
+          ...(canManageSecurityGates
+            ? {
+                security_gate_id:
+                  draft.securityGateId === LEGACY_GATE_OPTION
+                    ? null
+                    : draft.securityGateId || null,
+              }
+            : {}),
+          tags: draft.tags,
+        }),
+      );
     },
     onSuccess: () => {
       onSaved();

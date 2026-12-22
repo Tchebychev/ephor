@@ -1,3 +1,5 @@
+import { ApiClientError } from "../api/client";
+
 export function slugifyDisplayName(displayName: string): string {
   return displayName
     .normalize("NFKD")
@@ -19,4 +21,24 @@ export function createUniqueSlug(displayName: string, existingSlugs: Iterable<st
     slug = `${baseSlug}-${suffix}`;
   }
   return slug;
+}
+
+export async function createWithUniqueSlug<T>(
+  displayName: string,
+  existingSlugs: Iterable<string>,
+  create: (slug: string) => Promise<T>,
+): Promise<T> {
+  const usedSlugs = new Set(Array.from(existingSlugs, (slug) => slug.toLowerCase()));
+
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const slug = createUniqueSlug(displayName, usedSlugs);
+    try {
+      return await create(slug);
+    } catch (error) {
+      if (!(error instanceof ApiClientError) || error.status !== 409) throw error;
+      usedSlugs.add(slug);
+    }
+  }
+
+  throw new Error("Impossible de générer un slug unique pour ce nom.");
 }
