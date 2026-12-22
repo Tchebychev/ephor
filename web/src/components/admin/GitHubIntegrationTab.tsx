@@ -610,7 +610,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
           renderActions={(item) => {
             const installation = installations.find(({ id }) => id === item.id);
             if (!installation) return null;
-            const isSelected = activeInstallation?.id === installation.id;
             return (
               <>
                 <button
@@ -624,7 +623,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
                 </button>
                 <button
                   type="button"
-                  className={`cc-btn ${isSelected ? "cc-btn-primary" : ""}`}
+                  className="cc-btn"
                   data-testid={`open-github-projects-${installation.id}`}
                   onClick={() => {
                     setSelectedInstallationId(installation.id);

@@ -151,6 +151,9 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
     "true",
   );
   await expect(page.getByTestId(`gitlab-conn-${createdBody.id}`)).toBeVisible();
+  await expect(page.getByTestId(`open-connection-projects-${createdBody.id}`)).toHaveClass(
+    "cc-btn",
+  );
   await expect(page.getByTestId(`gitlab-health-${createdBody.id}`)).toContainText("En attente");
   await expect(page.getByTestId(`gitlab-server-scan-badge-${createdBody.id}`)).toContainText(
     "Analyse serveur active",
@@ -282,6 +285,7 @@ test("GitHub configuration verifies before saving, keeps the draft on failure, a
   expect(savedBody.server_scan_enabled).toBe(true);
   await expect(page.getByTestId("github-editor-modal")).toBeHidden();
   await expect(page.getByRole("heading", { name: "GitHub App", exact: true })).toBeVisible();
+  await expect(page.getByTestId(`open-github-projects-${savedBody.id}`)).toHaveClass("cc-btn");
   await expect(page.getByTestId(`github-health-${savedBody.id}`)).toContainText("En attente");
   await expect(page.getByTestId(`gh-test-btn-${savedBody.id}`)).toHaveCount(0);
   await expect(page.getByTestId(`gh-server-scan-badge-${savedBody.id}`)).toContainText(
