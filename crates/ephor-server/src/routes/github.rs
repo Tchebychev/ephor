@@ -1434,7 +1434,7 @@ pub async fn import_github_repositories(
              )
              VALUES ($1, $2, $3, $4, $5, 'github', $6, $7)
              RETURNING id, organization_id, slug, name, subpath, default_branch,
-                       quality_gate_min_severity, scm_provider, scm_external_repo_id,
+                       quality_gate_min_severity, security_gate_id, scm_provider, scm_external_repo_id,
                        scm_repo_full_name, created_at, updated_at",
         )
         .bind(org.id)

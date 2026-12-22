@@ -74,10 +74,31 @@ test("GitLab import opens one modal per connection and bulk-selects all paginate
   let importedProjectIds: number[] = [];
 
   await page.route(apiBase, (route) => route.fulfill({ json: connections }));
-  await page.route(`${apiBase}/*/test`, (route) =>
-    route.fulfill({
-      json: { ok: true, message: "Connexion GitLab vérifiée.", latency_ms: 12 },
-    }),
+  await page.route(
+    `${server.baseUrl}/api/v1/organizations/${server.orgSlug}/integrations/health`,
+    (route) =>
+      route.fulfill({
+        json: [
+          {
+            provider: "gitlab",
+            integration_id: firstConnectionId,
+            name: "GitLab Production",
+            status: "unknown",
+            last_checked_at: null,
+            last_success_at: null,
+            consecutive_failures: 0,
+          },
+          {
+            provider: "gitlab",
+            integration_id: secondConnectionId,
+            name: "GitLab Staging",
+            status: "healthy",
+            last_checked_at: new Date().toISOString(),
+            last_success_at: new Date().toISOString(),
+            consecutive_failures: 0,
+          },
+        ],
+      }),
   );
   await page.route(`${apiBase}/*/projects**`, async (route) => {
     const url = new URL(route.request().url());
@@ -122,39 +143,32 @@ test("GitLab import opens one modal per connection and bulk-selects all paginate
 
   await loginToGitLabAdmin(page);
 
-  const firstCard = page.getByTestId(`gitlab-conn-${firstConnectionId}`);
-  const secondCard = page.getByTestId(`gitlab-conn-${secondConnectionId}`);
+  const firstSelector = page.getByTestId(`gitlab-conn-select-${firstConnectionId}`);
+  const secondSelector = page.getByTestId(`gitlab-conn-select-${secondConnectionId}`);
   await expect(page.getByTestId("gitlab-guided-import-card")).toHaveCount(0);
+  await expect(firstSelector).toHaveAttribute("aria-pressed", "true");
+  await expect(firstSelector).toContainText("En attente");
+  await expect(secondSelector).toContainText("Saine");
+  await expect(secondSelector).toHaveAttribute("aria-pressed", "false");
 
-  const secondConnectionTest = page.waitForResponse(
-    (response) =>
-      response.url() === `${apiBase}/${secondConnectionId}/test` &&
-      response.request().method() === "POST",
-  );
-  await secondCard.getByTestId(`gitlab-test-btn-${secondConnectionId}`).click();
-  await secondConnectionTest;
-  await expect(secondCard.getByTestId(`gitlab-conn-status-${secondConnectionId}`)).toContainText(
-    "Connecté",
-  );
-
-  const sourceButton = page.getByTestId(`open-connection-projects-${firstConnectionId}`);
-  const otherSourceButton = page.getByTestId(`open-connection-projects-${secondConnectionId}`);
-  await expect(sourceButton).toHaveClass(/cc-btn(?!-primary)/);
-  expect(await sourceButton.getAttribute("class")).toBe(await otherSourceButton.getAttribute("class"));
+  await secondSelector.click();
+  await expect(page.getByTestId(`gitlab-conn-${secondConnectionId}`)).toBeVisible();
+  await firstSelector.click();
+  const firstCard = page.getByTestId(`gitlab-conn-${firstConnectionId}`);
+  await expect(firstCard).toBeVisible();
+  const sourceButton = firstCard.getByTestId(`open-connection-projects-${firstConnectionId}`);
+  await expect(sourceButton).toHaveText("Parcourir les projets");
   await sourceButton.click();
 
   const modal = page.getByTestId("gitlab-project-list-dialog");
   await expect(modal).toBeVisible();
   await expect(modal.getByRole("heading")).toContainText("GitLab Production");
-  await expect(firstCard.getByTestId(`gitlab-conn-status-${firstConnectionId}`)).toContainText(
-    "Non testé",
+  await expect(firstCard.getByTestId(`gitlab-health-${firstConnectionId}`)).toContainText(
+    "En attente",
   );
-  await expect(secondCard.getByTestId(`gitlab-conn-status-${secondConnectionId}`)).toContainText(
-    "Connecté",
-  );
-  expect(
-    await firstCard.evaluate((element) => getComputedStyle(element).borderTopColor),
-  ).toBe(await secondCard.evaluate((element) => getComputedStyle(element).borderTopColor));
+  await expect(secondSelector).toContainText("Saine");
+  await expect(firstSelector).toHaveAttribute("aria-pressed", "true");
+  await expect(secondSelector).toHaveAttribute("aria-pressed", "false");
   await expect(modal.locator("tbody tr")).toHaveCount(1000, { timeout: 30_000 });
 
   const selectAll = modal.getByTestId("gitlab-modal-select-all");

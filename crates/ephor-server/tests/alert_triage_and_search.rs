@@ -582,7 +582,7 @@ async fn alert_search_filtering_pagination_bucket_counts_detail_and_rbac_scoping
     assert_eq!(page2["items"].as_array().expect("items").len(), 2);
     assert_ne!(page1["items"][0]["id"], page2["items"][0]["id"]);
 
-    // 6. PR delta scope query + PR Quality Gate status.
+    // 6. PR delta scope query + PR Security Gate status.
     let pr_alerts: Value = client
         .get(format!(
             "{base}/api/v1/projects/default/app-alpha/alerts?pr_number=42"
@@ -1125,7 +1125,7 @@ async fn triage_propagates_across_project_fingerprint_from_main_to_pr_and_flips_
     );
     let report = build_report(vec![finding], vec![], &[Pillar::Sast]);
 
-    // 1. PR #77 scan detects `shared_fp` -> PR Quality Gate FAILS.
+    // 1. PR #77 scan detects `shared_fp` -> PR Security Gate FAILS.
     let pr_scan = ingest_and_wait(
         &client,
         base,
@@ -1193,7 +1193,7 @@ async fn triage_propagates_across_project_fingerprint_from_main_to_pr_and_flips_
     assert_ne!(main_alert_id, pr_alert_id);
     assert_eq!(pr_alerts_before["quality_gate"]["status"], "fail");
 
-    // 3. Triage ONLY the `main` alert -> propagates to PR #77 and flips PR Quality Gate from FAIL to PASS!
+    // 3. Triage ONLY the `main` alert -> propagates to PR #77 and flips PR Security Gate from FAIL to PASS!
     let triaged: Value = client
         .post(format!("{base}/api/v1/alerts/{main_alert_id}/triage"))
         .header(COOKIE, &admin.cookie)
@@ -1233,7 +1233,7 @@ async fn triage_propagates_across_project_fingerprint_from_main_to_pr_and_flips_
         .iter()
         .any(|e| e["event_type"] == "triaged"));
 
-    // PR Quality Gate on BOTH `GET /api/v1/scans/{pr_scan_id}` and alerts overview flipped to PASS!
+    // PR Security Gate on BOTH `GET /api/v1/scans/{pr_scan_id}` and alerts overview flipped to PASS!
     let pr_scan_after: Value = client
         .get(format!("{base}/api/v1/scans/{pr_scan_id}"))
         .header(COOKIE, &admin.cookie)
@@ -1279,7 +1279,7 @@ async fn triage_propagates_across_project_fingerprint_from_main_to_pr_and_flips_
     assert_eq!(pr_alerts_after["bucket_counts"]["open"], 0);
     assert_eq!(pr_alerts_after["bucket_counts"]["triaged"], 1);
 
-    // 4. Reopen on `main` propagates back to PR #77 and flips PR Quality Gate back to FAIL!
+    // 4. Reopen on `main` propagates back to PR #77 and flips PR Security Gate back to FAIL!
     let _reopened: Value = client
         .post(format!("{base}/api/v1/alerts/{main_alert_id}/reopen"))
         .header(COOKIE, &admin.cookie)
@@ -1891,7 +1891,7 @@ async fn accepted_risk_expiration_returns_alert_to_open_flips_pr_quality_gate_an
         .expect("pr alert id")
         .to_string();
 
-    // Triage both as `accepted_risk` with future expiration -> PR #88 Quality Gate flips to PASS.
+    // Triage both as `accepted_risk` with future expiration -> PR #88 Security Gate flips to PASS.
     let exp_triage: Value = client
         .post(format!("{base}/api/v1/alerts/{expiring_id}/triage"))
         .header(COOKIE, &admin.cookie)
@@ -2013,7 +2013,7 @@ async fn accepted_risk_expiration_returns_alert_to_open_flips_pr_quality_gate_an
     assert_eq!(future_detail["bucket"], "triaged");
     assert_eq!(future_detail["active_triage"]["decision"], "accepted_risk");
 
-    // PR #88 Quality Gate flipped BACK from PASS to FAIL!
+    // PR #88 Security Gate flipped BACK from PASS to FAIL!
     let pr_scan_fail: Value = client
         .get(format!("{base}/api/v1/scans/{pr_scan_id}"))
         .header(COOKIE, &admin.cookie)

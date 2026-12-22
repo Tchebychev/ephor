@@ -259,7 +259,7 @@ pub async fn process_github_pr_feedback_job(
     Ok(())
 }
 
-/// Maps `ephor Server`'s Quality Gate status + engine outcomes to a GitHub Check Run conclusion.
+/// Maps `ephor Server`'s Security Gate status + engine outcomes to a GitHub Check Run conclusion.
 ///
 /// - `fail` -> `"failure"`
 /// - `pass` with all executed engines succeeding -> `"success"`
@@ -566,8 +566,8 @@ fn build_check_run_annotation(
 
 fn build_check_run_title(conclusion: &str, active_count: usize, suppressed_count: usize) -> String {
     let verdict = match conclusion {
-        "success" => "Quality Gate Passed",
-        "failure" => "Quality Gate Failed",
+        "success" => "Security Gate Passed",
+        "failure" => "Security Gate Failed",
         _ => "Partial Scan (Neutral)",
     };
     if suppressed_count > 0 {
@@ -598,7 +598,7 @@ fn build_check_run_summary(
     );
     let _ = writeln!(
         md,
-        "- **Verdict**: `{conclusion}` (Quality Gate: `{}`)",
+        "- **Verdict**: `{conclusion}` (Security Gate: `{}`)",
         ctx.quality_gate_status
     );
     let _ = writeln!(

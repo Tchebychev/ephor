@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, ShieldOff, X } from "lucide-react";
+import { Check, Copy, Plus, ShieldOff, X } from "lucide-react";
 
 import { api, ApiClientError } from "../../api/client";
 import type { AdminTabProps } from "../../extensions/registry";
@@ -19,6 +19,10 @@ import {
 } from "../../types/domain";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { AdminWizardModal } from "./AdminWizardModal";
+import {
+  AdminListWithDetails,
+  type AdminListItem,
+} from "./AdminListWithDetails";
 import { TokenProjectPicker } from "./TokenProjectPicker";
 
 interface PermissionOption {
@@ -66,17 +70,6 @@ const SCOPE_PREFIX_TAGS: Record<ApiTokenScope, string> = {
   project: "ephor_proj_",
   user: "ephor_user_",
 };
-
-function scopeBadgeStyle(scope: ApiTokenScope): { background: string; color: string } {
-  switch (scope) {
-    case "organization":
-      return { background: "var(--pil-sast-bg)", color: "var(--pil-sast-fg)" };
-    case "project":
-      return { background: "var(--pil-sca-bg)", color: "var(--pil-sca-fg)" };
-    case "user":
-      return { background: "var(--pil-secrets-bg)", color: "var(--pil-secrets-fg)" };
-  }
-}
 
 export function ApiTokensTab({ me, organization }: AdminTabProps) {
   const queryClient = useQueryClient();
@@ -204,6 +197,40 @@ export function ApiTokensTab({ me, organization }: AdminTabProps) {
   }
 
   const tokens = tokensQuery.data ?? [];
+  const cardItems: AdminListItem[] = tokens.map((token) => {
+    const isRevoked = Boolean(token.revoked_at);
+    const isExpired =
+      !isRevoked && Boolean(token.expires_at) && new Date(token.expires_at!).getTime() <= Date.now();
+    const targetDetail =
+      token.scope === "project"
+        ? token.project_slug ??
+          projects.find((project) => project.id === token.project_id)?.slug ??
+          "Projet"
+        : token.scope === "user"
+          ? token.owner_user_id === me.user.id
+            ? "Votre compte"
+            : (token.owner_email ?? "Compte utilisateur")
+          : "Toute l’organisation";
+    return {
+      id: token.id,
+      testId: `token-row-${token.token_prefix}`,
+      selectorTestId: `token-select-${token.token_prefix}`,
+      name: token.name,
+      kind: `Jeton API · ${SCOPE_LABELS[token.scope]}`,
+      subtitle: targetDetail,
+      summary: token.permissions.map((permission) => PERMISSION_CHIP_LABELS[permission]).join(" · "),
+      statusLabel: isRevoked ? "Révoqué" : isExpired ? "Expiré" : "Actif",
+      statusTone: isRevoked ? "error" : isExpired ? "warning" : "good",
+      details: [
+        { label: "Périmètre", value: targetDetail },
+        { label: "Permissions", value: token.permissions.map((permission) => PERMISSION_CHIP_LABELS[permission]).join(", ") },
+        { label: "Préfixe", value: `${SCOPE_PREFIX_TAGS[token.scope]}${token.token_prefix}…` },
+        { label: "Créé", value: formatTimestamp(token.created_at) },
+        { label: "Dernière utilisation", value: formatTimestamp(token.last_used_at) },
+        { label: "Expiration", value: formatTimestamp(token.expires_at) },
+      ],
+    };
+  });
   const scopeOptions: { value: ApiTokenScope; label: string; description: string }[] = [];
   if (isOrgAdmin) {
     scopeOptions.push({
@@ -307,20 +334,6 @@ export function ApiTokensTab({ me, organization }: AdminTabProps) {
           </div>
         </section>
       )}
-
-      <div style={{ display: "flex", justifyContent: "flex-end" }}>
-        <button
-          type="button"
-          className="cc-btn cc-btn-primary"
-          data-testid="open-token-create-modal"
-          onClick={() => {
-            setFormError(null);
-            setCreateWizardOpen(true);
-          }}
-        >
-          Créer un jeton API
-        </button>
-      </div>
 
       <AdminWizardModal
         key={formVersion}
@@ -481,154 +494,66 @@ export function ApiTokensTab({ me, organization }: AdminTabProps) {
 
       {/* Token Table */}
       <section className="cc-card" data-testid="tokens-table-card">
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            gap: 12,
-            marginBottom: 12,
-          }}
-        >
+        <div className="cc-admin-section-header" data-testid="tokens-section-header">
           <h3 style={{ margin: 0, fontSize: 14, color: "var(--text-strong)" }}>
             {showRevokedTokens
               ? `Jetons révoqués (${tokens.length})`
               : `Jetons API (${tokens.length})`}
           </h3>
-          <button
-            type="button"
-            className="cc-btn"
-            data-testid="toggle-revoked-tokens"
-            aria-pressed={showRevokedTokens}
-            onClick={() => setShowRevokedTokens((visible) => !visible)}
-            style={{ padding: "5px 8px", fontSize: 11.5 }}
-          >
-            {showRevokedTokens ? "Afficher les jetons actifs" : "Afficher les jetons révoqués"}
-          </button>
+          <div className="cc-admin-section-actions">
+            <button
+              type="button"
+              className="cc-btn"
+              data-testid="toggle-revoked-tokens"
+              aria-pressed={showRevokedTokens}
+              onClick={() => setShowRevokedTokens((visible) => !visible)}
+              style={{ padding: "5px 8px", fontSize: 11.5 }}
+            >
+              {showRevokedTokens ? "Afficher les jetons actifs" : "Afficher les jetons révoqués"}
+            </button>
+            <button
+              type="button"
+              className="cc-btn cc-btn-primary"
+              data-testid="open-token-create-modal"
+              onClick={() => {
+                setFormError(null);
+                setCreateWizardOpen(true);
+              }}
+            >
+              <Plus size={13} /> Créer un jeton API
+            </button>
+          </div>
         </div>
         {revokeError && (
           <p className="cc-wizard-feedback" role="alert">
             {revokeError}
           </p>
         )}
-        {tokens.length === 0 ? (
-          <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-            {showRevokedTokens
+        <AdminListWithDetails
+          listLabel="Jetons API"
+          items={cardItems}
+          emptyMessage={
+            showRevokedTokens
               ? "Aucun jeton révoqué à afficher."
-              : "Aucun jeton API configuré."}
-          </div>
-        ) : (
-          <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
-              <thead>
-                <tr style={{ borderBottom: "1px solid var(--border-subtle)", textAlign: "left" }}>
-                  <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Nom</th>
-                  <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Périmètre</th>
-                  <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Permissions</th>
-                  <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Préfixe</th>
-                  <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Expiration</th>
-                  <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Statut</th>
-                  <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {tokens.map((t) => {
-                  const isRevoked = Boolean(t.revoked_at);
-                  const isExpired =
-                    !isRevoked &&
-                    Boolean(t.expires_at) &&
-                    new Date(t.expires_at!).getTime() <= Date.now();
-                  const targetDetail =
-                    t.scope === "project"
-                      ? t.project_slug ??
-                        projects.find((p) => p.id === t.project_id)?.slug ??
-                        "Projet"
-                      : t.scope === "user"
-                        ? t.owner_user_id === me.user.id
-                          ? "Votre compte"
-                          : (t.owner_email ?? "Compte utilisateur")
-                        : "Toute l’organisation";
-                  return (
-                    <tr
-                      key={t.id}
-                      data-testid={`token-row-${t.token_prefix}`}
-                      style={{ borderBottom: "1px solid var(--border-row)" }}
-                    >
-                      <td style={{ padding: "8px" }}>
-                        <div style={{ fontWeight: 600, color: "var(--text-strong)" }}>{t.name}</div>
-                        <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                          {targetDetail}
-                        </div>
-                      </td>
-                      <td style={{ padding: "8px" }}>
-                        <span className="cc-badge" style={scopeBadgeStyle(t.scope)}>
-                          {SCOPE_LABELS[t.scope]}
-                        </span>
-                      </td>
-                      <td style={{ padding: "8px" }}>
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                          {t.permissions.map((perm) => (
-                            <span
-                              key={perm}
-                              className="cc-chip"
-                              style={{ fontSize: 10.5, padding: "2px 6px" }}
-                            >
-                              {PERMISSION_CHIP_LABELS[perm]}
-                            </span>
-                          ))}
-                        </div>
-                      </td>
-                      <td
-                        className="font-mono"
-                        style={{ padding: "8px", color: "var(--text-muted)", whiteSpace: "nowrap" }}
-                      >
-                        {SCOPE_PREFIX_TAGS[t.scope]}
-                        {t.token_prefix}…
-                      </td>
-                      <td style={{ padding: "8px", color: "var(--text-muted)" }}>
-                        {formatTimestamp(t.expires_at)}
-                      </td>
-                      <td style={{ padding: "8px" }}>
-                        <span
-                          className="cc-badge"
-                          style={
-                            isRevoked
-                              ? { background: "var(--st-open-bg)", color: "var(--st-open-fg)" }
-                              : isExpired
-                                ? {
-                                    background: "var(--sev-medium-bg)",
-                                    color: "var(--sev-medium-fg)",
-                                  }
-                                : {
-                                    background: "var(--st-mitigated-bg)",
-                                    color: "var(--st-mitigated-fg)",
-                                  }
-                          }
-                        >
-                          {isRevoked ? "Révoqué" : isExpired ? "Expiré" : "Actif"}
-                        </span>
-                      </td>
-                      <td style={{ padding: "8px" }}>
-                        {!isRevoked && (
-                          <button
-                            type="button"
-                            className="cc-btn cc-btn-danger"
-                            data-testid={`revoke-token-${t.token_prefix}`}
-                            disabled={revokeMutation.isPending}
-                            onClick={() => setTokenToRevoke(t)}
-                            style={{ padding: "4px 8px", fontSize: 11.5 }}
-                          >
-                            <ShieldOff size={12} /> Révoquer
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+              : "Aucun jeton API configuré."
+          }
+          renderActions={(item) => {
+            const token = tokens.find(({ id }) => id === item.id);
+            if (!token || token.revoked_at) return null;
+            return (
+              <button
+                type="button"
+                className="cc-btn cc-btn-danger"
+                data-testid={`revoke-token-${token.token_prefix}`}
+                disabled={revokeMutation.isPending}
+                onClick={() => setTokenToRevoke(token)}
+                style={{ padding: "4px 8px", fontSize: 11.5 }}
+              >
+                <ShieldOff size={12} /> Révoquer
+              </button>
+            );
+          }}
+        />
       </section>
 
       <ConfirmDialog

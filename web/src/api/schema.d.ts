@@ -55,7 +55,7 @@ export interface paths {
         put?: never;
         /**
          * Deactivates the active `(Project, Fingerprint)` `TriageDecision`, returning untriaged alerts
-         *     to their underlying presence bucket and recalculating affected Quality Gates.
+         *     to their underlying presence bucket and recalculating affected Security Gates.
          */
         post: operations["reopen_alert"];
         delete?: never;
@@ -76,7 +76,7 @@ export interface paths {
         /**
          * Records a collaborative `(Project, Fingerprint)` `TriageDecision` (`false_positive`,
          *     `accepted_risk`, or `mitigated`), propagating across branches and PRs and recalculating
-         *     affected Quality Gates.
+         *     affected Security Gates.
          */
         post: operations["triage_alert"];
         delete?: never;
@@ -286,7 +286,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Updates `Organization` settings (`Admin` for all fields; org `SecurityLead` for Quality Gate severity only). */
+        /** Updates `Organization` settings. Only an organization `Admin` may modify the default Security Gate policy. */
         patch: operations["update_organization"];
         trace?: never;
     };
@@ -299,7 +299,7 @@ export interface paths {
         };
         /**
          * Lists and filters RBAC-scoped `Alert`s across an `Organization` with per-bucket counts
-         *     and live Quality Gate status.
+         *     and live Security Gate status.
          */
         get: operations["list_org_alerts"];
         put?: never;
@@ -727,8 +727,25 @@ export interface paths {
         /** Lists all `Project`s inside `org` where the caller holds an effective role (`>= Viewer`). */
         get: operations["list_projects"];
         put?: never;
-        /** Creates a `Project` with default `TrackedBranch` (`Admin` or org `SecurityLead`). */
+        /** Creates a `Project` with a default `TrackedBranch` (`SecurityLead+`; Gate assignment is `Admin` only). */
         post: operations["create_project"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/projects/bulk-delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Deletes multiple projects atomically (`Admin` only). */
+        post: operations["bulk_delete_projects"];
         delete?: never;
         options?: never;
         head?: never;
@@ -750,7 +767,7 @@ export interface paths {
         delete: operations["delete_project"];
         options?: never;
         head?: never;
-        /** Updates a `Project`'s metadata, default `TrackedBranch`, or Quality Gate override (`SecurityLead` or `Admin`). */
+        /** Updates project metadata or its default `TrackedBranch` (`SecurityLead+`); Gate policy changes require `Admin`. */
         patch: operations["update_project"];
         trace?: never;
     };
@@ -931,6 +948,59 @@ export interface paths {
          */
         post: operations["preview_scan_schedule"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/security-gates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists Security Gates visible to an organization `SecurityLead` or `Admin`. */
+        get: operations["list_security_gates"];
+        put?: never;
+        /** Creates a named Security Gate (`Admin` only). */
+        post: operations["create_security_gate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/security-gates/default": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Changes the organization's default Security Gate (`Admin` only). */
+        put: operations["set_default_security_gate"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/security-gates/{gate_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Replaces a Security Gate's name and conditions (`Admin` only). */
+        put: operations["update_security_gate"];
+        post?: never;
+        /** Deletes an unused Security Gate (`Admin` only). */
+        delete: operations["delete_security_gate"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1216,7 +1286,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Fetches the current status, summary, Quality Gate verdict, and error details of a `ScanRun`. */
+        /** Fetches the current status, summary, Security Gate verdict, and error details of a `ScanRun`. */
         get: operations["get_scan_run"];
         put?: never;
         post?: never;
@@ -1355,7 +1425,7 @@ export interface components {
         /** @description Full `Alert` detail returned by `GET /api/v1/alerts/{id}` and triage/reopen mutations. */
         AlertDetailResponse: {
             active_triage?: components["schemas"]["TriageDecisionResponse"] | null;
-            /** @description Canonical effective bucket matching the Command Center UI & Quality Gate contract. */
+            /** @description Canonical effective bucket matching the Command Center UI & Security Gate contract. */
             bucket: components["schemas"]["EffectiveAlertBucket"];
             /**
              * Format: date-time
@@ -1521,7 +1591,7 @@ export interface components {
          * @enum {string}
          */
         AlertEventType: "opened" | "severity_changed" | "fixed" | "reopened" | "suppressed_in_code" | "triaged" | "triage_expired" | "commented";
-        /** @description Paginated `Alert` search response with left-rail bucket counts and Quality Gate status. */
+        /** @description Paginated `Alert` search response with left-rail bucket counts and Security Gate status. */
         AlertListResponse: {
             /** @description Per-bucket totals for the active scope and non-bucket filters. */
             bucket_counts: components["schemas"]["AlertBucketCounts"];
@@ -1552,7 +1622,7 @@ export interface components {
         /** @description High-density `Alert` row returned in paginated list responses. */
         AlertSummary: {
             active_triage?: components["schemas"]["TriageDecisionResponse"] | null;
-            /** @description Canonical effective bucket matching the Command Center UI & Quality Gate contract. */
+            /** @description Canonical effective bucket matching the Command Center UI & Security Gate contract. */
             bucket: components["schemas"]["EffectiveAlertBucket"];
             /**
              * Format: int32
@@ -1833,6 +1903,16 @@ export interface components {
             /** @description 8-character visible prefix. */
             token_prefix: string;
         };
+        /** @description Request payload for `POST /api/v1/organizations/{org}/projects/bulk-delete`. */
+        BulkDeleteProjectsRequest: {
+            /** @description Project UUIDs to delete; must contain 1 to 1000 unique IDs from the organization. */
+            project_ids: string[];
+        };
+        /** @description Result of an atomic bulk project deletion. */
+        BulkDeleteProjectsResponse: {
+            /** @description Number of deleted projects. */
+            deleted_count: number;
+        };
         /** @description Git code suppression metadata (`ephor:ignore[...]` or `.ephor-baseline.json`). */
         CodeSuppressionInfo: {
             /** @description Optional human rationale recorded alongside the suppression in Git. */
@@ -2064,6 +2144,11 @@ export interface components {
             /** @description Human-readable project name. */
             name: string;
             quality_gate_min_severity?: components["schemas"]["QualityGateSeverity"] | null;
+            /**
+             * Format: uuid
+             * @description Optional Admin-only Security Gate override (inherits the organization default when omitted).
+             */
+            security_gate_id?: string | null;
             /** @description URL-safe project slug unique within the organization. */
             slug: string;
             /** @description Optional relative monorepo subpath (e.g. `"services/billing"`). */
@@ -2101,6 +2186,14 @@ export interface components {
             /** @description Optional IANA timezone identifier (defaults to `"UTC"`, e.g. `"Europe/Paris"`). */
             timezone?: string | null;
         };
+        CreateSecurityGateRequest: {
+            condition_logic?: components["schemas"]["SecurityGateConditionLogic"] | null;
+            /** @description Legacy flat condition list. Use `expression` for mixed AND/OR groups. */
+            conditions?: components["schemas"]["SecurityGateCondition"][] | null;
+            expression?: components["schemas"]["SecurityGateExpression"] | null;
+            /** @description Human-readable name unique within the organization. */
+            name: string;
+        };
         /** @description Request payload for `POST /api/v1/organizations/{org}/teams`. */
         CreateTeamRequest: {
             /** @description Human-readable team name. */
@@ -2123,7 +2216,7 @@ export interface components {
             webhook: components["schemas"]["OutboundWebhookResponse"];
         };
         /**
-         * @description Effective classification bucket shared by the Command Center UI and Quality Gate evaluation.
+         * @description Effective classification bucket shared by the Command Center UI and Security Gate evaluation.
          * @enum {string}
          */
         EffectiveAlertBucket: "open" | "suppressed" | "triaged" | "fixed";
@@ -2767,12 +2860,17 @@ export interface components {
             created_at: string;
             /**
              * Format: uuid
+             * @description Organization's default Security Gate.
+             */
+            default_security_gate_id: string;
+            /**
+             * Format: uuid
              * @description Unique organization identifier.
              */
             id: string;
             /** @description Human-readable display name. */
             name: string;
-            /** @description Default minimum finding severity that fails Quality Gates (`info|low|medium|high|critical`). */
+            /** @description Legacy scalar threshold retained for API compatibility; `default_security_gate_id` is authoritative. */
             quality_gate_min_severity: string;
             /** @description Stable URL-safe slug (`default` for the bootstrapped organization). */
             slug: string;
@@ -2885,7 +2983,7 @@ export interface components {
             /** @description Canonical IANA timezone identifier. */
             timezone: string;
         };
-        /** @description API representation of a `Project` with its `TrackedBranch`es and effective Quality Gate threshold. */
+        /** @description API representation of a `Project` with its `TrackedBranch`es and effective Security Gate threshold. */
         ProjectResponse: {
             /**
              * Format: date-time
@@ -2899,8 +2997,15 @@ export interface components {
             critical_alerts_count?: number;
             /** @description Default tracked Git branch name. */
             default_branch: string;
-            /** @description Effective Quality Gate minimum severity resolved from project override or organization default. */
+            /** @description Legacy scalar threshold projection; use `effective_security_gate_name` for the active policy. */
             effective_quality_gate_min_severity: string;
+            /**
+             * Format: uuid
+             * @description Effective Security Gate ID, or `null` for a legacy scalar threshold override.
+             */
+            effective_security_gate_id?: string | null;
+            /** @description Effective Security Gate name, including the organization's default when inherited. */
+            effective_security_gate_name: string;
             /**
              * Format: uuid
              * @description Unique project identifier.
@@ -2918,7 +3023,7 @@ export interface components {
              * @description Owning organization identifier.
              */
             organization_id: string;
-            /** @description Optional project-specific Quality Gate override (`null` inherits organization default). */
+            /** @description Legacy project scalar threshold override retained for API compatibility. */
             quality_gate_min_severity?: string | null;
             /** @description Optional immutable external SCM repository identifier. */
             scm_external_repo_id?: string | null;
@@ -2926,6 +3031,11 @@ export interface components {
             scm_provider?: string | null;
             /** @description Optional SCM repository full name. */
             scm_repo_full_name?: string | null;
+            /**
+             * Format: uuid
+             * @description Optional project-specific Security Gate override.
+             */
+            security_gate_id?: string | null;
             /** @description `true` when this project is linked to a GitLab or GitHub integration with `server_scan_enabled = true`. */
             server_scan_eligible?: boolean;
             /** @description Project slug unique within `(organization_id, slug)`. */
@@ -2980,13 +3090,15 @@ export interface components {
             /** @description Unique provider slug used in `POST /api/v1/auth/ldap/{slug}/login`. */
             slug: string;
         };
-        /** @description Current Quality Gate evaluation summary for the queried scope (PR delta, branch, or org). */
+        /** @description Current Security Gate evaluation summary for the queried scope (PR delta, branch, or org). */
         QualityGateOverview: {
             /**
              * Format: int64
-             * @description Number of currently blocking (`open` + `severity >= min_severity`) alerts in scope.
+             * @description Number of alerts violating the effective conditions; maximum-count rules count only the excess.
              */
             blocking_alerts: number;
+            /** @description Effective named Security Gate when the query is project-scoped. */
+            gate_name?: string | null;
             /** @description Commit SHA of the most recent `ScanRun` in scope, if any. */
             latest_commit_sha?: string | null;
             /**
@@ -2994,23 +3106,23 @@ export interface components {
              * @description Most recent `ScanRun` identifier in scope, if any.
              */
             latest_scan_run_id?: string | null;
-            /** @description Effective minimum severity threshold that fails the gate. */
+            /** @description Legacy scalar severity projection retained for API compatibility. */
             min_severity: components["schemas"]["QualityGateSeverity"];
             /**
              * Format: int32
              * @description Pull Request / Merge Request number when viewing a PR delta scope.
              */
             pr_number?: number | null;
-            /** @description Live Quality Gate verdict (`pending`, `pass`, or `fail`). */
+            /** @description Live Security Gate verdict (`pending`, `pass`, or `fail`). */
             status: components["schemas"]["QualityGateStatus"];
         };
         /**
-         * @description Severity threshold used for Quality Gates (`info`, `low`, `medium`, `high`, `critical`).
+         * @description Severity threshold used for Security Gates (`info`, `low`, `medium`, `high`, `critical`).
          * @enum {string}
          */
         QualityGateSeverity: "info" | "low" | "medium" | "high" | "critical";
         /**
-         * @description Server-side Quality Gate verdict for a `ScanRun`.
+         * @description Server-side Security Gate verdict for a `ScanRun`.
          * @enum {string}
          */
         QualityGateStatus: "pending" | "pass" | "fail";
@@ -3164,7 +3276,7 @@ export interface components {
          */
         ScanRunMode: "full" | "diff" | "staged";
         /**
-         * @description Detailed `ScanRun` status, outcomes, summary, and Quality Gate verdict returned by
+         * @description Detailed `ScanRun` status, outcomes, summary, and Security Gate verdict returned by
          *     `GET /api/v1/scans/{id}`.
          */
         ScanRunResponse: {
@@ -3215,7 +3327,7 @@ export interface components {
             project_id: string;
             /** @description Owning `Project` slug. */
             project_slug: string;
-            /** @description Server-side Quality Gate verdict (`pending`, `pass`, `fail`). */
+            /** @description Server-side Security Gate verdict (`pending`, `pass`, `fail`). */
             quality_gate_status: components["schemas"]["QualityGateStatus"];
             /** @description `true` once the raw ingestion payload has been purged from PostgreSQL. */
             raw_payload_purged: boolean;
@@ -3337,6 +3449,81 @@ export interface components {
              * @description Number of scanned references across all pages.
              */
             total: number;
+        };
+        /** @description One condition evaluated against open, untriaged alerts in the current scan scope. */
+        SecurityGateCondition: {
+            minimum_severity: components["schemas"]["QualityGateSeverity"];
+            pillar: components["schemas"]["SecurityGatePillar"];
+            /** @enum {string} */
+            type: "severity_threshold";
+        } | {
+            /** Format: int32 */
+            maximum_count: number;
+            pillar: components["schemas"]["SecurityGatePillar"];
+            severity: components["schemas"]["QualityGateSeverity"];
+            /** @enum {string} */
+            type: "maximum_alerts";
+        };
+        /**
+         * @description Operator used to combine condition-violation predicates in a Security Gate expression group.
+         * @enum {string}
+         */
+        SecurityGateConditionLogic: "and" | "or";
+        /** @description Boolean expression whose leaves are violated `SecurityGateCondition` predicates. */
+        SecurityGateExpression: {
+            children: components["schemas"]["SecurityGateExpressionNode"][];
+            operator: components["schemas"]["SecurityGateConditionLogic"];
+        };
+        /** @description Condition or nested operator group within a `SecurityGateExpression`. */
+        SecurityGateExpressionNode: {
+            condition: components["schemas"]["SecurityGateCondition"];
+            /** @enum {string} */
+            type: "condition";
+        } | {
+            children: components["schemas"]["SecurityGateExpressionNode"][];
+            operator: components["schemas"]["SecurityGateConditionLogic"];
+            /** @enum {string} */
+            type: "group";
+        };
+        /**
+         * @description Security analysis pillar targeted by a `SecurityGateCondition`.
+         * @enum {string}
+         */
+        SecurityGatePillar: "sast" | "sca" | "secrets";
+        /** @description Organization-owned Security Gate returned by the management API. */
+        SecurityGateResponse: {
+            /** @description Legacy operator projection; nested expressions report `or` to remain fail-closed. */
+            condition_logic: components["schemas"]["SecurityGateConditionLogic"];
+            /** @description Legacy flattened conditions; use `expression` for nested logic. */
+            conditions: components["schemas"]["SecurityGateCondition"][];
+            /** Format: date-time */
+            created_at: string;
+            /** @description Canonical boolean expression used to evaluate this Gate. */
+            expression: components["schemas"]["SecurityGateExpression"];
+            /** Format: uuid */
+            id: string;
+            is_default: boolean;
+            name: string;
+            /** Format: uuid */
+            organization_id: string;
+            /** Format: int64 */
+            project_assignments: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        SetDefaultSecurityGateRequest: {
+            /**
+             * Format: uuid
+             * @description Security Gate that becomes the organization's default.
+             */
+            gate_id: string;
+        };
+        SetDefaultSecurityGateResponse: {
+            /**
+             * Format: uuid
+             * @description ID of the organization's new default Security Gate.
+             */
+            default_security_gate_id: string;
         };
         /** @description Persistent `Team` entity within an `Organization`. */
         Team: {
@@ -3673,6 +3860,11 @@ export interface components {
             /** @description Updated display name. */
             name?: string | null;
             quality_gate_min_severity?: components["schemas"]["QualityGateSeverity"] | null;
+            /**
+             * Format: uuid
+             * @description Updated Admin-only Security Gate override (`Some(Some(id))` sets, `Some(None)` inherits organization default).
+             */
+            security_gate_id?: string | null;
             /** @description Updated relative monorepo subpath (`Some(Some("..."))` sets, `Some(None)` clears). */
             subpath?: string | null;
             /** @description Replacement project tag map; omit to keep existing tags or send an empty map to clear them. */
@@ -3721,6 +3913,14 @@ export interface components {
             ref_name?: string | null;
             /** @description Updated IANA timezone identifier. */
             timezone?: string | null;
+        };
+        UpdateSecurityGateRequest: {
+            condition_logic?: components["schemas"]["SecurityGateConditionLogic"] | null;
+            /** @description Replacement legacy flat condition list. Use `expression` for mixed AND/OR groups. */
+            conditions?: components["schemas"]["SecurityGateCondition"][] | null;
+            expression?: components["schemas"]["SecurityGateExpression"] | null;
+            /** @description Replacement human-readable name. */
+            name: string;
         };
         /** @description Request payload for `PATCH /api/v1/organizations/{org}/teams/{team}`. */
         UpdateTeamRequest: {
@@ -4666,7 +4866,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Filtered paginated alerts with bucket counts and Quality Gate status */
+            /** @description Filtered paginated alerts with bucket counts and Security Gate status */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -6419,7 +6619,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiErrorBody"];
                 };
             };
-            /** @description Requires SecurityLead or Admin role */
+            /** @description Requires SecurityLead role; Security Gate overrides require Admin */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6430,6 +6630,60 @@ export interface operations {
             };
             /** @description Project slug already exists in organization */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    bulk_delete_projects: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkDeleteProjectsRequest"];
+            };
+        };
+        responses: {
+            /** @description Projects deleted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkDeleteProjectsResponse"];
+                };
+            };
+            /** @description Invalid project ID list */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires organization Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description One or more projects not found in the organization */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6559,7 +6813,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiErrorBody"];
                 };
             };
-            /** @description Requires SecurityLead or Admin project role */
+            /** @description Requires SecurityLead role; Security Gate changes require organization Admin */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7343,6 +7597,252 @@ export interface operations {
             };
             /** @description Requires SecurityLead+ role */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    list_security_gates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Organization Security Gates */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityGateResponse"][];
+                };
+            };
+            /** @description Requires organization SecurityLead role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    create_security_gate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateSecurityGateRequest"];
+            };
+        };
+        responses: {
+            /** @description Security Gate created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityGateResponse"];
+                };
+            };
+            /** @description Invalid name or conditions */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires organization Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description A Security Gate with this name already exists */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    set_default_security_gate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetDefaultSecurityGateRequest"];
+            };
+        };
+        responses: {
+            /** @description Default Security Gate updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetDefaultSecurityGateResponse"];
+                };
+            };
+            /** @description Requires organization Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Security Gate not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    update_security_gate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Security Gate ID */
+                gate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSecurityGateRequest"];
+            };
+        };
+        responses: {
+            /** @description Security Gate updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityGateResponse"];
+                };
+            };
+            /** @description Invalid name or conditions */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires organization Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Security Gate not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Name conflict or a nested Gate was updated without its expression */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    delete_security_gate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Security Gate ID */
+                gate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Security Gate deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires organization Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Security Gate not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Security Gate is assigned as a default or project override */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8466,7 +8966,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Filtered paginated project alerts with bucket counts and Quality Gate status */
+            /** @description Filtered paginated project alerts with bucket counts and Security Gate status */
             200: {
                 headers: {
                     [name: string]: unknown;

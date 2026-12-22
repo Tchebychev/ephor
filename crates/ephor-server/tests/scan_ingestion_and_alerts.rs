@@ -1949,7 +1949,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
     assert_eq!(pr101["status"], "completed");
     assert_eq!(
         pr101["quality_gate_status"], "pass",
-        "pre-existing main alert and below-threshold medium must pass PR quality gate"
+        "pre-existing main alert and below-threshold medium must pass PR Security Gate"
     );
 
     // Verify PR #101 delta contains ONLY fp_pr_medium, and main is untouched!
@@ -2141,10 +2141,10 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
     let pr104 = wait_for_scan_terminal(&client, base, &token, &pr104_id).await;
     assert_eq!(
         pr104["quality_gate_status"], "pass",
-        "active project triage decision must exclude finding from blocking Quality Gate"
+        "active project triage decision must exclude finding from blocking Security Gate"
     );
 
-    // 7. EXPIRED AcceptedRisk TriageDecision MUST NOT suppress PR Quality Gate -> FAIL!
+    // 7. EXPIRED AcceptedRisk TriageDecision MUST NOT suppress PR Security Gate -> FAIL!
     sqlx::query(
         "INSERT INTO triage_decisions
             (project_id, fingerprint, decision, reason, expires_at, actor_label, is_active)
@@ -2191,10 +2191,10 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
     let pr105 = wait_for_scan_terminal(&client, base, &token, &pr105_id).await;
     assert_eq!(
         pr105["quality_gate_status"], "fail",
-        "expired AcceptedRisk must fail Quality Gate"
+        "expired AcceptedRisk must fail Security Gate"
     );
 
-    // 8. Project-level Quality Gate override (`medium`) overrides Org default (`high`) -> Medium FAILS!
+    // 8. Project-level Security Gate override (`medium`) overrides Org default (`high`) -> Medium FAILS!
     let patch_proj = client
         .patch(format!(
             "{base}/api/v1/organizations/default/projects/pr-gate-app"
@@ -2659,6 +2659,485 @@ async fn unredacted_sarif_secrets_are_scrubbed_before_persisting_scan_runs_raw_p
             !raw_text.contains(secret),
             "plaintext secret MUST NEVER exist in scan_runs.raw_payload: leaked '{secret}' in {raw_text}"
         );
+    }
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn custom_security_gate_evaluates_per_pillar_thresholds_and_alert_limits() {
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        run_worker: true,
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login_as(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+    let created_gate = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/security-gates"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "name": "Pillar-specific policy",
+            "conditions": [
+                {
+                    "type": "severity_threshold",
+                    "pillar": "sca",
+                    "minimum_severity": "high"
+                },
+                {
+                    "type": "maximum_alerts",
+                    "pillar": "secrets",
+                    "severity": "medium",
+                    "maximum_count": 0
+                }
+            ],
+            "condition_logic": "and"
+        }))
+        .send()
+        .await
+        .expect("create custom Security Gate");
+    assert_eq!(created_gate.status(), StatusCode::CREATED);
+    let gate: Value = created_gate.json().await.expect("Security Gate JSON");
+    let gate_id = gate["id"].as_str().expect("Security Gate ID");
+
+    create_project(&client, base, &admin, "custom-gate-app", "Custom Gate App").await;
+    let assigned = client
+        .patch(format!(
+            "{base}/api/v1/organizations/default/projects/custom-gate-app"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "security_gate_id": gate_id }))
+        .send()
+        .await
+        .expect("assign custom Security Gate");
+    assert_eq!(assigned.status(), StatusCode::OK);
+
+    let token = create_token(
+        &client,
+        base,
+        &admin,
+        "ci-custom-gate",
+        Some("custom-gate-app"),
+    )
+    .await;
+    let outcomes = vec![
+        EngineOutcome {
+            engine: "opengrep".to_string(),
+            pillar: Pillar::Sast,
+            status: EngineStatus::Succeeded,
+            findings_count: 1,
+            duration_ms: 10,
+        },
+        EngineOutcome {
+            engine: "osv-scanner".to_string(),
+            pillar: Pillar::Sca,
+            status: EngineStatus::Succeeded,
+            findings_count: 1,
+            duration_ms: 10,
+        },
+        EngineOutcome {
+            engine: "ephor-secrets".to_string(),
+            pillar: Pillar::Secrets,
+            status: EngineStatus::Succeeded,
+            findings_count: 1,
+            duration_ms: 10,
+        },
+    ];
+
+    for (pr_number, pillar, severity, fingerprint, engine, expected_gate_status) in [
+        (
+            701,
+            Pillar::Sast,
+            Severity::Critical,
+            "a100000000000000000000000000000000000000000000000000000000000001",
+            "opengrep",
+            "pass",
+        ),
+        (
+            702,
+            Pillar::Sca,
+            Severity::High,
+            "a200000000000000000000000000000000000000000000000000000000000002",
+            "osv-scanner",
+            "pass",
+        ),
+        (
+            703,
+            Pillar::Secrets,
+            Severity::Medium,
+            "a300000000000000000000000000000000000000000000000000000000000003",
+            "ephor-secrets",
+            "pass",
+        ),
+    ] {
+        let report = ScanReport {
+            schema_version: ScanReport::CURRENT_SCHEMA_VERSION,
+            target: ".".to_string(),
+            findings: vec![make_finding(
+                pillar,
+                "custom.gate.test",
+                "src/main.rs",
+                17,
+                severity,
+                fingerprint,
+                engine,
+                None,
+            )],
+            suppressed: Vec::new(),
+            outcomes: outcomes.clone(),
+            warnings: Vec::new(),
+            summary: ScanSummary::default(),
+        };
+        let key = format!("custom-gate-pr-{pr_number}");
+        let scan_id = upload_json_scan(
+            &client,
+            base,
+            "custom-gate-app",
+            &token,
+            &format!("custom-gate-sha-{pr_number}"),
+            &format!("feat/custom-gate-{pr_number}"),
+            "full",
+            Some(pr_number),
+            Some("main"),
+            &key,
+            &serde_json::to_value(&report).expect("report JSON"),
+        )
+        .await;
+        let scan = wait_for_scan_terminal(&client, base, &token, &scan_id).await;
+        assert_eq!(scan["status"], "completed");
+        assert_eq!(scan["quality_gate_status"], expected_gate_status);
+    }
+
+    let combined_report = ScanReport {
+        schema_version: ScanReport::CURRENT_SCHEMA_VERSION,
+        target: ".".to_string(),
+        findings: vec![
+            make_finding(
+                Pillar::Sca,
+                "custom.gate.sca",
+                "Cargo.lock",
+                1,
+                Severity::High,
+                "a400000000000000000000000000000000000000000000000000000000000004",
+                "osv-scanner",
+                None,
+            ),
+            make_finding(
+                Pillar::Secrets,
+                "custom.gate.secret",
+                "src/main.rs",
+                42,
+                Severity::Medium,
+                "a500000000000000000000000000000000000000000000000000000000000005",
+                "ephor-secrets",
+                None,
+            ),
+        ],
+        suppressed: Vec::new(),
+        outcomes: outcomes.clone(),
+        warnings: Vec::new(),
+        summary: ScanSummary::default(),
+    };
+    let combined_scan_id = upload_json_scan(
+        &client,
+        base,
+        "custom-gate-app",
+        &token,
+        "custom-gate-sha-704",
+        "feat/custom-gate-704",
+        "full",
+        Some(704),
+        Some("main"),
+        "custom-gate-pr-704",
+        &serde_json::to_value(&combined_report).expect("combined report JSON"),
+    )
+    .await;
+    let combined_scan = wait_for_scan_terminal(&client, base, &token, &combined_scan_id).await;
+    assert_eq!(combined_scan["status"], "completed");
+    assert_eq!(
+        combined_scan["summary"]["security_gate_condition_logic"],
+        "and"
+    );
+    assert_eq!(
+        combined_scan["quality_gate_status"], "fail",
+        "AND should fail only when both configured conditions are violated"
+    );
+
+    let live_response = client
+        .get(format!(
+            "{base}/api/v1/projects/default/custom-gate-app/alerts?pr_number=701"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .send()
+        .await
+        .expect("fetch live Security Gate overview");
+    assert_eq!(live_response.status(), StatusCode::OK);
+    let live_overview: Value = live_response.json().await.expect("live Security Gate JSON");
+    assert_eq!(live_overview["quality_gate"]["status"], "pass");
+    assert_eq!(
+        live_overview["quality_gate"]["gate_name"],
+        "Pillar-specific policy"
+    );
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn mixed_security_gate_expression_evaluates_nested_and_or_groups() {
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        run_worker: true,
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login_as(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+    let expression = json!({
+        "operator": "or",
+        "children": [
+            {
+                "type": "group",
+                "operator": "and",
+                "children": [
+                    {
+                        "type": "condition",
+                        "condition": {
+                            "type": "severity_threshold",
+                            "pillar": "sca",
+                            "minimum_severity": "high"
+                        }
+                    },
+                    {
+                        "type": "group",
+                        "operator": "or",
+                        "children": [
+                            {
+                                "type": "condition",
+                                "condition": {
+                                    "type": "maximum_alerts",
+                                    "pillar": "secrets",
+                                    "severity": "medium",
+                                    "maximum_count": 0
+                                }
+                            },
+                            {
+                                "type": "condition",
+                                "condition": {
+                                    "type": "severity_threshold",
+                                    "pillar": "sast",
+                                    "minimum_severity": "critical"
+                                }
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "type": "condition",
+                "condition": {
+                    "type": "maximum_alerts",
+                    "pillar": "secrets",
+                    "severity": "critical",
+                    "maximum_count": 0
+                }
+            }
+        ]
+    });
+    let created_gate = client
+        .post(format!(
+            "{base}/api/v1/organizations/default/security-gates"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({
+            "name": "Mixed nested policy",
+            "expression": expression
+        }))
+        .send()
+        .await
+        .expect("create mixed Security Gate");
+    assert_eq!(created_gate.status(), StatusCode::CREATED);
+    let gate: Value = created_gate.json().await.expect("Security Gate JSON");
+    assert_eq!(gate["expression"], expression);
+
+    create_project(&client, base, &admin, "mixed-gate-app", "Mixed Gate App").await;
+    let assigned = client
+        .patch(format!(
+            "{base}/api/v1/organizations/default/projects/mixed-gate-app"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "security_gate_id": gate["id"] }))
+        .send()
+        .await
+        .expect("assign mixed Security Gate");
+    assert_eq!(assigned.status(), StatusCode::OK);
+
+    let token = create_token(
+        &client,
+        base,
+        &admin,
+        "ci-mixed-gate",
+        Some("mixed-gate-app"),
+    )
+    .await;
+    let outcomes = vec![
+        EngineOutcome {
+            engine: "opengrep".to_string(),
+            pillar: Pillar::Sast,
+            status: EngineStatus::Succeeded,
+            findings_count: 1,
+            duration_ms: 10,
+        },
+        EngineOutcome {
+            engine: "osv-scanner".to_string(),
+            pillar: Pillar::Sca,
+            status: EngineStatus::Succeeded,
+            findings_count: 1,
+            duration_ms: 10,
+        },
+        EngineOutcome {
+            engine: "ephor-secrets".to_string(),
+            pillar: Pillar::Secrets,
+            status: EngineStatus::Succeeded,
+            findings_count: 1,
+            duration_ms: 10,
+        },
+    ];
+    let cases = [
+        (
+            801,
+            vec![make_finding(
+                Pillar::Sca,
+                "mixed.gate.sca",
+                "Cargo.lock",
+                1,
+                Severity::High,
+                "b100000000000000000000000000000000000000000000000000000000000001",
+                "osv-scanner",
+                None,
+            )],
+            "pass",
+            0,
+        ),
+        (
+            802,
+            vec![
+                make_finding(
+                    Pillar::Sca,
+                    "mixed.gate.sca",
+                    "Cargo.lock",
+                    1,
+                    Severity::High,
+                    "b200000000000000000000000000000000000000000000000000000000000002",
+                    "osv-scanner",
+                    None,
+                ),
+                make_finding(
+                    Pillar::Secrets,
+                    "mixed.gate.secret",
+                    "src/main.rs",
+                    42,
+                    Severity::Medium,
+                    "b300000000000000000000000000000000000000000000000000000000000003",
+                    "ephor-secrets",
+                    None,
+                ),
+            ],
+            "fail",
+            2,
+        ),
+        (
+            803,
+            vec![make_finding(
+                Pillar::Sast,
+                "mixed.gate.sast",
+                "src/main.rs",
+                12,
+                Severity::Critical,
+                "b400000000000000000000000000000000000000000000000000000000000004",
+                "opengrep",
+                None,
+            )],
+            "pass",
+            0,
+        ),
+        (
+            804,
+            vec![make_finding(
+                Pillar::Secrets,
+                "mixed.gate.secret",
+                "src/main.rs",
+                42,
+                Severity::Critical,
+                "b500000000000000000000000000000000000000000000000000000000000005",
+                "ephor-secrets",
+                None,
+            )],
+            "fail",
+            1,
+        ),
+    ];
+
+    for (pr_number, findings, expected_gate_status, expected_blocking_alerts) in cases {
+        let report = ScanReport {
+            schema_version: ScanReport::CURRENT_SCHEMA_VERSION,
+            target: ".".to_string(),
+            findings,
+            suppressed: Vec::new(),
+            outcomes: outcomes.clone(),
+            warnings: Vec::new(),
+            summary: ScanSummary::default(),
+        };
+        let key = format!("mixed-gate-pr-{pr_number}");
+        let scan_id = upload_json_scan(
+            &client,
+            base,
+            "mixed-gate-app",
+            &token,
+            &format!("mixed-gate-sha-{pr_number}"),
+            &format!("feat/mixed-gate-{pr_number}"),
+            "full",
+            Some(pr_number),
+            Some("main"),
+            &key,
+            &serde_json::to_value(&report).expect("report JSON"),
+        )
+        .await;
+        let scan = wait_for_scan_terminal(&client, base, &token, &scan_id).await;
+        assert_eq!(scan["status"], "completed");
+        assert_eq!(
+            scan["quality_gate_status"], expected_gate_status,
+            "unexpected verdict for PR #{pr_number}"
+        );
+        assert_eq!(
+            scan["summary"]["blocking_alerts"], expected_blocking_alerts,
+            "unexpected blocking alert count for PR #{pr_number}"
+        );
+        assert_eq!(scan["summary"]["security_gate_expression"], expression);
     }
 
     server.shutdown().await;

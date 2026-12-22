@@ -21,6 +21,7 @@ import { GitLabIntegrationTab } from "../components/admin/GitLabIntegrationTab";
 import { LdapAdminTab } from "../components/admin/LdapAdminTab";
 import { LdapLoginExtension } from "../components/auth/LdapLoginExtension";
 import { SsoOidcTab } from "../components/admin/SsoOidcTab";
+import { SecurityGatesTab } from "../components/admin/SecurityGatesTab";
 import { OidcLoginButtons } from "../components/auth/OidcLoginButtons";
 import { WebhooksTab } from "../components/admin/WebhooksTab";
 
@@ -142,6 +143,15 @@ export const ADMIN_TABS: AdminTabDefinition[] = [
     component: ApiTokensTab,
   },
   // 4. Automatisations & Audit
+  {
+    id: "security-gates",
+    category: "governance",
+    label: "Security Gates",
+    shortLabel: "Security Gates",
+    icon: Shield,
+    minRole: "admin",
+    component: SecurityGatesTab,
+  },
   {
     id: "webhooks",
     category: "governance",

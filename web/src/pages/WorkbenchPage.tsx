@@ -108,13 +108,18 @@ export function WorkbenchPage({
   const [pillar, setPillar] = useState<AlertPillar | "all">("all");
   const [severity, setSeverity] = useState<QualityGateSeverity | "all">("all");
   const [search, setSearch] = useState("");
-  const [filtersOpen, setFiltersOpen] = useState(true);
+  const [filtersOpen, setFiltersOpen] = useState(
+    () => !window.matchMedia("(max-width: 640px)").matches,
+  );
   const expandedDeepLinkRef = useRef<string | null>(null);
   const mainRef = useRef<HTMLElement>(null);
   const selectedRowRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
 
   const projectForRefs = scopeMode === "global" ? selectedProject : null;
+  const referenceProject = projectForRefs
+    ? projects.find((project) => project.slug === projectForRefs) ?? null
+    : null;
   const refsQuery = useInfiniteQuery({
     queryKey: ["project-git-refs", selectedOrg.slug, projectForRefs],
     queryFn: projectForRefs
@@ -133,6 +138,9 @@ export function WorkbenchPage({
   });
   const refsPage = refsQuery.data?.pages[0];
   const refs = refsQuery.data?.pages.flatMap((page) => page.items) ?? [];
+  const defaultProjectRef =
+    refsPage?.default_ref ??
+    (referenceProject ? `refs/heads/${referenceProject.default_branch}` : null);
   let effectiveGitRef = projectForRefs ? gitRef : null;
   if (projectForRefs && !effectiveGitRef) {
     if (deepLinkAlertId && linkedAlertQuery.data) {
@@ -140,10 +148,10 @@ export function WorkbenchPage({
       const isSameProject = alert.organization_id === selectedOrg.id &&
         (alert.project_slug === projectForRefs || alert.project_id === projectForRefs);
       effectiveGitRef = isSameProject
-        ? alert.git_ref ?? ALL_GIT_REFERENCES
-        : refsPage?.default_ref ?? null;
+        ? alert.git_ref ?? defaultProjectRef ?? ALL_GIT_REFERENCES
+        : defaultProjectRef;
     } else if (!deepLinkAlertId || linkedAlertQuery.isError) {
-      effectiveGitRef = refsPage?.default_ref ?? null;
+      effectiveGitRef = defaultProjectRef;
     }
   }
   const scopedRef = effectiveGitRef === ALL_GIT_REFERENCES ? null : effectiveGitRef;
@@ -295,7 +303,7 @@ export function WorkbenchPage({
           overflow: "hidden",
         }}
       >
-        {/* Global Top Header: Title + Searchbar + Quality Gate */}
+        {/* Global Top Header: Title + Searchbar + Security Gate */}
         <header
           style={{
             padding: "10px 16px",
@@ -359,9 +367,11 @@ export function WorkbenchPage({
             style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}
           >
             <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              Quality Gate
+              Security Gate
               {qualityGate?.pr_number ? ` PR #${qualityGate.pr_number}` : ""}
-              {qualityGate ? ` (≥ ${qualityGate.min_severity.toUpperCase()})` : ""} :
+              {qualityGate
+                ? ` · ${qualityGate.gate_name ?? `≥ ${qualityGate.min_severity.toUpperCase()}`}`
+                : ""} :
             </span>
             {qualityGate ? (
               <QualityGateBadge
@@ -388,17 +398,19 @@ export function WorkbenchPage({
             {refsQuery.isError && (
               <span role="alert">Impossible de charger les références Git.</span>
             )}
-            {refsPage?.total ? (
+            {refsPage ? (
               <GitReferenceSelector
                 references={refs}
+                availableBranches={
+                  referenceProject?.tracked_branches.map((branch) => branch.name) ?? []
+                }
+                defaultBranch={referenceProject?.default_branch}
                 value={effectiveGitRef ?? ALL_GIT_REFERENCES}
                 onChange={onSelectGitRef}
                 hasMore={refsQuery.hasNextPage}
                 isLoadingMore={refsQuery.isFetchingNextPage}
                 onLoadMore={() => void refsQuery.fetchNextPage()}
               />
-            ) : refsPage ? (
-              <span>Aucune référence Git scannée</span>
             ) : refsQuery.isPending ? (
               <span role="status">Chargement des références Git…</span>
             ) : null}

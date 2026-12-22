@@ -186,14 +186,12 @@ async fn git_reference_upgrade_preserves_branch_history_and_accepts_a_homonymous
 }
 
 async fn seed_legacy_branch_history(pool: &PgPool) -> (Uuid, Uuid, Uuid, Uuid) {
-    let org = bootstrap_default_organization(pool, "default", "Default Organization")
-        .await
-        .expect("create organization");
+    let organization_id = insert_legacy_organization(pool).await;
     let project: Uuid = sqlx::query_scalar(
         "INSERT INTO projects (organization_id, slug, name, default_branch)
          VALUES ($1, 'scope-test', 'Scope test', 'release') RETURNING id",
     )
-    .bind(org.id)
+    .bind(organization_id)
     .fetch_one(pool)
     .await
     .expect("create project");
@@ -251,6 +249,17 @@ async fn seed_legacy_branch_history(pool: &PgPool) -> (Uuid, Uuid, Uuid, Uuid) {
     (project, branch, scan, alert)
 }
 
+async fn insert_legacy_organization(pool: &PgPool) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO organizations (slug, name)
+         VALUES ('default', 'Default Organization')
+         RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("create organization in historical schema")
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn api_token_scopes_upgrade_preserves_legacy_permissions_and_enforces_constraints() {
@@ -272,14 +281,12 @@ async fn api_token_scopes_upgrade_preserves_legacy_permissions_and_enforces_cons
     .await
     .expect("install schema up to v13");
 
-    let org = bootstrap_default_organization(pool, "default", "Default Organization")
-        .await
-        .expect("bootstrap org");
+    let organization_id = insert_legacy_organization(pool).await;
     let project_id: Uuid = sqlx::query_scalar(
         "INSERT INTO projects (organization_id, slug, name, default_branch)
          VALUES ($1, 'legacy-proj', 'Legacy Proj', 'main') RETURNING id",
     )
-    .bind(org.id)
+    .bind(organization_id)
     .fetch_one(pool)
     .await
     .expect("create project");
@@ -295,7 +302,7 @@ async fn api_token_scopes_upgrade_preserves_legacy_permissions_and_enforces_cons
         "INSERT INTO api_tokens (organization_id, project_id, name, token_prefix, token_hash)
          VALUES ($1, NULL, 'legacy-org', '12345678', repeat('a', 64)) RETURNING id",
     )
-    .bind(org.id)
+    .bind(organization_id)
     .fetch_one(pool)
     .await
     .expect("insert legacy org token");
@@ -303,7 +310,7 @@ async fn api_token_scopes_upgrade_preserves_legacy_permissions_and_enforces_cons
         "INSERT INTO api_tokens (organization_id, project_id, name, token_prefix, token_hash)
          VALUES ($1, $2, 'legacy-proj', '87654321', repeat('b', 64)) RETURNING id",
     )
-    .bind(org.id)
+    .bind(organization_id)
     .bind(project_id)
     .fetch_one(pool)
     .await
@@ -334,7 +341,7 @@ async fn api_token_scopes_upgrade_preserves_legacy_permissions_and_enforces_cons
                 (organization_id, project_id, owner_user_id, name, token_prefix, token_hash, permissions)
              VALUES ($1, $2, $3, 'invalid-both', '11111111', repeat('c', 64), ARRAY['scans:read'])",
         )
-        .bind(org.id)
+        .bind(organization_id)
         .bind(project_id)
         .bind(user_id)
         .execute(pool)
@@ -348,7 +355,7 @@ async fn api_token_scopes_upgrade_preserves_legacy_permissions_and_enforces_cons
                 (organization_id, name, token_prefix, token_hash, permissions)
              VALUES ($1, 'empty-perms', '22222222', repeat('d', 64), ARRAY[]::text[])",
     )
-    .bind(org.id)
+    .bind(organization_id)
     .execute(pool)
     .await
     .is_err());
@@ -359,7 +366,7 @@ async fn api_token_scopes_upgrade_preserves_legacy_permissions_and_enforces_cons
                 (organization_id, name, token_prefix, token_hash, permissions)
              VALUES ($1, 'bad-perm', '33333333', repeat('e', 64), ARRAY['alerts:write'])",
     )
-    .bind(org.id)
+    .bind(organization_id)
     .execute(pool)
     .await
     .is_err());
@@ -370,10 +377,144 @@ async fn api_token_scopes_upgrade_preserves_legacy_permissions_and_enforces_cons
                 (organization_id, name, token_prefix, token_hash, permissions)
              VALUES ($1, 'null-perm', '44444444', repeat('f', 64), ARRAY['scans:read', NULL])",
     )
-    .bind(org.id)
+    .bind(organization_id)
     .execute(pool)
     .await
     .is_err());
+
+    db.cleanup().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn nested_security_gate_expression_migration_preserves_legacy_logic() {
+    let Some(db) = TestDb::connect_or_skip().await else {
+        return;
+    };
+    let pool = db.pool();
+    Migrator {
+        migrations: Cow::Owned(
+            MIGRATOR
+                .iter()
+                .filter(|migration| migration.version <= 25)
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    }
+    .run(pool)
+    .await
+    .expect("install schema up to the flat Security Gate representation");
+
+    let organization_id = insert_legacy_organization(pool).await;
+    let legacy_conditions = serde_json::json!([
+        {
+            "type": "severity_threshold",
+            "pillar": "sast",
+            "minimum_severity": "high"
+        },
+        {
+            "type": "maximum_alerts",
+            "pillar": "secrets",
+            "severity": "medium",
+            "maximum_count": 0
+        }
+    ]);
+    let gate_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO security_gates (organization_id, name, conditions, condition_logic)
+         VALUES ($1, 'Legacy AND', $2, 'and')
+         RETURNING id",
+    )
+    .bind(organization_id)
+    .bind(sqlx::types::Json(legacy_conditions.clone()))
+    .fetch_one(pool)
+    .await
+    .expect("create legacy AND Security Gate");
+
+    run_migrations(pool)
+        .await
+        .expect("upgrade to nested Security Gate expressions");
+
+    let (legacy_logic, migrated_expression): (String, sqlx::types::Json<serde_json::Value>) =
+        sqlx::query_as("SELECT condition_logic, expression FROM security_gates WHERE id = $1")
+            .bind(gate_id)
+            .fetch_one(pool)
+            .await
+            .expect("read migrated Security Gate");
+    assert_eq!(legacy_logic, "and");
+    assert_eq!(
+        migrated_expression.0,
+        serde_json::json!({
+            "operator": "and",
+            "children": [
+                {
+                    "type": "condition",
+                    "condition": {
+                        "type": "severity_threshold",
+                        "pillar": "sast",
+                        "minimum_severity": "high"
+                    }
+                },
+                {
+                    "type": "condition",
+                    "condition": {
+                        "type": "maximum_alerts",
+                        "pillar": "secrets",
+                        "severity": "medium",
+                        "maximum_count": 0
+                    }
+                }
+            ]
+        })
+    );
+
+    let nested_expression = serde_json::json!({
+        "operator": "and",
+        "children": [{
+            "type": "group",
+            "operator": "or",
+            "children": [
+                {
+                    "type": "condition",
+                    "condition": {
+                        "type": "severity_threshold",
+                        "pillar": "sast",
+                        "minimum_severity": "high"
+                    }
+                },
+                {
+                    "type": "condition",
+                    "condition": {
+                        "type": "maximum_alerts",
+                        "pillar": "secrets",
+                        "severity": "medium",
+                        "maximum_count": 0
+                    }
+                }
+            ]
+        }]
+    });
+    let nested_gate_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO security_gates
+            (organization_id, name, conditions, condition_logic, expression)
+         VALUES ($1, 'Nested Gate', $2, 'or', $3)
+         RETURNING id",
+    )
+    .bind(organization_id)
+    .bind(sqlx::types::Json(legacy_conditions))
+    .bind(sqlx::types::Json(nested_expression))
+    .fetch_one(pool)
+    .await
+    .expect("create nested Security Gate");
+
+    assert!(
+        sqlx::query("UPDATE security_gates SET condition_logic = 'and' WHERE id = $1")
+            .bind(nested_gate_id)
+            .execute(pool)
+            .await
+            .is_err(),
+        "legacy writes must not silently flatten nested expressions"
+    );
 
     db.cleanup().await;
 }

@@ -61,7 +61,9 @@ Personal tokens evaluate the owner's live RBAC roles and account status on every
 
 Open a project and choose a branch or tag in **Référence Git**. The project opens on the default branch if scanned, otherwise on the most recently scanned reference. A successful scan with no findings still appears in the selector; a project with no scanned references shows **Aucune référence Git scannée**. Use **Toutes les références** to see the combined list.
 
-The alert list, counts, and Quality Gate follow the selected reference. A scan that fixes an alert on a branch does not fix it on a tag, even if they share a name. Manual triage still applies to the same fingerprint across the project, and PR/MR deltas stay separate.
+The alert list, counts, and Security Gate follow the selected reference. A scan that fixes an alert on a branch does not fix it on a tag, even if they share a name. Manual triage still applies to the same fingerprint across the project, and PR/MR deltas stay separate.
+
+Each organization has a named default Security Gate; an Admin can create policies with per-pillar severity thresholds and maximum alert counts, then assign a project override. Conditions represent violations, and nested `ET`/`OU` groups combine them; the Gate fails when the complete expression is true. Expressions allow at most 18 conditions and 8 group levels. Conditions count open, untriaged alerts in the selected scan scope. Flat `conditions` and `condition_logic` API payloads remain accepted as one group; responses keep those fields as a legacy projection, but editing a nested Gate requires its `expression`. The legacy `quality_gate_min_severity` API fields also remain for compatibility; see [ADR 0009](./adr/0009-organization-scoped-security-gates.md), [ADR 0010](./adr/0010-configurable-security-gate-condition-logic.md), and [ADR 0011](./adr/0011-nested-security-gate-expressions.md) for the policy and authorization contracts.
 
 To upload a report for a tag from a local checkout, pass the full reference; GitHub Actions and GitLab CI provide this context automatically:
 

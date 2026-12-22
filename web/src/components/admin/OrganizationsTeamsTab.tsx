@@ -4,11 +4,10 @@ import { Building2, Pencil, Plus, Trash2, UserPlus, Users } from "lucide-react";
 
 import { api, ApiClientError } from "../../api/client";
 import type { AdminTabProps } from "../../extensions/registry";
-import type { QualityGateSeverity, RbacRole } from "../../types/domain";
+import type { RbacRole } from "../../types/domain";
 import { roleLabel } from "../../types/domain";
 import { AdminModal } from "./AdminModal";
 
-const SEVERITIES: QualityGateSeverity[] = ["info", "low", "medium", "high", "critical"];
 const ROLES: RbacRole[] = ["viewer", "developer", "security_lead", "admin"];
 
 export function OrganizationsTeamsTab({ organization, onSelectOrganization }: AdminTabProps) {
@@ -17,9 +16,6 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
 
   // Org settings state
   const [orgName, setOrgName] = useState(organization.name);
-  const [orgQg, setOrgQg] = useState<QualityGateSeverity>(
-    (organization.quality_gate_min_severity as QualityGateSeverity) || "high",
-  );
   const [allowDevAr, setAllowDevAr] = useState(organization.allow_developer_accepted_risk);
   const [orgFeedback, setOrgFeedback] = useState<string | null>(null);
 
@@ -52,11 +48,10 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
 
   useEffect(() => {
     setOrgName(organization.name);
-    setOrgQg((organization.quality_gate_min_severity as QualityGateSeverity) || "high");
     setAllowDevAr(organization.allow_developer_accepted_risk);
     setOrgFeedback(null);
     setSelectedTeamSlug(null);
-  }, [organization.id, organization.name, organization.quality_gate_min_severity, organization.allow_developer_accepted_risk]);
+  }, [organization.id, organization.name, organization.allow_developer_accepted_risk]);
 
   const teamsQuery = useQuery({
     queryKey: ["teams", organization.slug],
@@ -83,7 +78,6 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
     mutationFn: () =>
       api.updateOrganization(organization.slug, {
         name: orgName.trim(),
-        quality_gate_min_severity: orgQg,
         allow_developer_accepted_risk: allowDevAr,
       }),
     onSuccess: () => {
@@ -319,7 +313,7 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
             }}
             style={{ display: "flex", flexDirection: "column", gap: 10 }}
           >
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 160px", gap: 10 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 10 }}>
               <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
                 <span style={{ color: "var(--text-muted)" }}>Nom d&apos;affichage</span>
                 <input
@@ -329,21 +323,10 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
                   required
                 />
               </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                <span style={{ color: "var(--text-muted)" }}>Security Gate par défaut</span>
-                <select
-                  className="cc-input"
-                  value={orgQg}
-                  onChange={(e) => setOrgQg(e.target.value as QualityGateSeverity)}
-                >
-                  {SEVERITIES.map((s) => (
-                    <option key={s} value={s}>
-                      {s.toUpperCase()}
-                    </option>
-                  ))}
-                </select>
-              </label>
             </div>
+            <p style={{ margin: 0, fontSize: 11.5, color: "var(--text-muted)" }}>
+              Le défaut de l’organisation et les conditions se gèrent dans l’onglet Security Gates.
+            </p>
             <label
               style={{
                 display: "flex",
@@ -562,6 +545,7 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
                   <button
                     type="button"
                     className="cc-btn cc-btn-danger"
+                    data-testid={`delete-team-${t.slug}`}
                     title="Supprimer l'équipe"
                     onClick={() => deleteTeamMutation.mutate(t.slug)}
                     style={{ padding: "4px 6px" }}

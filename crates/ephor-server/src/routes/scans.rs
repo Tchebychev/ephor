@@ -214,7 +214,7 @@ pub struct IngestScanAcceptedResponse {
     pub idempotent_replay: bool,
 }
 
-/// Detailed `ScanRun` status, outcomes, summary, and Quality Gate verdict returned by
+/// Detailed `ScanRun` status, outcomes, summary, and Security Gate verdict returned by
 /// `GET /api/v1/scans/{id}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ScanRunResponse {
@@ -252,7 +252,7 @@ pub struct ScanRunResponse {
     pub source: String,
     /// Current asynchronous worker status.
     pub status: ScanRunStatus,
-    /// Server-side Quality Gate verdict (`pending`, `pass`, `fail`).
+    /// Server-side Security Gate verdict (`pending`, `pass`, `fail`).
     pub quality_gate_status: QualityGateStatus,
     /// Per-pillar engine outcomes recorded from the ingested report.
     pub outcomes: Value,
@@ -629,7 +629,7 @@ pub async fn ingest_scan(
     ))
 }
 
-/// Fetches the current status, summary, Quality Gate verdict, and error details of a `ScanRun`.
+/// Fetches the current status, summary, Security Gate verdict, and error details of a `ScanRun`.
 #[utoipa::path(
     get,
     path = "/api/v1/scans/{id}",

@@ -7,8 +7,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use ephor_core::fingerprint::{compute_fingerprint, normalize_path};
 use ephor_core::model::{
-    EngineOutcome, EngineStatus, Finding, Pillar, ScanReport, Severity, SuppressedFinding,
-    SuppressionSource,
+    EngineOutcome, EngineStatus, Finding, Pillar, ScanReport, SuppressedFinding, SuppressionSource,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -21,10 +20,13 @@ use crate::ingestion::redaction::{
 };
 use crate::ingestion::sarif::parse_sarif_to_scan_report;
 use crate::ingestion::{
-    effective_bucket, EffectiveAlertBucket, PostScanHook, PresenceState, QualityGateStatus,
-    ScanCompletedEvent, ScanFormat, ScanRunMode, TriageDecisionKind,
+    PostScanHook, PresenceState, QualityGateStatus, ScanCompletedEvent, ScanFormat, ScanRunMode,
 };
 use crate::rbac::QualityGateSeverity;
+use crate::security_gate::{
+    evaluate_security_gate_in_scope, load_effective_security_gate, SecurityGate,
+    SecurityGateEvaluation,
+};
 use crate::worker::Job;
 
 /// Canonical actor label recorded on system-generated `AlertEvent` rows during ingestion.
@@ -88,6 +90,12 @@ struct CorrelationCounters {
     pr_new_active: usize,
     pr_new_suppressed: usize,
     blocking_alerts: usize,
+}
+
+#[derive(Clone, Copy)]
+struct SecurityGateScanSummary<'a> {
+    gate: &'a SecurityGate,
+    evaluation: &'a SecurityGateEvaluation,
 }
 
 /// Processes a single claimed `ingest_scan` [`Job`] from the PostgreSQL `SKIP LOCKED` queue.
@@ -167,8 +175,8 @@ async fn correlate_scan_run(
         .project_qg_min_severity
         .as_deref()
         .unwrap_or(&scan_run.org_qg_min_severity);
-    let qg_threshold =
-        QualityGateSeverity::from_str(threshold_str).unwrap_or(QualityGateSeverity::High);
+    let legacy_qg_threshold =
+        QualityGateSeverity::from_str(threshold_str).map_err(CorrelateError::Permanent)?;
 
     let raw_bytes = scan_run.raw_payload.as_deref().ok_or_else(|| {
         CorrelateError::Permanent("scan_run has no raw_payload to process".to_string())
@@ -184,8 +192,9 @@ async fn correlate_scan_run(
 
     let mut tx = pool.begin().await?;
     let now = Utc::now();
+    let security_gate = load_effective_security_gate(&mut tx, scan_run.project_id).await?;
 
-    let (counters, quality_gate_status) = if let Some(pr_number) = scan_run.pr_number {
+    let (counters, gate_evaluation) = if let Some(pr_number) = scan_run.pr_number {
         let lock_key = scope_advisory_lock_key(scan_run.project_id, &format!("pr:{pr_number}"));
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(lock_key)
@@ -202,7 +211,7 @@ async fn correlate_scan_run(
             &active_findings,
             &suppressed_findings,
             &closable_pillars,
-            qg_threshold,
+            &security_gate,
             now,
         )
         .await?
@@ -222,10 +231,15 @@ async fn correlate_scan_run(
             &active_findings,
             &suppressed_findings,
             &closable_pillars,
-            qg_threshold,
+            &security_gate,
             now,
         )
         .await?
+    };
+    let quality_gate_status = if gate_evaluation.passed {
+        QualityGateStatus::Pass
+    } else {
+        QualityGateStatus::Fail
     };
 
     let summary_json = build_summary_json(
@@ -234,7 +248,11 @@ async fn correlate_scan_run(
         &report.outcomes,
         &report.warnings,
         &counters,
-        qg_threshold,
+        legacy_qg_threshold,
+        SecurityGateScanSummary {
+            gate: &security_gate,
+            evaluation: &gate_evaluation,
+        },
     );
 
     sqlx::query(
@@ -496,9 +514,9 @@ async fn correlate_tracked_branch(
     active_findings: &[Finding],
     suppressed_findings: &[SuppressedFinding],
     closable_pillars: &BTreeSet<Pillar>,
-    qg_threshold: QualityGateSeverity,
+    security_gate: &SecurityGate,
     now: DateTime<Utc>,
-) -> Result<(CorrelationCounters, QualityGateStatus), CorrelateError> {
+) -> Result<(CorrelationCounters, SecurityGateEvaluation), CorrelateError> {
     let existing_rows: Vec<ExistingAlertRow> = sqlx::query_as(
         "SELECT id, fingerprint, pillar, severity, presence, reopened_count
          FROM alerts
@@ -571,23 +589,18 @@ async fn correlate_tracked_branch(
         }
     }
 
-    let blocking = count_blocking_alerts_in_scope(
+    let gate_evaluation = evaluate_security_gate_in_scope(
         tx,
         scan_run.project_id,
         Some(tracked_branch_id),
         None,
-        qg_threshold,
+        security_gate,
     )
     .await?;
-    counters.blocking_alerts = blocking;
+    counters.blocking_alerts = usize::try_from(gate_evaluation.blocking_alerts)
+        .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
 
-    let qg_status = if blocking > 0 {
-        QualityGateStatus::Fail
-    } else {
-        QualityGateStatus::Pass
-    };
-
-    Ok((counters, qg_status))
+    Ok((counters, gate_evaluation))
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -600,9 +613,9 @@ async fn correlate_pr_delta(
     active_findings: &[Finding],
     suppressed_findings: &[SuppressedFinding],
     closable_pillars: &BTreeSet<Pillar>,
-    qg_threshold: QualityGateSeverity,
+    security_gate: &SecurityGate,
     now: DateTime<Utc>,
-) -> Result<(CorrelationCounters, QualityGateStatus), CorrelateError> {
+) -> Result<(CorrelationCounters, SecurityGateEvaluation), CorrelateError> {
     // Read-only lookup of target TrackedBranch baseline fingerprints (NEVER mutates TrackedBranch).
     let mut baseline_open_fps: HashSet<String> = HashSet::new();
     let mut baseline_suppressed_fps: HashSet<String> = HashSet::new();
@@ -712,23 +725,18 @@ async fn correlate_pr_delta(
         }
     }
 
-    let blocking = count_blocking_alerts_in_scope(
+    let gate_evaluation = evaluate_security_gate_in_scope(
         tx,
         scan_run.project_id,
         None,
         Some(pr_number),
-        qg_threshold,
+        security_gate,
     )
     .await?;
-    counters.blocking_alerts = blocking;
+    counters.blocking_alerts = usize::try_from(gate_evaluation.blocking_alerts)
+        .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
 
-    let qg_status = if blocking > 0 {
-        QualityGateStatus::Fail
-    } else {
-        QualityGateStatus::Pass
-    };
-
-    Ok((counters, qg_status))
+    Ok((counters, gate_evaluation))
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -1174,83 +1182,15 @@ pub(crate) async fn count_blocking_alerts_in_scope(
     project_id: Uuid,
     tracked_branch_id: Option<Uuid>,
     pr_number: Option<i32>,
-    threshold: QualityGateSeverity,
+    _legacy_threshold: QualityGateSeverity,
 ) -> Result<usize, sqlx::Error> {
-    // Load active non-expired project triage decisions.
-    let triage_rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT fingerprint, decision
-         FROM triage_decisions
-         WHERE project_id = $1
-           AND is_active = TRUE
-           AND (expires_at IS NULL OR expires_at > now())",
-    )
-    .bind(project_id)
-    .fetch_all(&mut **tx)
-    .await?;
+    let gate = load_effective_security_gate(tx, project_id).await?;
+    let evaluation =
+        evaluate_security_gate_in_scope(tx, project_id, tracked_branch_id, pr_number, &gate)
+            .await?;
 
-    let mut active_triages: HashMap<String, TriageDecisionKind> = HashMap::new();
-    for (fp, decision_str) in triage_rows {
-        if let Ok(kind) = TriageDecisionKind::from_str(&decision_str) {
-            active_triages.insert(fp, kind);
-        }
-    }
-
-    let alert_rows: Vec<(String, String, String)> = if let Some(pr) = pr_number {
-        sqlx::query_as(
-            "SELECT fingerprint, presence, severity
-             FROM alerts
-             WHERE project_id = $1
-               AND tracked_branch_id IS NULL
-               AND pr_number = $2",
-        )
-        .bind(project_id)
-        .bind(pr)
-        .fetch_all(&mut **tx)
-        .await?
-    } else if let Some(branch_id) = tracked_branch_id {
-        sqlx::query_as(
-            "SELECT fingerprint, presence, severity
-             FROM alerts
-             WHERE project_id = $1
-               AND tracked_branch_id = $2
-               AND pr_number IS NULL",
-        )
-        .bind(project_id)
-        .bind(branch_id)
-        .fetch_all(&mut **tx)
-        .await?
-    } else {
-        Vec::new()
-    };
-
-    let mut blocking = 0usize;
-    for (fp, presence_str, severity_str) in alert_rows {
-        let Ok(presence) = PresenceState::from_str(&presence_str) else {
-            continue;
-        };
-        let Ok(severity) = Severity::from_str(&severity_str) else {
-            continue;
-        };
-        let triage = active_triages.get(&fp).copied();
-        if effective_bucket(presence, triage) == EffectiveAlertBucket::Open
-            && severity_meets_threshold(severity, threshold)
-        {
-            blocking += 1;
-        }
-    }
-
-    Ok(blocking)
-}
-
-const fn severity_meets_threshold(severity: Severity, threshold: QualityGateSeverity) -> bool {
-    let sev_rank = match severity {
-        Severity::Info => 1,
-        Severity::Low => 2,
-        Severity::Medium => 3,
-        Severity::High => 4,
-        Severity::Critical => 5,
-    };
-    sev_rank >= (threshold as u8)
+    usize::try_from(evaluation.blocking_alerts)
+        .map_err(|error| sqlx::Error::Decode(Box::new(error)))
 }
 
 const fn suppression_source_str(source: SuppressionSource) -> &'static str {
@@ -1268,6 +1208,7 @@ fn build_summary_json(
     warnings: &[String],
     counters: &CorrelationCounters,
     threshold: QualityGateSeverity,
+    gate_summary: SecurityGateScanSummary<'_>,
 ) -> Value {
     let mut by_severity: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut by_pillar: BTreeMap<&'static str, usize> = BTreeMap::new();
@@ -1311,6 +1252,12 @@ fn build_summary_json(
         "pr_new_suppressed": counters.pr_new_suppressed,
         "blocking_alerts": counters.blocking_alerts,
         "quality_gate_min_severity": threshold.as_str(),
+        "security_gate_id": gate_summary.gate.id,
+        "security_gate_name": &gate_summary.gate.name,
+        "security_gate_condition_logic": gate_summary.gate.condition_logic.as_str(),
+        "security_gate_conditions": &gate_summary.gate.conditions,
+        "security_gate_expression": &gate_summary.gate.expression,
+        "security_gate_failed_conditions": &gate_summary.evaluation.failed_conditions,
         "warnings": capped_warnings,
     })
 }

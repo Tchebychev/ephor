@@ -223,8 +223,8 @@ async fn organization_crud_and_settings_enforce_4_role_rbac() {
         assert_eq!(patch.status(), StatusCode::FORBIDDEN);
     }
 
-    // SecurityLead can update org quality_gate_min_severity, CANNOT change allow_developer_accepted_risk.
-    let sec_qg_ok = client
+    // SecurityGate rules are organization-Admin-only.
+    let sec_qg_denied = client
         .patch(format!("{base}/api/v1/organizations/default"))
         .header(COOKIE, &sec.cookie)
         .header(ORIGIN, base)
@@ -232,10 +232,8 @@ async fn organization_crud_and_settings_enforce_4_role_rbac() {
         .json(&json!({ "quality_gate_min_severity": "medium" }))
         .send()
         .await
-        .expect("sec patch qg");
-    assert_eq!(sec_qg_ok.status(), StatusCode::OK);
-    let sec_qg_body: Value = sec_qg_ok.json().await.expect("json");
-    assert_eq!(sec_qg_body["quality_gate_min_severity"], "medium");
+        .expect("SecurityLead patch Security Gate");
+    assert_eq!(sec_qg_denied.status(), StatusCode::FORBIDDEN);
 
     let sec_policy_denied = client
         .patch(format!("{base}/api/v1/organizations/default"))
@@ -461,7 +459,22 @@ async fn projects_teams_and_n_to_n_team_project_roles_enforce_strict_rbac() {
     assert_eq!(p1["tracked_branches"][0]["name"], "main");
     assert_eq!(p1["tracked_branches"][0]["is_default"], true);
 
-    // SecurityLead creates payments-ui with custom default_branch and Quality Gate override `critical`.
+    let sec_project_gate_override = client
+        .post(format!("{base}/api/v1/organizations/default/projects"))
+        .header(COOKIE, &sec.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &sec.csrf)
+        .json(&json!({
+            "slug": "seclead-gate-override",
+            "name": "SecurityLead Gate Override",
+            "quality_gate_min_severity": "critical"
+        }))
+        .send()
+        .await
+        .expect("SecurityLead project Gate override");
+    assert_eq!(sec_project_gate_override.status(), StatusCode::FORBIDDEN);
+
+    // SecurityLead creates payments-ui with a custom default branch; Gate assignment remains Admin-only.
     let p2_resp = client
         .post(format!("{base}/api/v1/organizations/default/projects"))
         .header(COOKIE, &sec.cookie)
@@ -470,8 +483,7 @@ async fn projects_teams_and_n_to_n_team_project_roles_enforce_strict_rbac() {
         .json(&json!({
             "slug": "payments-ui",
             "name": "Payments UI",
-            "default_branch": "develop",
-            "quality_gate_min_severity": "critical"
+            "default_branch": "develop"
         }))
         .send()
         .await
@@ -479,8 +491,8 @@ async fn projects_teams_and_n_to_n_team_project_roles_enforce_strict_rbac() {
     assert_eq!(p2_resp.status(), StatusCode::CREATED);
     let p2: Value = p2_resp.json().await.expect("p2 json");
     assert_eq!(p2["default_branch"], "develop");
-    assert_eq!(p2["quality_gate_min_severity"], "critical");
-    assert_eq!(p2["effective_quality_gate_min_severity"], "critical");
+    assert!(p2["quality_gate_min_severity"].is_null());
+    assert_eq!(p2["effective_quality_gate_min_severity"], "high");
     assert_eq!(p2["tracked_branches"][0]["name"], "develop");
 
     // Admin creates secret-infra (scoped user will NOT be granted access to this project).
@@ -616,7 +628,7 @@ async fn projects_teams_and_n_to_n_team_project_roles_enforce_strict_rbac() {
         .expect("dev patch p1");
     assert_eq!(dev_patch_p1.status(), StatusCode::FORBIDDEN);
 
-    // `scoped` is SecurityLead on payments-ui via appsec-team -> PATCH succeeds (200) & updates default branch!
+    // `scoped` is SecurityLead on payments-ui via appsec-team -> project metadata is editable.
     let sl_patch_p2 = client
         .patch(format!(
             "{base}/api/v1/organizations/default/projects/payments-ui"
@@ -624,17 +636,14 @@ async fn projects_teams_and_n_to_n_team_project_roles_enforce_strict_rbac() {
         .header(COOKIE, &scoped.cookie)
         .header(ORIGIN, base)
         .header("X-CSRF-Token", &scoped.csrf)
-        .json(&json!({
-            "default_branch": "release",
-            "quality_gate_min_severity": "medium"
-        }))
+        .json(&json!({ "default_branch": "release" }))
         .send()
         .await
         .expect("sl patch p2");
     assert_eq!(sl_patch_p2.status(), StatusCode::OK);
     let p2_updated: Value = sl_patch_p2.json().await.expect("p2 updated");
     assert_eq!(p2_updated["default_branch"], "release");
-    assert_eq!(p2_updated["effective_quality_gate_min_severity"], "medium");
+    assert_eq!(p2_updated["effective_quality_gate_min_severity"], "high");
     assert!(
         p2_updated["tracked_branches"]
             .as_array()
@@ -643,6 +652,19 @@ async fn projects_teams_and_n_to_n_team_project_roles_enforce_strict_rbac() {
             .any(|b| b["name"] == "release" && b["is_default"] == true),
         "new default branch must be promoted in tracked_branches"
     );
+
+    let sl_gate_patch = client
+        .patch(format!(
+            "{base}/api/v1/organizations/default/projects/payments-ui"
+        ))
+        .header(COOKIE, &scoped.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &scoped.csrf)
+        .json(&json!({ "quality_gate_min_severity": "medium" }))
+        .send()
+        .await
+        .expect("SecurityLead project Gate update");
+    assert_eq!(sl_gate_patch.status(), StatusCode::FORBIDDEN);
 
     // SecurityLead still CANNOT delete a project (Admin only).
     let sl_delete_p2 = client

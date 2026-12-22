@@ -23,6 +23,8 @@ test("projects accept freeform key/value tags and suggest organization keys", as
   await page.getByTestId("open-project-create-modal").click();
   const editor = page.getByTestId("project-editor-modal");
   await expect(editor).toBeVisible();
+  await expect(editor).toContainText("Security Gate");
+  await expect(editor).toContainText("Default (HIGH)");
   await editor.getByTestId("project-slug-input").fill("tag-source");
   await editor.getByTestId("project-name-input").fill("Tag Source");
   await editor.getByTestId("project-tag-key-input").fill("team");
@@ -53,8 +55,11 @@ test("projects accept freeform key/value tags and suggest organization keys", as
   await editor.getByTestId("save-project-btn").click();
   await expect(editor).toBeHidden();
   const targetRow = page.getByTestId("project-row-tag-target");
+  await expect(page.getByTestId("projects-table-card")).toContainText("Security Gate");
+  await expect(targetRow).toContainText("Default (HIGH)");
   await expect(targetRow).toContainText("team");
   await expect(targetRow).toContainText("platform");
   await expect(targetRow).toContainText("environment");
   await expect(targetRow).toContainText("production");
+  await expect(targetRow.getByTestId("delete-project-tag-target")).toHaveClass(/cc-btn-danger/);
 });

@@ -677,7 +677,7 @@ async fn auto_provision_gitlab_project(
          )
          VALUES ($1, $2, $3, $4, 'gitlab', $5, $6)
          RETURNING id, organization_id, slug, name, subpath, default_branch,
-                   quality_gate_min_severity, scm_provider, scm_external_repo_id,
+                   quality_gate_min_severity, security_gate_id, scm_provider, scm_external_repo_id,
                    scm_repo_full_name, created_at, updated_at",
     )
     .bind(org.id)
@@ -780,7 +780,7 @@ async fn find_project_optional(
     let parsed_uuid = Uuid::parse_str(project_ref).ok();
     let row: Option<ProjectRow> = sqlx::query_as(
         "SELECT id, organization_id, slug, name, subpath, default_branch,
-                quality_gate_min_severity, scm_provider, scm_external_repo_id,
+                quality_gate_min_severity, security_gate_id, scm_provider, scm_external_repo_id,
                 scm_repo_full_name, created_at, updated_at
          FROM projects
          WHERE organization_id = $1

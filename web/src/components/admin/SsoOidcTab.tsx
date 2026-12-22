@@ -22,6 +22,11 @@ import type { RbacRole } from "../../types/domain";
 import { roleLabel } from "../../types/domain";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { AdminWizardModal } from "./AdminWizardModal";
+import {
+  AdminListWithDetails,
+  integrationHealthDetails,
+  integrationStatus,
+} from "./AdminListWithDetails";
 import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
 import { useIntegrationHealth } from "./useIntegrationHealth";
 
@@ -325,20 +330,91 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
 
   const providers = providersQuery.data ?? [];
   const teams = teamsQuery.data ?? [];
+  const cardItems = providers.map((provider) => {
+    const health = integrationHealth.healthById.get(provider.id);
+    const status = integrationStatus(health, {
+      enabled: provider.enabled,
+      loading: integrationHealth.isLoading,
+      unavailable: integrationHealth.unavailable,
+    });
+    return {
+      id: provider.id,
+      testId: `oidc-provider-row-${provider.slug}`,
+      selectorTestId: `oidc-provider-select-${provider.slug}`,
+      name: provider.display_name,
+      kind: "OIDC · PKCE",
+      subtitle: provider.slug,
+      summary: `${provider.client_id} · ${provider.scopes.join(" ")} · ${provider.group_mappings.length} mapping(s)`,
+      statusLabel: status.label,
+      statusTone: status.tone,
+      statusContent: provider.enabled ? (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "flex-end",
+            flexWrap: "wrap",
+            gap: 6,
+          }}
+        >
+          <IntegrationHealthBadge
+            health={health}
+            loading={integrationHealth.isLoading}
+            unavailable={integrationHealth.unavailable}
+            testId={`oidc-health-${provider.id}`}
+          />
+          <span
+            className="cc-chip"
+            style={{ background: "var(--st-mitigated-bg)", color: "var(--st-mitigated-fg)" }}
+          >
+            Actif
+          </span>
+        </div>
+      ) : (
+        <span
+          className="cc-chip"
+          style={{ background: "var(--st-fp-bg)", color: "var(--st-fp-fg)" }}
+        >
+          Désactivé
+        </span>
+      ),
+      badges: (
+        <>
+          {provider.has_client_secret && (
+            <span className="cc-chip">
+              <Lock size={11} /> Secret AEAD
+            </span>
+          )}
+          {provider.pinned_jwks_enabled && (
+            <span
+              className="cc-chip"
+              style={{ background: "var(--pil-sca-bg)", color: "var(--pil-sca-fg)" }}
+            >
+              <WifiOff size={11} /> JWKS épinglé
+            </span>
+          )}
+        </>
+      ),
+      details: [
+        { label: "Issuer", value: provider.issuer_url },
+        { label: "Client ID", value: provider.client_id },
+        {
+          label: "Redirect URI",
+          value: `${window.location.origin}${provider.callback_path}`,
+        },
+        { label: "Claim groupes", value: provider.groups_claim },
+        { label: "Mappings", value: String(provider.group_mappings.length) },
+        { label: "Secret client", value: provider.has_client_secret ? "Configuré" : "Non configuré" },
+        { label: "JWKS épinglé", value: provider.pinned_jwks_enabled ? "Oui" : "Non" },
+        ...integrationHealthDetails(health),
+      ],
+    };
+  });
 
   const configuredProviders = (
     <>
       <section className="cc-card">
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            marginBottom: 12,
-            flexWrap: "wrap",
-            gap: 8,
-          }}
-        >
+        <div className="cc-admin-section-header" data-testid="oidc-section-header">
           <div>
             <h3
               style={{
@@ -353,10 +429,6 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
               <Shield size={15} />
               Fournisseurs SSO OpenID Connect (PKCE S256)
             </h3>
-            <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
-              Identité ancrée sur (provider_id, sub) immuable — aucune auto-fusion email silencieuse.
-              Les groupes IdP resynchronisent les Teams et rôles à chaque connexion.
-            </div>
           </div>
           <button
             type="button"
@@ -372,195 +444,62 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
           <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
             Chargement des fournisseurs OIDC…
           </div>
-        ) : providers.length === 0 ? (
-          <div
-            data-testid="oidc-empty-state"
-            style={{
-              fontSize: 12.5,
-              color: "var(--text-muted)",
-              padding: "12px 14px",
-              borderRadius: 6,
-              background: "var(--bg-surface)",
-              border: "1px dashed var(--border-strong)",
-            }}
-          >
-            Aucun fournisseur OIDC configuré pour <strong>{organization.name}</strong>. Utilisez le
-            formulaire ci-dessus pour ajouter un fournisseur (Okta, Entra ID, Keycloak, Ping, Authentik…).
-          </div>
         ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {providers.map((p) => {
-              const fullCallback = `${window.location.origin}${p.callback_path}`;
+          <AdminListWithDetails
+            listLabel="Fournisseurs OIDC"
+            items={cardItems}
+            emptyMessage={
+              <div
+                data-testid="oidc-empty-state"
+                style={{
+                  fontSize: 12.5,
+                  color: "var(--text-muted)",
+                  padding: "12px 14px",
+                  borderRadius: 6,
+                  background: "var(--bg-surface)",
+                  border: "1px dashed var(--border-strong)",
+                }}
+              >
+                Aucun fournisseur OIDC configuré pour <strong>{organization.name}</strong>. Utilisez le
+                formulaire ci-dessus pour ajouter un fournisseur (Okta, Entra ID, Keycloak, Ping, Authentik…).
+              </div>
+            }
+            renderActions={(item) => {
+              const provider = providers.find(({ id }) => id === item.id);
+              if (!provider) return null;
               return (
-                <div
-                  key={p.id}
-                  data-testid={`oidc-provider-row-${p.slug}`}
-                  style={{
-                    border: "1px solid var(--border-subtle)",
-                    borderRadius: 8,
-                    padding: 12,
-                    background: "var(--bg-surface)",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 8,
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      flexWrap: "wrap",
-                      gap: 8,
-                    }}
+                <>
+                  <button
+                    type="button"
+                    className="cc-btn"
+                    data-testid={`oidc-edit-${provider.slug}`}
+                    onClick={() => startEdit(provider)}
+                    disabled={saveMutation.isPending}
                   >
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                      <strong style={{ fontSize: 13.5, color: "var(--text-strong)" }}>
-                        {p.display_name}
-                      </strong>
-                      <code className="font-mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                        {p.slug}
-                      </code>
-                      {p.enabled && (
-                        <IntegrationHealthBadge
-                          health={integrationHealth.healthById.get(p.id)}
-                          loading={integrationHealth.isLoading}
-                          unavailable={integrationHealth.unavailable}
-                          testId={`oidc-health-${p.id}`}
-                        />
-                      )}
-                      <span
-                        className="cc-chip"
-                        style={{
-                          fontSize: 11,
-                          padding: "2px 7px",
-                          background: p.enabled ? "var(--st-mitigated-bg)" : "var(--st-fp-bg)",
-                          color: p.enabled ? "var(--st-mitigated-fg)" : "var(--st-fp-fg)",
-                        }}
-                      >
-                        {p.enabled ? "Actif" : "Désactivé"}
-                      </span>
-                      {p.has_client_secret && (
-                        <span
-                          className="cc-chip"
-                          style={{
-                            fontSize: 11,
-                            padding: "2px 7px",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: 4,
-                          }}
-                        >
-                          <Lock size={11} /> Secret AEAD
-                        </span>
-                      )}
-                      {p.pinned_jwks_enabled && (
-                        <span
-                          className="cc-chip"
-                          style={{
-                            fontSize: 11,
-                            padding: "2px 7px",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: 4,
-                            background: "var(--pil-sca-bg)",
-                            color: "var(--pil-sca-fg)",
-                          }}
-                        >
-                          <WifiOff size={11} /> JWKS épinglé (air-gapped)
-                        </span>
-                      )}
-                    </div>
-
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      <button
-                        type="button"
-                        className="cc-btn"
-                        data-testid={`oidc-edit-${p.slug}`}
-                        onClick={() => startEdit(p)}
-                        disabled={saveMutation.isPending}
-                      >
-                        <Edit3 size={12} /> Modifier
-                      </button>
-                      <button
-                        type="button"
-                        className="cc-btn"
-                        data-testid={`oidc-delete-${p.slug}`}
-                        disabled={deleteMutation.isPending || saveMutation.isPending}
-                        onClick={() => setProviderToDelete(p)}
-                        style={{ color: "var(--sev-critical-fg)" }}
-                      >
-                        <Trash2 size={12} /> Supprimer
-                      </button>
-                    </div>
-                  </div>
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-                      gap: 8,
-                      fontSize: 12,
-                      color: "var(--text-secondary)",
-                    }}
+                    <Edit3 size={12} /> Modifier
+                  </button>
+                  <button
+                    type="button"
+                    className="cc-btn cc-btn-danger"
+                    data-testid={`oidc-delete-${provider.slug}`}
+                    disabled={deleteMutation.isPending || saveMutation.isPending}
+                    onClick={() => setProviderToDelete(provider)}
                   >
-                    <div>
-                      <span style={{ color: "var(--text-muted)" }}>Issuer : </span>
-                      <code className="font-mono" style={{ fontSize: 11.5 }}>
-                        {p.issuer_url}
-                      </code>
-                    </div>
-                    <div>
-                      <span style={{ color: "var(--text-muted)" }}>Client ID : </span>
-                      <code className="font-mono" style={{ fontSize: 11.5 }}>
-                        {p.client_id}
-                      </code>
-                    </div>
-                    <div>
-                      <span style={{ color: "var(--text-muted)" }}>Claim groupes : </span>
-                      <code className="font-mono" style={{ fontSize: 11.5 }}>
-                        {p.groups_claim}
-                      </code>{" "}
-                      ({p.group_mappings.length} règle{p.group_mappings.length > 1 ? "s" : ""})
-                    </div>
-                  </div>
-
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 8,
-                      fontSize: 11.5,
-                      color: "var(--text-muted)",
-                      flexWrap: "wrap",
-                    }}
+                    <Trash2 size={12} /> Supprimer
+                  </button>
+                  <button
+                    type="button"
+                    className="cc-btn"
+                    data-testid={`oidc-copy-callback-${provider.slug}`}
+                    onClick={() => void copyCallbackUrl(provider)}
                   >
-                    <span>Redirect URI :</span>
-                    <code
-                      className="font-mono"
-                      style={{
-                        background: "var(--bg-code)",
-                        color: "var(--text-secondary)",
-                        padding: "3px 7px",
-                        borderRadius: 4,
-                        fontSize: 11,
-                      }}
-                    >
-                      {fullCallback}
-                    </code>
-                    <button
-                      type="button"
-                      className="cc-btn"
-                      onClick={() => void copyCallbackUrl(p)}
-                      style={{ padding: "2px 7px", fontSize: 11 }}
-                    >
-                      {copiedSlug === p.slug ? <Check size={11} /> : <Copy size={11} />}
-                      {copiedSlug === p.slug ? "Copié" : "Copier"}
-                    </button>
-                  </div>
-                </div>
+                    {copiedSlug === provider.slug ? <Check size={12} /> : <Copy size={12} />}
+                    {copiedSlug === provider.slug ? "Copié" : "Copier l’URI"}
+                  </button>
+                </>
               );
-            })}
-          </div>
+            }}
+          />
         )}
         {deleteError && <p className="cc-wizard-feedback" role="alert">{deleteError}</p>}
       </section>
@@ -776,7 +715,7 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
                       </label>
                       <button
                         type="button"
-                        className="cc-btn"
+                        className="cc-btn cc-btn-danger"
                         aria-label={`Retirer la règle ${idx + 1}`}
                         onClick={() => setMappings((prev) => prev.filter((_, i) => i !== idx))}
                       >

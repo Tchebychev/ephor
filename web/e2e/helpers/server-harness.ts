@@ -155,7 +155,6 @@ async function seedProjectAndScan(
       slug: projectSlug,
       name: "Payments API",
       default_branch: "main",
-      quality_gate_min_severity: "high",
     }),
   });
   if (projRes.status !== 201) {

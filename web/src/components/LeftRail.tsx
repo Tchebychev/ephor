@@ -243,27 +243,6 @@ export function LeftRail({
       <SectionLabel>Périmètre</SectionLabel>
       <button
         type="button"
-        data-testid="scope-global-btn"
-        className={`cc-nav-btn ${
-          activeView.kind === "workbench" && selectedProject === null && scopeMode === "global"
-            ? "cc-nav-btn-active"
-            : ""
-        }`}
-        onClick={() => {
-          onSelectProject(null);
-          onChangeScope("global", null);
-          onNavigate({ kind: "workbench" });
-        }}
-      >
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-          <ShieldAlert size={13} />
-          Toutes les alertes
-        </span>
-        <CountPill value={totalOpenAcrossProjects} />
-      </button>
-
-      <button
-        type="button"
         data-testid="scope-projects-btn"
         className={`cc-nav-btn ${
           activeView.kind === "projects" ||
@@ -281,6 +260,27 @@ export function LeftRail({
           Projets
         </span>
         <CountPill value={projects.length} />
+      </button>
+
+      <button
+        type="button"
+        data-testid="scope-global-btn"
+        className={`cc-nav-btn ${
+          activeView.kind === "workbench" && selectedProject === null && scopeMode === "global"
+            ? "cc-nav-btn-active"
+            : ""
+        }`}
+        onClick={() => {
+          onSelectProject(null);
+          onChangeScope("global", null);
+          onNavigate({ kind: "workbench" });
+        }}
+      >
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <ShieldAlert size={13} />
+          Toutes les alertes
+        </span>
+        <CountPill value={totalOpenAcrossProjects} />
       </button>
 
       <button

@@ -6,6 +6,7 @@ import type { AuthMeResponse, Organization, ProjectResponse } from "../types/dom
 import { HeaderSearch } from "../components/HeaderSearch";
 import type { AppView, ProjectRiskSummary } from "../components/LeftRail";
 import { LeftRail } from "../components/LeftRail";
+import { scmProviderLabel } from "../types/domain";
 
 export interface ProjectsOverviewPageProps {
   me: AuthMeResponse;
@@ -26,6 +27,17 @@ export interface ProjectsOverviewPageProps {
 
 type ProjectHealthFilter = "all" | "critical" | "with_alerts" | "clean";
 type ProjectSortKey = "risk" | "open_desc" | "name_asc";
+
+function getProjectAlertCounts(
+  project: ProjectResponse,
+  projectRisks: Record<string, ProjectRiskSummary>,
+) {
+  const fallback = projectRisks[project.slug] ?? { openCount: 0, hasCritical: false };
+  return {
+    critical: project.critical_alerts_count ?? (fallback.hasCritical ? 1 : 0),
+    open: project.open_alerts_count ?? fallback.openCount,
+  };
+}
 
 export function ProjectsOverviewPage({
   me,
@@ -50,24 +62,24 @@ export function ProjectsOverviewPage({
 
   const stats = useMemo(() => {
     let critical = 0;
-    let withAlerts = 0;
+    let vulnerable = 0;
     let clean = 0;
     for (const p of projects) {
-      const r = projectRisks[p.slug] ?? { openCount: 0, hasCritical: false };
-      if (r.hasCritical) critical += 1;
-      if (r.openCount > 0) withAlerts += 1;
+      const counts = getProjectAlertCounts(p, projectRisks);
+      if (counts.critical > 0) critical += 1;
+      else if (counts.open > 0) vulnerable += 1;
       else clean += 1;
     }
-    return { total: projects.length, critical, withAlerts, clean };
+    return { total: projects.length, critical, vulnerable, clean };
   }, [projects, projectRisks]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = projects.filter((p) => {
-      const r = projectRisks[p.slug] ?? { openCount: 0, hasCritical: false };
-      if (healthFilter === "critical" && !r.hasCritical) return false;
-      if (healthFilter === "with_alerts" && r.openCount === 0) return false;
-      if (healthFilter === "clean" && r.openCount > 0) return false;
+      const counts = getProjectAlertCounts(p, projectRisks);
+      if (healthFilter === "critical" && counts.critical === 0) return false;
+      if (healthFilter === "with_alerts" && (counts.open === 0 || counts.critical > 0)) return false;
+      if (healthFilter === "clean" && counts.open > 0) return false;
       if (q) {
         const hay = `${p.name} ${p.slug} ${p.subpath ?? ""} ${p.default_branch}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -76,18 +88,22 @@ export function ProjectsOverviewPage({
     });
 
     list.sort((a, b) => {
-      const ra = projectRisks[a.slug] ?? { openCount: 0, hasCritical: false };
-      const rb = projectRisks[b.slug] ?? { openCount: 0, hasCritical: false };
+      const aCounts = getProjectAlertCounts(a, projectRisks);
+      const bCounts = getProjectAlertCounts(b, projectRisks);
       if (sortBy === "name_asc") return a.name.localeCompare(b.name);
       if (sortBy === "open_desc") {
-        if (rb.openCount !== ra.openCount) return rb.openCount - ra.openCount;
+        if (bCounts.open !== aCounts.open) return bCounts.open - aCounts.open;
         return a.name.localeCompare(b.name);
       }
-      // risk: critical_alerts_count desc -> open_alerts_count desc -> name asc
-      if ((b.critical_alerts_count ?? 0) !== (a.critical_alerts_count ?? 0)) {
-        return (b.critical_alerts_count ?? 0) - (a.critical_alerts_count ?? 0);
+      const riskRank = (counts: { critical: number; open: number }) =>
+        counts.critical > 0 ? 0 : counts.open > 0 ? 1 : 2;
+      if (riskRank(aCounts) !== riskRank(bCounts)) {
+        return riskRank(aCounts) - riskRank(bCounts);
       }
-      if (rb.openCount !== ra.openCount) return rb.openCount - ra.openCount;
+      if (bCounts.critical !== aCounts.critical) {
+        return bCounts.critical - aCounts.critical;
+      }
+      if (bCounts.open !== aCounts.open) return bCounts.open - aCounts.open;
       return a.name.localeCompare(b.name);
     });
     return list;
@@ -201,7 +217,7 @@ export function ProjectsOverviewPage({
               className={`cc-chip ${healthFilter === "with_alerts" ? "cc-chip-active" : ""}`}
               onClick={() => setHealthFilter("with_alerts")}
             >
-              Avec alertes ({stats.withAlerts})
+              Vulnérables ({stats.vulnerable})
             </button>
             <button
               type="button"
@@ -252,7 +268,7 @@ export function ProjectsOverviewPage({
           <span>État</span>
           <span>Critiques</span>
           <span>Ouvertes</span>
-          <span>Quality Gate</span>
+          <span>Security Gate</span>
           <span style={{ textAlign: "right" }}>Action</span>
         </div>
 
@@ -266,9 +282,16 @@ export function ProjectsOverviewPage({
             <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
               {virtualItems.map((vRow) => {
                 const proj = filtered[vRow.index];
-                const openCount = proj.open_alerts_count ?? 0;
-                const critCount = proj.critical_alerts_count ?? 0;
+                const counts = getProjectAlertCounts(proj, projectRisks);
+                const openCount = counts.open;
+                const critCount = counts.critical;
                 const isClean = openCount === 0;
+                const integrationLabel = scmProviderLabel(proj.scm_provider);
+                const securityGateLabel =
+                  proj.effective_security_gate_name ||
+                  (proj.quality_gate_min_severity
+                    ? `Legacy override (${proj.quality_gate_min_severity.toUpperCase()})`
+                    : `Default (${proj.effective_quality_gate_min_severity.toUpperCase()})`);
                 const dotColor = critCount > 0 ? "#ef4444" : openCount > 0 ? "#f59e0b" : "#22c55e";
 
                 return (
@@ -328,17 +351,41 @@ export function ProjectsOverviewPage({
                           {proj.name}
                         </div>
                         <div
-                          className="font-mono"
                           style={{
-                            fontSize: 11,
-                            color: "var(--text-dim)",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 5,
+                            minWidth: 0,
                           }}
                         >
-                          {proj.slug}
-                          {proj.subpath ? ` · ${proj.subpath}` : ""}
+                          <span
+                            className="font-mono"
+                            style={{
+                              minWidth: 0,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                              fontSize: 11,
+                              color: "var(--text-dim)",
+                            }}
+                          >
+                            {proj.slug}
+                            {proj.subpath ? ` · ${proj.subpath}` : ""}
+                          </span>
+                          {integrationLabel && (
+                            <span
+                              className="cc-chip"
+                              data-testid={`project-overview-integration-${proj.slug}`}
+                              title={proj.scm_repo_full_name ?? integrationLabel}
+                              style={{
+                                flexShrink: 0,
+                                padding: "1px 5px",
+                                fontSize: 9.5,
+                              }}
+                            >
+                              {integrationLabel}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -388,7 +435,7 @@ export function ProjectsOverviewPage({
                             borderColor: "var(--sev-high-bd)",
                           }}
                         >
-                          À corriger
+                          Vulnérable
                         </span>
                       )}
                     </div>
@@ -417,13 +464,14 @@ export function ProjectsOverviewPage({
 
                     <div>
                       <span
-                        className="cc-badge font-mono"
+                        className="cc-badge"
                         style={{
                           background: "var(--st-suppressed-bg)",
                           color: "var(--st-suppressed-fg)",
                         }}
+                        title={`Security Gate effectif : ${securityGateLabel}`}
                       >
-                        ≥ {proj.effective_quality_gate_min_severity.toUpperCase()}
+                        {securityGateLabel}
                       </span>
                     </div>
 

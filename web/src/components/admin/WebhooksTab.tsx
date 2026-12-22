@@ -7,6 +7,7 @@ import {
   KeyRound,
   PauseCircle,
   PlayCircle,
+  Plus,
   RefreshCw,
   RotateCcw,
   Send,
@@ -25,12 +26,17 @@ import type {
 } from "../../types/domain";
 import { formatTimestamp } from "../../types/domain";
 import { AdminWizardModal } from "./AdminWizardModal";
+import {
+  AdminListWithDetails,
+  integrationHealthDetails,
+  integrationStatus,
+} from "./AdminListWithDetails";
 import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
 import { useIntegrationHealth } from "./useIntegrationHealth";
 
 const ALL_WEBHOOK_EVENTS: { id: WebhookEventType; label: string }[] = [
   { id: "scan.completed", label: "scan.completed" },
-  { id: "quality_gate.failed", label: "quality_gate.failed" },
+  { id: "quality_gate.failed", label: "Security Gate échouée" },
   { id: "alert.opened", label: "alert.opened" },
   { id: "alert.triaged", label: "alert.triaged" },
   { id: "suppression.added", label: "suppression.added" },
@@ -94,6 +100,79 @@ export function WebhooksTab({ organization }: AdminTabProps) {
 
   const webhooks = webhooksQuery.data ?? [];
   const projects = projectsQuery.data ?? [];
+  const cardItems = webhooks.map((webhook) => {
+    const health = integrationHealth.healthById.get(webhook.id);
+    const status = integrationStatus(health, {
+      enabled: webhook.enabled,
+      loading: integrationHealth.isLoading,
+      unavailable: integrationHealth.unavailable,
+    });
+    return {
+      id: webhook.id,
+      testId: `webhook-row-${webhook.id}`,
+      selectorTestId: `webhook-select-${webhook.id}`,
+      name: webhook.name,
+      kind: webhook.project_slug ? `Webhook · ${webhook.project_slug}` : "Webhook · Organisation",
+      subtitle: webhook.target_url,
+      summary: `${webhook.subscribed_events.length} événement(s) · ${webhook.pending_deliveries} en attente · ${webhook.dead_letter_deliveries} en DLQ`,
+      statusLabel: status.label,
+      statusTone: status.tone,
+      statusContent: (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "flex-end",
+            flexWrap: "wrap",
+            gap: 6,
+          }}
+        >
+          <span
+            className="cc-chip"
+            style={
+              webhook.enabled
+                ? { background: "var(--st-mitigated-bg)", color: "var(--st-mitigated-fg)" }
+                : { background: "var(--bg-elevated)", color: "var(--text-muted)" }
+            }
+          >
+            {webhook.enabled ? "Actif" : "Désactivé"}
+          </span>
+          {webhook.enabled && (
+            <IntegrationHealthBadge
+              health={health}
+              loading={integrationHealth.isLoading}
+              unavailable={integrationHealth.unavailable}
+              testId={`webhook-health-${webhook.id}`}
+            />
+          )}
+        </div>
+      ),
+      badges: (
+        <>
+          {webhook.pending_deliveries > 0 && (
+            <span className="cc-chip">{webhook.pending_deliveries} en attente</span>
+          )}
+          {webhook.dead_letter_deliveries > 0 && (
+            <span
+              className="cc-chip"
+              style={{ background: "var(--st-open-bg)", color: "var(--st-open-fg)" }}
+            >
+              {webhook.dead_letter_deliveries} DLQ
+            </span>
+          )}
+        </>
+      ),
+      details: [
+        { label: "Endpoint", value: webhook.target_url },
+        { label: "Portée", value: webhook.project_slug ?? "Organisation" },
+        { label: "Événements", value: webhook.subscribed_events.join(", ") },
+        { label: "Sévérité minimale", value: webhook.min_severity ?? "Toutes" },
+        { label: "En attente", value: String(webhook.pending_deliveries) },
+        { label: "Dead-letter", value: String(webhook.dead_letter_deliveries) },
+        ...integrationHealthDetails(health),
+      ],
+    };
+  });
   const activeWebhook: OutboundWebhookResponse | null =
     webhooks.find((w) => w.id === selectedWebhookId) ?? webhooks[0] ?? null;
 
@@ -374,20 +453,6 @@ export function WebhooksTab({ organization }: AdminTabProps) {
         </div>
       )}
 
-      <div style={{ display: "flex", justifyContent: "flex-end" }}>
-        <button
-          type="button"
-          className="cc-btn cc-btn-primary"
-          data-testid="open-webhook-editor"
-          onClick={() => {
-            setFormError(null);
-            setCreateWizardOpen(true);
-          }}
-        >
-          Nouveau webhook
-        </button>
-      </div>
-
       <AdminWizardModal
         key={formVersion}
         open={createWizardOpen}
@@ -501,191 +566,86 @@ export function WebhooksTab({ organization }: AdminTabProps) {
 
       {/* Configured Webhooks Table */}
       <section className="cc-card" data-testid="webhooks-table-card">
-        <h3 style={{ margin: "0 0 12px", fontSize: 14, color: "var(--text-strong)" }}>
-          Webhooks configurés ({webhooks.length})
-        </h3>
+        <div className="cc-admin-section-header" data-testid="webhooks-section-header">
+          <h3 style={{ margin: 0, fontSize: 14, color: "var(--text-strong)" }}>
+            Webhooks configurés ({webhooks.length})
+          </h3>
+          <button
+            type="button"
+            className="cc-btn cc-btn-primary"
+            data-testid="open-webhook-editor"
+            onClick={() => {
+              setFormError(null);
+              setCreateWizardOpen(true);
+            }}
+          >
+            <Plus size={13} /> Nouveau webhook
+          </button>
+        </div>
 
-        {webhooks.length === 0 ? (
-          <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-            Aucun webhook sortant configuré pour cette Organization.
-          </div>
-        ) : (
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
-            <thead>
-              <tr style={{ borderBottom: "1px solid var(--border-subtle)", textAlign: "left" }}>
-                <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Endpoint</th>
-                <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Scope</th>
-                <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Événements</th>
-                <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Statut / DLQ</th>
-                <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {webhooks.map((wh) => {
-                const isSelected = activeWebhook?.id === wh.id;
-                return (
-                  <tr
-                    key={wh.id}
-                    data-testid={`webhook-row-${wh.id}`}
-                    style={{
-                      borderBottom: "1px solid var(--border-row)",
-                      background: isSelected ? "rgba(37, 99, 235, 0.08)" : undefined,
-                    }}
-                  >
-                    <td style={{ padding: "8px" }}>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedWebhookId(wh.id)}
-                        style={{
-                          background: "none",
-                          border: "none",
-                          padding: 0,
-                          textAlign: "left",
-                          cursor: "pointer",
-                          color: "var(--text-strong)",
-                          fontWeight: 600,
-                        }}
-                      >
-                        {wh.name}
-                      </button>
-                      <div
-                        className="font-mono"
-                        style={{ fontSize: 11, color: "var(--text-muted)", wordBreak: "break-all" }}
-                      >
-                        {wh.target_url}
-                      </div>
-                    </td>
-                    <td style={{ padding: "8px" }}>
-                      <span
-                        className="cc-badge"
-                        style={{
-                          background: wh.project_slug
-                            ? "var(--pil-sca-bg)"
-                            : "var(--pil-sast-bg)",
-                          color: wh.project_slug ? "var(--pil-sca-fg)" : "var(--pil-sast-fg)",
-                        }}
-                      >
-                        {wh.project_slug ?? "Organization"}
-                      </span>
-                      {wh.min_severity && (
-                        <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 3 }}>
-                          alert.opened &ge; {wh.min_severity}
-                        </div>
-                      )}
-                    </td>
-                    <td style={{ padding: "8px" }}>
-                      <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-                        {wh.subscribed_events.map((ev) => (
-                          <span
-                            key={ev}
-                            className="cc-badge font-mono"
-                            style={{
-                              background: "var(--bg-elevated)",
-                              color: "var(--text-secondary)",
-                              fontSize: 10.5,
-                            }}
-                          >
-                            {ev}
-                          </span>
-                        ))}
-                      </div>
-                    </td>
-                    <td style={{ padding: "8px" }}>
-                      <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
-                        <span
-                          className="cc-badge"
-                          style={
-                            wh.enabled
-                              ? {
-                                  background: "var(--st-mitigated-bg)",
-                                  color: "var(--st-mitigated-fg)",
-                                }
-                              : { background: "var(--bg-elevated)", color: "var(--text-muted)" }
-                          }
-                        >
-                          {wh.enabled ? "Actif" : "Désactivé"}
-                        </span>
-                        {wh.enabled && (
-                          <IntegrationHealthBadge
-                            health={integrationHealth.healthById.get(wh.id)}
-                            loading={integrationHealth.isLoading}
-                            unavailable={integrationHealth.unavailable}
-                            testId={`webhook-health-${wh.id}`}
-                          />
-                        )}
-                        {wh.pending_deliveries > 0 && (
-                          <span
-                            className="cc-badge"
-                            style={{
-                              background: "var(--sev-med-bg)",
-                              color: "var(--sev-med-fg)",
-                            }}
-                          >
-                            {wh.pending_deliveries} pending
-                          </span>
-                        )}
-                        {wh.dead_letter_deliveries > 0 && (
-                          <span
-                            className="cc-badge"
-                            style={{ background: "var(--st-open-bg)", color: "var(--st-open-fg)" }}
-                          >
-                            {wh.dead_letter_deliveries} DLQ
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td style={{ padding: "8px" }}>
-                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                        <button
-                          type="button"
-                          className="cc-btn"
-                          data-testid={`test-webhook-${wh.id}`}
-                          disabled={testMutation.isPending}
-                          onClick={() => testMutation.mutate(wh.id)}
-                          style={{ padding: "4px 8px", fontSize: 11.5 }}
-                        >
-                          <Send size={12} /> Tester
-                        </button>
-                        <button
-                          type="button"
-                          className="cc-btn"
-                          data-testid={`toggle-webhook-${wh.id}`}
-                          disabled={toggleMutation.isPending}
-                          onClick={() => toggleMutation.mutate(wh)}
-                          style={{ padding: "4px 8px", fontSize: 11.5 }}
-                        >
-                          {wh.enabled ? <PauseCircle size={12} /> : <PlayCircle size={12} />}
-                          {wh.enabled ? "Pause" : "Activer"}
-                        </button>
-                        <button
-                          type="button"
-                          className="cc-btn"
-                          data-testid={`rotate-webhook-${wh.id}`}
-                          disabled={rotateSecretMutation.isPending}
-                          onClick={() => rotateSecretMutation.mutate(wh)}
-                          style={{ padding: "4px 8px", fontSize: 11.5 }}
-                          title="Rotation du secret whsec_"
-                        >
-                          <KeyRound size={12} /> Secret
-                        </button>
-                        <button
-                          type="button"
-                          className="cc-btn cc-btn-danger"
-                          data-testid={`delete-webhook-${wh.id}`}
-                          disabled={deleteMutation.isPending}
-                          onClick={() => deleteMutation.mutate(wh.id)}
-                          style={{ padding: "4px 8px", fontSize: 11.5 }}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
+        <AdminListWithDetails
+          listLabel="Webhooks configurés"
+          items={cardItems}
+          emptyMessage="Aucun webhook sortant configuré pour cette Organization."
+          renderActions={(item) => {
+            const webhook = webhooks.find(({ id }) => id === item.id);
+            if (!webhook) return null;
+            const isSelected = activeWebhook?.id === webhook.id;
+            return (
+              <>
+                <button
+                  type="button"
+                  className="cc-btn"
+                  onClick={() => setSelectedWebhookId(webhook.id)}
+                >
+                  {isSelected ? "Livraisons affichées" : "Voir les livraisons"}
+                </button>
+                <button
+                  type="button"
+                  className="cc-btn"
+                  data-testid={`test-webhook-${webhook.id}`}
+                  disabled={testMutation.isPending}
+                  onClick={() => testMutation.mutate(webhook.id)}
+                  style={{ padding: "4px 8px", fontSize: 11.5 }}
+                >
+                  <Send size={12} /> Tester
+                </button>
+                <button
+                  type="button"
+                  className="cc-btn"
+                  data-testid={`toggle-webhook-${webhook.id}`}
+                  disabled={toggleMutation.isPending}
+                  onClick={() => toggleMutation.mutate(webhook)}
+                  style={{ padding: "4px 8px", fontSize: 11.5 }}
+                >
+                  {webhook.enabled ? <PauseCircle size={12} /> : <PlayCircle size={12} />}
+                  {webhook.enabled ? "Pause" : "Activer"}
+                </button>
+                <button
+                  type="button"
+                  className="cc-btn"
+                  data-testid={`rotate-webhook-${webhook.id}`}
+                  disabled={rotateSecretMutation.isPending}
+                  onClick={() => rotateSecretMutation.mutate(webhook)}
+                  style={{ padding: "4px 8px", fontSize: 11.5 }}
+                  title="Rotation du secret whsec_"
+                >
+                  <KeyRound size={12} /> Secret
+                </button>
+                <button
+                  type="button"
+                  className="cc-btn cc-btn-danger"
+                  data-testid={`delete-webhook-${webhook.id}`}
+                  disabled={deleteMutation.isPending}
+                  onClick={() => deleteMutation.mutate(webhook.id)}
+                  style={{ padding: "4px 8px", fontSize: 11.5 }}
+                >
+                  <Trash2 size={12} />
+                </button>
+              </>
+            );
+          }}
+        />
       </section>
 
       {/* Deliveries & Dead-Letter Queue Viewer */}

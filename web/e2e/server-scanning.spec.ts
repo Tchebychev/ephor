@@ -88,6 +88,10 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await expect(page.getByTestId(`gh-server-scan-badge-${inst.id}`)).toContainText(
     "Analyse serveur active",
   );
+  const browseProjectsButton = page.getByTestId(`open-github-projects-${inst.id}`);
+  await expect(browseProjectsButton).toHaveText("Parcourir les projets");
+  await browseProjectsButton.click();
+  await expect(page.getByTestId("github-project-import-dialog")).toBeVisible();
   const initialScanCheckbox = page.getByTestId("gh-import-initial-scan");
   await expect(initialScanCheckbox).toBeVisible();
   await expect(initialScanCheckbox).toBeChecked();
@@ -118,9 +122,14 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await expect(initialRow).toBeVisible();
   await expect(initialRow).toContainText("Import");
   await expect(initialRow).toContainText("En file");
+  const scanJobBranchSelector = page.getByTestId("scan-job-ref-name-input");
+  expect(await scanJobBranchSelector.evaluate((element) => element.tagName)).toBe("SELECT");
+  await expect(scanJobBranchSelector).toHaveValue("main");
 
   // Cancel via ConfirmDialog.
-  await page.getByTestId(`cancel-scan-job-${initJobId}`).click();
+  const cancelScanJobButton = page.getByTestId(`cancel-scan-job-${initJobId}`);
+  await expect(cancelScanJobButton.locator("svg")).toHaveClass(/lucide-x/);
+  await cancelScanJobButton.click();
   const dialog = page.getByRole("alertdialog");
   await expect(dialog).toBeVisible();
   await dialog.getByTestId("confirm-dialog-confirm").click();

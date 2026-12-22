@@ -61,6 +61,7 @@ export function AdminPage({
   const isOrgScopedConfiguration =
     activeTab?.category === "scm" ||
     activeTab?.category === "identity" ||
+    activeTab?.id === "security-gates" ||
     activeTab?.id === "webhooks";
 
   return (

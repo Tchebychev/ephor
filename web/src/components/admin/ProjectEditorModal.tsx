@@ -2,18 +2,24 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
 
 import { api, ApiClientError } from "../../api/client";
-import type { Organization, ProjectResponse, QualityGateSeverity } from "../../types/domain";
+import type {
+  Organization,
+  ProjectResponse,
+  QualityGateSeverity,
+  SecurityGateResponse,
+} from "../../types/domain";
 import { AdminModal } from "./AdminModal";
 import { ProjectTagEditor } from "./ProjectTagEditor";
 
 const SEVERITIES: QualityGateSeverity[] = ["info", "low", "medium", "high", "critical"];
+const LEGACY_GATE_OPTION = "__legacy_threshold__";
 
 interface ProjectDraft {
   slug: string;
   name: string;
   defaultBranch: string;
   subpath: string;
-  securityGate: "" | QualityGateSeverity;
+  securityGateId: string;
   tags: Record<string, string>;
 }
 
@@ -23,16 +29,23 @@ function draftFromProject(project: ProjectResponse | null): ProjectDraft {
     name: project?.name ?? "",
     defaultBranch: project?.default_branch ?? "main",
     subpath: project?.subpath ?? "",
-    securityGate:
-      SEVERITIES.find((severity) => severity === project?.quality_gate_min_severity) ?? "",
+    securityGateId:
+      project?.security_gate_id ??
+      (project?.quality_gate_min_severity ? LEGACY_GATE_OPTION : ""),
     tags: project?.tags ?? {},
   };
+}
+
+function isQualityGateSeverity(value: string): value is QualityGateSeverity {
+  return SEVERITIES.some((severity) => severity === value);
 }
 
 export function ProjectEditorModal({
   open,
   organization,
   project,
+  securityGates,
+  canManageSecurityGates,
   availableTagKeys,
   onClose,
   onSaved,
@@ -40,12 +53,28 @@ export function ProjectEditorModal({
   open: boolean;
   organization: Organization;
   project: ProjectResponse | null;
+  securityGates: SecurityGateResponse[];
+  canManageSecurityGates: boolean;
   availableTagKeys: string[];
   onClose: () => void;
   onSaved: () => void;
 }) {
   const [draft, setDraft] = useState<ProjectDraft>(() => draftFromProject(project));
   const [formError, setFormError] = useState<string | null>(null);
+
+  const defaultSecurityGate = securityGates.find(
+    (gate) => gate.id === organization.default_security_gate_id,
+  );
+  const defaultSecurityGateName =
+    defaultSecurityGate?.name ?? `Default (${organization.quality_gate_min_severity.toUpperCase()})`;
+  const defaultSecurityGateLabel = defaultSecurityGateName.startsWith("Default (")
+    ? defaultSecurityGateName
+    : `Default (${defaultSecurityGateName})`;
+  const effectiveSecurityGateLabel =
+    project?.effective_security_gate_name ||
+    (project?.quality_gate_min_severity
+      ? `Legacy override (${project.quality_gate_min_severity.toUpperCase()})`
+      : defaultSecurityGateLabel);
 
   useEffect(() => {
     if (!open) return;
@@ -56,11 +85,19 @@ export function ProjectEditorModal({
   const saveMutation = useMutation({
     mutationFn: () => {
       if (project) {
+        const legacySeverity = project.quality_gate_min_severity;
+        const securityGateFields = canManageSecurityGates
+          ? draft.securityGateId === LEGACY_GATE_OPTION &&
+            legacySeverity &&
+            isQualityGateSeverity(legacySeverity)
+            ? { quality_gate_min_severity: legacySeverity }
+            : { security_gate_id: draft.securityGateId || null }
+          : {};
         return api.updateProject(organization.slug, project.slug, {
           name: draft.name.trim(),
           default_branch: draft.defaultBranch.trim() || "main",
           subpath: draft.subpath.trim() || null,
-          quality_gate_min_severity: draft.securityGate || null,
+          ...securityGateFields,
           tags: draft.tags,
         });
       }
@@ -70,7 +107,12 @@ export function ProjectEditorModal({
         name: draft.name.trim(),
         default_branch: draft.defaultBranch.trim() || "main",
         subpath: draft.subpath.trim() || null,
-        quality_gate_min_severity: draft.securityGate || null,
+        ...(canManageSecurityGates
+          ? {
+              security_gate_id:
+                draft.securityGateId === LEGACY_GATE_OPTION ? null : draft.securityGateId || null,
+            }
+          : {}),
         tags: draft.tags,
       });
     },
@@ -97,7 +139,7 @@ export function ProjectEditorModal({
     <AdminModal
       open={open}
       title={project ? `Modifier le projet ${project.name}` : "Créer un projet"}
-      description="Configurer les métadonnées et les tags du projet."
+      description="Configurer les métadonnées, la Security Gate et les tags du projet."
       onClose={onClose}
       busy={saveMutation.isPending}
       testId="project-editor-modal"
@@ -146,27 +188,39 @@ export function ProjectEditorModal({
           </label>
           <label className="cc-wizard-field">
             <span>Security Gate</span>
-            <select
-              className="cc-input"
-              data-testid="project-security-gate-select"
-              value={draft.securityGate}
-              onChange={(event) =>
-                setDraft({
-                  ...draft,
-                  securityGate: event.target.value as "" | QualityGateSeverity,
-                })
-              }
-            >
-              <option value="">
-                Default ({organization.quality_gate_min_severity.toUpperCase()})
-              </option>
-              {SEVERITIES.map((severity) => (
-                <option key={severity} value={severity}>
-                  {severity.toUpperCase()}
-                </option>
-              ))}
-            </select>
+            {canManageSecurityGates ? (
+              <select
+                className="cc-input"
+                data-testid="project-security-gate-select"
+                value={draft.securityGateId}
+                onChange={(event) => setDraft({ ...draft, securityGateId: event.target.value })}
+              >
+                <option value="">{defaultSecurityGateLabel}</option>
+                {project?.quality_gate_min_severity &&
+                  draft.securityGateId === LEGACY_GATE_OPTION && (
+                    <option value={LEGACY_GATE_OPTION}>
+                      Legacy override ({project.quality_gate_min_severity.toUpperCase()})
+                    </option>
+                  )}
+                {securityGates.map((gate) => (
+                  <option key={gate.id} value={gate.id}>
+                    {gate.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                className="cc-input"
+                value={effectiveSecurityGateLabel}
+                disabled
+              />
+            )}
           </label>
+          {!canManageSecurityGates && (
+            <p style={{ margin: "-4px 0 0", fontSize: 11, color: "var(--text-muted)" }}>
+              Seul un Admin de l’organisation peut changer la Security Gate.
+            </p>
+          )}
         </div>
 
         <ProjectTagEditor

@@ -168,7 +168,7 @@ pub struct ProjectAlertsQuery {
 }
 
 /// Lists and filters RBAC-scoped `Alert`s across an `Organization` with per-bucket counts
-/// and live Quality Gate status.
+/// and live Security Gate status.
 #[utoipa::path(
     get,
     path = "/api/v1/organizations/{org}/alerts",
@@ -178,7 +178,7 @@ pub struct ProjectAlertsQuery {
         OrgAlertsQuery
     ),
     responses(
-        (status = 200, description = "Filtered paginated alerts with bucket counts and Quality Gate status", body = AlertListResponse),
+        (status = 200, description = "Filtered paginated alerts with bucket counts and Security Gate status", body = AlertListResponse),
         (status = 400, description = "Invalid filter parameter", body = ApiErrorBody),
         (status = 401, description = "Authentication required", body = ApiErrorBody),
         (status = 403, description = "Not authorized for organization or project", body = ApiErrorBody),
@@ -221,7 +221,7 @@ pub async fn list_org_alerts(
         ProjectAlertsQuery
     ),
     responses(
-        (status = 200, description = "Filtered paginated project alerts with bucket counts and Quality Gate status", body = AlertListResponse),
+        (status = 200, description = "Filtered paginated project alerts with bucket counts and Security Gate status", body = AlertListResponse),
         (status = 400, description = "Invalid filter parameter", body = ApiErrorBody),
         (status = 401, description = "Authentication required", body = ApiErrorBody),
         (status = 403, description = "Not authorized for project", body = ApiErrorBody),
@@ -312,7 +312,7 @@ pub async fn get_alert(
 
 /// Records a collaborative `(Project, Fingerprint)` `TriageDecision` (`false_positive`,
 /// `accepted_risk`, or `mitigated`), propagating across branches and PRs and recalculating
-/// affected Quality Gates.
+/// affected Security Gates.
 #[utoipa::path(
     post,
     path = "/api/v1/alerts/{id}/triage",
@@ -353,7 +353,7 @@ pub async fn triage_alert(
 }
 
 /// Deactivates the active `(Project, Fingerprint)` `TriageDecision`, returning untriaged alerts
-/// to their underlying presence bucket and recalculating affected Quality Gates.
+/// to their underlying presence bucket and recalculating affected Security Gates.
 #[utoipa::path(
     post,
     path = "/api/v1/alerts/{id}/reopen",

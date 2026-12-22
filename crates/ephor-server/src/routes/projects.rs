@@ -1,6 +1,6 @@
-//! `Project` CRUD, default `TrackedBranch`, Quality Gate override, and direct project membership routes.
+//! `Project` CRUD, default `TrackedBranch`, Security Gate override, and direct project membership routes.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -103,8 +103,10 @@ pub struct ProjectRow {
     pub subpath: Option<String>,
     /// Default Git branch name.
     pub default_branch: String,
-    /// Optional project-level Quality Gate override (`None` = inherit organization default).
+    /// Legacy project scalar threshold override retained for API compatibility.
     pub quality_gate_min_severity: Option<String>,
+    /// Optional project-specific Security Gate override.
+    pub security_gate_id: Option<Uuid>,
     /// Optional SCM provider binding.
     pub scm_provider: Option<String>,
     /// Optional immutable external SCM repository ID.
@@ -117,7 +119,7 @@ pub struct ProjectRow {
     pub updated_at: DateTime<Utc>,
 }
 
-/// API representation of a `Project` with its `TrackedBranch`es and effective Quality Gate threshold.
+/// API representation of a `Project` with its `TrackedBranch`es and effective Security Gate threshold.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ProjectResponse {
     /// Unique project identifier.
@@ -132,10 +134,16 @@ pub struct ProjectResponse {
     pub subpath: Option<String>,
     /// Default tracked Git branch name.
     pub default_branch: String,
-    /// Optional project-specific Quality Gate override (`null` inherits organization default).
+    /// Legacy project scalar threshold override retained for API compatibility.
     pub quality_gate_min_severity: Option<String>,
-    /// Effective Quality Gate minimum severity resolved from project override or organization default.
+    /// Legacy scalar threshold projection; use `effective_security_gate_name` for the active policy.
     pub effective_quality_gate_min_severity: String,
+    /// Optional project-specific Security Gate override.
+    pub security_gate_id: Option<Uuid>,
+    /// Effective Security Gate ID, or `null` for a legacy scalar threshold override.
+    pub effective_security_gate_id: Option<Uuid>,
+    /// Effective Security Gate name, including the organization's default when inherited.
+    pub effective_security_gate_name: String,
     /// Optional bound SCM provider (`github` / `gitlab`).
     pub scm_provider: Option<String>,
     /// Optional immutable external SCM repository identifier.
@@ -175,9 +183,12 @@ pub struct CreateProjectRequest {
     /// Optional default branch name (defaults to `"main"`).
     #[serde(default)]
     pub default_branch: Option<String>,
-    /// Optional Quality Gate severity override (inherits org default when omitted).
+    /// Legacy scalar override, restricted to organization Admins; prefer `security_gate_id`.
     #[serde(default)]
     pub quality_gate_min_severity: Option<QualityGateSeverity>,
+    /// Optional Admin-only Security Gate override (inherits the organization default when omitted).
+    #[serde(default)]
+    pub security_gate_id: Option<Uuid>,
     /// Optional project tags, with keys and values chosen by the caller.
     #[serde(default)]
     pub tags: Option<BTreeMap<String, String>>,
@@ -196,18 +207,38 @@ pub struct UpdateProjectRequest {
     /// Updated default branch name (automatically promoted in `tracked_branches`).
     #[serde(default)]
     pub default_branch: Option<String>,
-    /// Updated Quality Gate override (`Some(Some(sev))` sets, `Some(None)` clears to inherit org default).
+    /// Legacy scalar override (`Admin` only); prefer `security_gate_id`.
     #[serde(default, deserialize_with = "deserialize_double_option")]
     #[schema(value_type = Option<QualityGateSeverity>)]
     pub quality_gate_min_severity: Option<Option<QualityGateSeverity>>,
+    /// Updated Admin-only Security Gate override (`Some(Some(id))` sets, `Some(None)` inherits organization default).
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[schema(value_type = Option<Uuid>)]
+    pub security_gate_id: Option<Option<Uuid>>,
     /// Replacement project tag map; omit to keep existing tags or send an empty map to clear them.
     #[serde(default)]
     pub tags: Option<BTreeMap<String, String>>,
 }
 
+/// Request payload for `POST /api/v1/organizations/{org}/projects/bulk-delete`.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct BulkDeleteProjectsRequest {
+    /// Project UUIDs to delete; must contain 1 to 1000 unique IDs from the organization.
+    #[schema(min_items = 1, max_items = 1000)]
+    pub project_ids: Vec<Uuid>,
+}
+
+/// Result of an atomic bulk project deletion.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct BulkDeleteProjectsResponse {
+    /// Number of deleted projects.
+    pub deleted_count: usize,
+}
+
 const MAX_PROJECT_TAGS: usize = 50;
 const MAX_PROJECT_TAG_KEY_CHARS: usize = 64;
 const MAX_PROJECT_TAG_VALUE_CHARS: usize = 256;
+const MAX_BULK_PROJECT_DELETE: usize = 1000;
 
 fn normalize_project_tags(tags: BTreeMap<String, String>) -> ApiResult<BTreeMap<String, String>> {
     if tags.len() > MAX_PROJECT_TAGS {
@@ -241,6 +272,31 @@ fn normalize_project_tags(tags: BTreeMap<String, String>) -> ApiResult<BTreeMap<
     }
 
     Ok(normalized)
+}
+
+async fn validate_security_gate_ownership(
+    pool: &PgPool,
+    organization_id: Uuid,
+    gate_id: Uuid,
+) -> ApiResult<()> {
+    let belongs_to_organization: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM security_gates
+            WHERE organization_id = $1 AND id = $2
+        )",
+    )
+    .bind(organization_id)
+    .bind(gate_id)
+    .fetch_one(pool)
+    .await?;
+
+    if !belongs_to_organization {
+        return Err(ApiError::bad_request(
+            "security_gate_id must refer to a Security Gate in this organization",
+        ));
+    }
+
+    Ok(())
 }
 
 async fn replace_project_tags(
@@ -284,7 +340,7 @@ pub async fn find_project(
     let parsed_uuid = Uuid::parse_str(project_ref).ok();
     let row: Option<ProjectRow> = sqlx::query_as(
         "SELECT id, organization_id, slug, name, subpath, default_branch,
-                quality_gate_min_severity, scm_provider, scm_external_repo_id,
+                quality_gate_min_severity, security_gate_id, scm_provider, scm_external_repo_id,
                 scm_repo_full_name, created_at, updated_at
          FROM projects
          WHERE organization_id = $1
@@ -373,6 +429,7 @@ pub(crate) async fn hydrate_projects(
     }
 
     let project_ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+    let gate_names = load_project_security_gate_names(pool, org, &rows).await?;
 
     let mut branches_by_project = load_project_branches(pool, &project_ids).await?;
     let mut tags_by_project = load_project_tags(pool, &project_ids).await?;
@@ -431,6 +488,8 @@ pub(crate) async fn hydrate_projects(
             .quality_gate_min_severity
             .clone()
             .unwrap_or_else(|| org.quality_gate_min_severity.clone());
+        let (effective_security_gate_id, effective_security_gate_name) =
+            resolve_project_security_gate(&row, org, &gate_names)?;
         let branches = branches_by_project.remove(&row.id).unwrap_or_default();
         let (open_alerts_count, critical_alerts_count) =
             counts_by_project.get(&row.id).copied().unwrap_or((0, 0));
@@ -445,6 +504,9 @@ pub(crate) async fn hydrate_projects(
             default_branch: row.default_branch,
             quality_gate_min_severity: row.quality_gate_min_severity,
             effective_quality_gate_min_severity: effective_qg,
+            security_gate_id: row.security_gate_id,
+            effective_security_gate_id,
+            effective_security_gate_name,
             scm_provider: row.scm_provider,
             scm_external_repo_id: row.scm_external_repo_id,
             scm_repo_full_name: row.scm_repo_full_name,
@@ -459,6 +521,58 @@ pub(crate) async fn hydrate_projects(
     }
 
     Ok(out)
+}
+
+async fn load_project_security_gate_names(
+    pool: &PgPool,
+    organization: &Organization,
+    rows: &[ProjectRow],
+) -> ApiResult<HashMap<Uuid, String>> {
+    let mut gate_ids = vec![organization.default_security_gate_id];
+    gate_ids.extend(rows.iter().filter_map(|row| row.security_gate_id));
+    gate_ids.sort_unstable();
+    gate_ids.dedup();
+
+    Ok(sqlx::query_as(
+        "SELECT id, name
+         FROM security_gates
+         WHERE organization_id = $1 AND id = ANY($2)",
+    )
+    .bind(organization.id)
+    .bind(&gate_ids)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .collect())
+}
+
+fn resolve_project_security_gate(
+    project: &ProjectRow,
+    organization: &Organization,
+    gate_names: &HashMap<Uuid, String>,
+) -> ApiResult<(Option<Uuid>, String)> {
+    if let Some(gate_id) = project.security_gate_id {
+        let name = gate_names.get(&gate_id).cloned().ok_or_else(|| {
+            ApiError::internal("project Security Gate is missing from its organization")
+        })?;
+        return Ok((Some(gate_id), name));
+    }
+
+    if let Some(legacy_severity) = &project.quality_gate_min_severity {
+        return Ok((
+            None,
+            format!("Legacy override ({})", legacy_severity.to_ascii_uppercase()),
+        ));
+    }
+
+    let default_gate_name = gate_names
+        .get(&organization.default_security_gate_id)
+        .cloned()
+        .ok_or_else(|| ApiError::internal("organization default Security Gate is missing"))?;
+    Ok((
+        Some(organization.default_security_gate_id),
+        default_gate_name,
+    ))
 }
 
 pub(crate) async fn hydrate_project(
@@ -494,7 +608,7 @@ pub async fn list_projects(
     let rows: Vec<ProjectRow> = if org_role.is_some() {
         sqlx::query_as(
             "SELECT id, organization_id, slug, name, subpath, default_branch,
-                    quality_gate_min_severity, scm_provider, scm_external_repo_id,
+                    quality_gate_min_severity, security_gate_id, scm_provider, scm_external_repo_id,
                     scm_repo_full_name, created_at, updated_at
              FROM projects
              WHERE organization_id = $1
@@ -506,7 +620,7 @@ pub async fn list_projects(
     } else {
         sqlx::query_as(
             "SELECT DISTINCT p.id, p.organization_id, p.slug, p.name, p.subpath, p.default_branch,
-                    p.quality_gate_min_severity, p.scm_provider, p.scm_external_repo_id,
+                    p.quality_gate_min_severity, p.security_gate_id, p.scm_provider, p.scm_external_repo_id,
                     p.scm_repo_full_name, p.created_at, p.updated_at
              FROM projects p
              WHERE p.organization_id = $1
@@ -533,7 +647,7 @@ pub async fn list_projects(
     Ok(Json(out))
 }
 
-/// Creates a `Project` with default `TrackedBranch` (`Admin` or org `SecurityLead`).
+/// Creates a `Project` with a default `TrackedBranch` (`SecurityLead+`; Gate assignment is `Admin` only).
 #[utoipa::path(
     post,
     path = "/api/v1/organizations/{org}/projects",
@@ -543,7 +657,7 @@ pub async fn list_projects(
     responses(
         (status = 201, description = "Project created", body = ProjectResponse),
         (status = 400, description = "Invalid slug, subpath, or branch", body = ApiErrorBody),
-        (status = 403, description = "Requires SecurityLead or Admin role", body = ApiErrorBody),
+        (status = 403, description = "Requires SecurityLead role; Security Gate overrides require Admin", body = ApiErrorBody),
         (status = 409, description = "Project slug already exists in organization", body = ApiErrorBody),
     )
 )]
@@ -555,6 +669,9 @@ pub async fn create_project(
 ) -> ApiResult<(StatusCode, Json<ProjectResponse>)> {
     let org = db::find_organization(&state.pool, &org_ref).await?;
     require_org_role(&state.pool, session.user.id, org.id, RbacRole::SecurityLead).await?;
+    if payload.quality_gate_min_severity.is_some() || payload.security_gate_id.is_some() {
+        require_org_role(&state.pool, session.user.id, org.id, RbacRole::Admin).await?;
+    }
 
     let slug = db::normalize_slug(&payload.slug, "project slug")?;
     let name = payload.name.trim();
@@ -579,15 +696,25 @@ pub async fn create_project(
     let qg_override = payload
         .quality_gate_min_severity
         .map(|s| s.as_str().to_string());
+    let security_gate_id = payload.security_gate_id;
+    if qg_override.is_some() && security_gate_id.is_some() {
+        return Err(ApiError::bad_request(
+            "choose either quality_gate_min_severity or security_gate_id",
+        ));
+    }
+    if let Some(gate_id) = security_gate_id {
+        validate_security_gate_ownership(&state.pool, org.id, gate_id).await?;
+    }
     let tags = normalize_project_tags(payload.tags.unwrap_or_default())?;
 
     let mut tx = state.pool.begin().await?;
     let row: ProjectRow = sqlx::query_as(
         "INSERT INTO projects
-            (organization_id, slug, name, subpath, default_branch, quality_gate_min_severity)
-         VALUES ($1, $2, $3, $4, $5, $6)
+            (organization_id, slug, name, subpath, default_branch,
+             quality_gate_min_severity, security_gate_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING id, organization_id, slug, name, subpath, default_branch,
-                   quality_gate_min_severity, scm_provider, scm_external_repo_id,
+                   quality_gate_min_severity, security_gate_id, scm_provider, scm_external_repo_id,
                    scm_repo_full_name, created_at, updated_at",
     )
     .bind(org.id)
@@ -596,6 +723,7 @@ pub async fn create_project(
     .bind(&subpath)
     .bind(default_branch)
     .bind(&qg_override)
+    .bind(security_gate_id)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -628,6 +756,7 @@ pub async fn create_project(
                 "subpath": row.subpath,
                 "default_branch": row.default_branch,
                 "quality_gate_min_severity": row.quality_gate_min_severity,
+                "security_gate_id": row.security_gate_id,
             }),
         },
     )
@@ -762,7 +891,7 @@ pub async fn list_scanned_references(
     }))
 }
 
-/// Updates a `Project`'s metadata, default `TrackedBranch`, or Quality Gate override (`SecurityLead` or `Admin`).
+/// Updates project metadata or its default `TrackedBranch` (`SecurityLead+`); Gate policy changes require `Admin`.
 #[utoipa::path(
     patch,
     path = "/api/v1/organizations/{org}/projects/{project}",
@@ -775,7 +904,7 @@ pub async fn list_scanned_references(
     responses(
         (status = 200, description = "Project updated", body = ProjectResponse),
         (status = 400, description = "Invalid input", body = ApiErrorBody),
-        (status = 403, description = "Requires SecurityLead or Admin project role", body = ApiErrorBody),
+        (status = 403, description = "Requires SecurityLead role; Security Gate changes require organization Admin", body = ApiErrorBody),
         (status = 404, description = "Project not found", body = ApiErrorBody),
     )
 )]
@@ -795,6 +924,9 @@ pub async fn update_project(
         RbacRole::SecurityLead,
     )
     .await?;
+    if payload.quality_gate_min_severity.is_some() || payload.security_gate_id.is_some() {
+        require_org_role(&state.pool, session.user.id, org.id, RbacRole::Admin).await?;
+    }
 
     let next_name = resolve_updated_name(payload.name.as_deref(), &current.name)?;
     let next_subpath = match payload.subpath {
@@ -803,10 +935,24 @@ pub async fn update_project(
     };
     let next_branch =
         resolve_updated_branch(payload.default_branch.as_deref(), &current.default_branch)?;
-    let next_qg = match payload.quality_gate_min_severity {
-        Some(opt) => opt.map(|s| s.as_str().to_string()),
-        None => current.quality_gate_min_severity.clone(),
-    };
+    let (next_qg, next_security_gate_id) =
+        match (payload.quality_gate_min_severity, payload.security_gate_id) {
+            (Some(_), Some(_)) => {
+                return Err(ApiError::bad_request(
+                    "choose either quality_gate_min_severity or security_gate_id",
+                ));
+            }
+            (Some(Some(severity)), None) => (Some(severity.as_str().to_string()), None),
+            (Some(None), None) | (None, Some(None)) => (None, None),
+            (None, Some(Some(gate_id))) => (None, Some(gate_id)),
+            (None, None) => (
+                current.quality_gate_min_severity.clone(),
+                current.security_gate_id,
+            ),
+        };
+    if let Some(gate_id) = next_security_gate_id {
+        validate_security_gate_ownership(&state.pool, org.id, gate_id).await?;
+    }
     let next_tags = payload.tags.map(normalize_project_tags).transpose()?;
 
     let mut tx = state.pool.begin().await?;
@@ -816,10 +962,11 @@ pub async fn update_project(
              subpath = $3,
              default_branch = $4,
              quality_gate_min_severity = $5,
+             security_gate_id = $6,
              updated_at = now()
          WHERE id = $1
          RETURNING id, organization_id, slug, name, subpath, default_branch,
-                   quality_gate_min_severity, scm_provider, scm_external_repo_id,
+                   quality_gate_min_severity, security_gate_id, scm_provider, scm_external_repo_id,
                    scm_repo_full_name, created_at, updated_at",
     )
     .bind(current.id)
@@ -827,6 +974,7 @@ pub async fn update_project(
     .bind(&next_subpath)
     .bind(&next_branch)
     .bind(&next_qg)
+    .bind(next_security_gate_id)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -856,6 +1004,7 @@ pub async fn update_project(
                 "subpath": updated.subpath,
                 "default_branch": updated.default_branch,
                 "quality_gate_min_severity": updated.quality_gate_min_severity,
+                "security_gate_id": updated.security_gate_id,
             }),
         },
     )
@@ -921,6 +1070,95 @@ async fn promote_default_tracked_branch(
     .await?;
 
     Ok(())
+}
+
+/// Deletes multiple projects atomically (`Admin` only).
+#[utoipa::path(
+    post,
+    path = "/api/v1/organizations/{org}/projects/bulk-delete",
+    tag = "projects",
+    params(
+        ("org" = String, Path, description = "Organization slug or UUID"),
+    ),
+    request_body = BulkDeleteProjectsRequest,
+    responses(
+        (status = 200, description = "Projects deleted", body = BulkDeleteProjectsResponse),
+        (status = 400, description = "Invalid project ID list", body = ApiErrorBody),
+        (status = 403, description = "Requires organization Admin role", body = ApiErrorBody),
+        (status = 404, description = "One or more projects not found in the organization", body = ApiErrorBody),
+    )
+)]
+pub async fn bulk_delete_projects(
+    State(state): State<AppState>,
+    SessionUser(session): SessionUser,
+    Path(org_ref): Path<String>,
+    Json(request): Json<BulkDeleteProjectsRequest>,
+) -> ApiResult<Json<BulkDeleteProjectsResponse>> {
+    let org = db::find_organization(&state.pool, &org_ref).await?;
+    require_org_role(&state.pool, session.user.id, org.id, RbacRole::Admin).await?;
+
+    if request.project_ids.is_empty() || request.project_ids.len() > MAX_BULK_PROJECT_DELETE {
+        return Err(ApiError::bad_request(format!(
+            "project_ids must contain between 1 and {MAX_BULK_PROJECT_DELETE} project IDs"
+        )));
+    }
+
+    if request.project_ids.iter().collect::<HashSet<_>>().len() != request.project_ids.len() {
+        return Err(ApiError::bad_request(
+            "project_ids must not contain duplicate IDs",
+        ));
+    }
+
+    let mut tx = state.pool.begin().await?;
+    let projects: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, slug FROM projects
+         WHERE organization_id = $1 AND id = ANY($2)
+         ORDER BY id
+         FOR UPDATE",
+    )
+    .bind(org.id)
+    .bind(&request.project_ids)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    if projects.len() != request.project_ids.len() {
+        return Err(ApiError::not_found(
+            "one or more projects were not found in this organization",
+        ));
+    }
+
+    let deleted = sqlx::query("DELETE FROM projects WHERE organization_id = $1 AND id = ANY($2)")
+        .bind(org.id)
+        .bind(&request.project_ids)
+        .execute(&mut *tx)
+        .await?;
+    if deleted.rows_affected() != projects.len() as u64 {
+        return Err(ApiError::not_found(
+            "one or more projects were not found in this organization",
+        ));
+    }
+
+    for (project_id, slug) in &projects {
+        let target_id = project_id.to_string();
+        audit::record_event_tx(
+            &mut tx,
+            AuditEvent {
+                organization_id: org.id,
+                actor_user_id: Some(session.user.id),
+                actor_label: &session.user.email,
+                action: "project.deleted",
+                target_type: "project",
+                target_id: Some(&target_id),
+                metadata: json!({ "slug": slug, "bulk": true }),
+            },
+        )
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(Json(BulkDeleteProjectsResponse {
+        deleted_count: projects.len(),
+    }))
 }
 
 /// Deletes a `Project` (`Admin` only).

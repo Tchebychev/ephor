@@ -67,10 +67,11 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await page.getByTestId("theme-toggle").click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
 
-  // 3. Initial Command Center state: 3 Open alerts, 1 SuppressedInCode, Quality Gate FAIL (3)
+  // 3. Initial Command Center state: 3 Open alerts, 1 SuppressedInCode, Security Gate FAIL (3)
   await expect(page.getByTestId("bucket-count-open")).toHaveText("3");
   await expect(page.getByTestId("bucket-count-suppressed")).toHaveText("1");
   await expect(page.getByTestId("bucket-count-triaged")).toHaveText("0");
+  await expect(page.getByTestId("quality-gate-bar")).toContainText("Security Gate");
   await expect(page.getByTestId("quality-gate-badge")).toContainText("FAIL");
   await expect(page.getByTestId("quality-gate-badge")).toContainText("3");
 
@@ -186,7 +187,7 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await page.getByTestId("workbench-search-input").fill("");
   await expect(page.locator('[data-testid^="alert-row-"]')).toHaveCount(3);
 
-  // 6. Live Triage: empty reason validation, then triage all 3 blocking alerts -> Quality Gate PASS
+  // 6. Live Triage: empty reason validation, then triage all 3 blocking alerts -> Security Gate PASS
   await page.locator('[data-pillar="secrets"]').first().click();
   await expect(page.getByTestId("triage-btn-mitigated")).toHaveText("Mitigated (Revoked)");
   await page.getByTestId("triage-btn-mitigated").click();
@@ -211,7 +212,7 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await expect(page.getByTestId("bucket-count-open")).toHaveText("1");
   await expect(page.getByTestId("bucket-count-triaged")).toHaveText("2");
 
-  // Triage SCA finding as AcceptedRisk with expiration date -> Quality Gate flips to PASS!
+  // Triage SCA finding as AcceptedRisk with expiration date -> Security Gate flips to PASS!
   await page.locator('[data-pillar="sca"]').first().click();
   await page.getByTestId("triage-reason-input").fill("Upgrade scheduled for next maintenance window");
   await page.getByTestId("triage-expires-input").fill("2027-06-30");
@@ -234,7 +235,7 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
     "Confirmed zero active sessions on old IAM key.",
   );
 
-  // Full page reload confirms PostgreSQL session + triage state + Quality Gate persist!
+  // Full page reload confirms PostgreSQL session + triage state + Security Gate persist!
   await page.reload({ waitUntil: "networkidle" });
   await expect(page.getByTestId("command-center-workbench")).toBeVisible();
   await expect(page.getByTestId("bucket-count-open")).toHaveText("0");
@@ -254,9 +255,13 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await teamsDialog.getByRole("button", { name: "Fermer" }).click();
 
   await page.getByTestId("admin-nav-projects").click();
-  await page.getByTestId("project-slug-input").fill("checkout-web");
-  await page.getByTestId("project-name-input").fill("Checkout Web");
-  await page.getByTestId("create-project-btn").click();
+  await page.getByTestId("open-project-create-modal").click();
+  const projectEditor = page.getByTestId("project-editor-modal");
+  await expect(projectEditor).toBeVisible();
+  await projectEditor.getByTestId("project-slug-input").fill("checkout-web");
+  await projectEditor.getByTestId("project-name-input").fill("Checkout Web");
+  await projectEditor.getByTestId("create-project-btn").click();
+  await expect(projectEditor).toBeHidden();
   await expect(page.getByTestId("project-row-checkout-web")).toBeVisible();
 
   await page.getByTestId("admin-nav-tokens").click();
@@ -291,7 +296,7 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await expect(page.getByTestId("audit-log-table")).toContainText("alert.triaged");
   await expect(page.getByTestId("audit-log-table")).toContainText("project.created");
   await page.getByTestId("audit-export-btn").click();
-  await expect(page.getByTestId("audit-export-status")).toContainText("exporté(s)");
+  await expect(page.getByTestId("audit-export-status")).toContainText("téléchargé(s)");
 
   // 7b. Dedicated Projects overview (/projects) & Header project quick-jump
   await page.getByTestId("scope-projects-btn").click();
@@ -307,7 +312,9 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await page.getByTestId("project-overview-row-checkout-web").click();
   await expect(page.getByTestId("command-center-workbench")).toBeVisible();
   await expect(page.getByTestId("back-to-projects-btn")).toBeVisible();
-  await expect(page.getByText("Aucune référence Git scannée")).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Référence Git" })).toHaveValue(
+    "refs/heads/main",
+  );
 
   // Header search quick-jump switches directly to another project
   await page.getByTestId("workbench-search-input").fill(server.projectSlug);

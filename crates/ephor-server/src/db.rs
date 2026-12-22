@@ -5,10 +5,13 @@ use serde::{Deserialize, Serialize};
 use sqlx::migrate::Migrator;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, PgConnection, PgPool};
+use std::str::FromStr;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult, ServerError, ServerResult};
+use crate::rbac::QualityGateSeverity;
+use crate::security_gate;
 
 /// Embedded `SQLx` migrator compiled from `crates/ephor-server/migrations/`.
 pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
@@ -28,8 +31,10 @@ pub struct Organization {
     pub name: String,
     /// Whether `Developer`-role users may record `AcceptedRisk` triage decisions (default `false`).
     pub allow_developer_accepted_risk: bool,
-    /// Default minimum finding severity that fails Quality Gates (`info|low|medium|high|critical`).
+    /// Legacy scalar threshold retained for API compatibility; `default_security_gate_id` is authoritative.
     pub quality_gate_min_severity: String,
+    /// Organization's default Security Gate.
+    pub default_security_gate_id: Uuid,
     /// Creation timestamp (UTC).
     pub created_at: DateTime<Utc>,
     /// Last modification timestamp (UTC).
@@ -91,7 +96,8 @@ pub fn normalize_subpath(raw: Option<&str>) -> ApiResult<Option<String>> {
 pub async fn find_organization(pool: &PgPool, org_ref: &str) -> ApiResult<Organization> {
     let parsed_uuid = Uuid::parse_str(org_ref).ok();
     let org: Option<Organization> = sqlx::query_as(
-        "SELECT id, slug, name, allow_developer_accepted_risk, quality_gate_min_severity, created_at, updated_at
+        "SELECT id, slug, name, allow_developer_accepted_risk, quality_gate_min_severity,
+                default_security_gate_id, created_at, updated_at
          FROM organizations
          WHERE slug = $1 OR ($2::uuid IS NOT NULL AND id = $2)",
     )
@@ -168,8 +174,45 @@ pub async fn bootstrap_default_organization(
     .execute(pool)
     .await?;
 
+    let (organization_id, minimum_severity): (Uuid, String) = sqlx::query_as(
+        "SELECT id, quality_gate_min_severity
+         FROM organizations
+         WHERE slug = $1",
+    )
+    .bind(slug)
+    .fetch_one(pool)
+    .await?;
+
+    let mut tx = pool.begin().await?;
+    let default_gate_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT default_security_gate_id
+         FROM organizations
+         WHERE id = $1
+         FOR UPDATE",
+    )
+    .bind(organization_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if default_gate_id.is_none() {
+        let severity =
+            QualityGateSeverity::from_str(&minimum_severity).map_err(ServerError::Config)?;
+        let gate_id =
+            security_gate::insert_default_security_gate(&mut tx, organization_id, severity).await?;
+        sqlx::query(
+            "UPDATE organizations
+             SET default_security_gate_id = $2, updated_at = now()
+             WHERE id = $1",
+        )
+        .bind(organization_id)
+        .bind(gate_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
     let org: Organization = sqlx::query_as(
-        "SELECT id, slug, name, allow_developer_accepted_risk, quality_gate_min_severity, created_at, updated_at
+        "SELECT id, slug, name, allow_developer_accepted_risk, quality_gate_min_severity,
+                default_security_gate_id, created_at, updated_at
          FROM organizations
          WHERE slug = $1",
     )

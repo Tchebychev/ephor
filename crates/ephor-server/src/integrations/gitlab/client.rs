@@ -112,7 +112,7 @@ pub struct GitLabRemoteNamespace {
 pub enum CommitStatusState {
     /// Scan / pipeline passed.
     Success,
-    /// Scan / Quality Gate failed.
+    /// Scan / Security Gate failed.
     Failed,
     /// Scan could not complete cleanly / canceled.
     Canceled,

@@ -11,7 +11,7 @@ A Git branch and tag can share a short name, even at the same commit. Combining 
 
 - Identify a tracked reference by its project, kind, and short name; expose the full Git reference at API boundaries. Reuse existing scope IDs so alert history and incoming links survive migration. Legacy scopes remain branches rather than inferring tags by name.
 - List only references with a successfully processed non-PR scan and at least one successful engine. Discovery does not require contacting GitHub or GitLab; an empty, successful scan still makes its reference visible.
-- Isolate scan-derived presence and Quality Gates by reference. Keep triage decisions scoped to the project and fingerprint, and keep PR/MR deltas separate with a branch as their base.
+- Isolate scan-derived presence and Security Gates by reference. Keep triage decisions scoped to the project and fingerprint, and keep PR/MR deltas separate with a branch as their base.
 
 ## Consequences
 

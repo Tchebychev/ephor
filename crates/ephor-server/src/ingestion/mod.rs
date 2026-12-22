@@ -147,7 +147,7 @@ impl FromStr for ScanRunStatus {
     }
 }
 
-/// Server-side Quality Gate verdict for a `ScanRun`.
+/// Server-side Security Gate verdict for a `ScanRun`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum QualityGateStatus {
@@ -255,11 +255,11 @@ impl FromStr for TriageDecisionKind {
     }
 }
 
-/// Effective classification bucket shared by the Command Center UI and Quality Gate evaluation.
+/// Effective classification bucket shared by the Command Center UI and Security Gate evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EffectiveAlertBucket {
-    /// Active, untriaged, unsuppressed `Alert` (blocks Quality Gate if severity >= threshold).
+    /// Active, untriaged, unsuppressed `Alert` (blocks Security Gate if severity >= threshold).
     Open,
     /// Suppressed in Git (`ephor:ignore[...]` / baseline) and not triaged in UI.
     Suppressed,
@@ -303,7 +303,7 @@ pub struct ScanCompletedEvent {
     pub pr_number: Option<i32>,
     /// `true` when this `ScanRun` originated from a server-side `ScanJob` (`source = 'server_scanner'`).
     pub is_server_scan: bool,
-    /// Final server Quality Gate verdict.
+    /// Final server Security Gate verdict.
     pub quality_gate_status: QualityGateStatus,
     /// Number of newly opened alerts recorded during this scan.
     pub alerts_opened: usize,

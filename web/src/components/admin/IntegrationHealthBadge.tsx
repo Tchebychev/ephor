@@ -56,14 +56,18 @@ export function IntegrationHealthBadge({
   const label = unavailable ? "Indisponible" : loading ? "Chargement…" : presentation.label;
   const className = unavailable ? "cc-conn-badge-error" : presentation.className;
   const Icon = unavailable ? AlertTriangle : loading ? Loader2 : presentation.icon;
-  const checkLabel = health?.provider === "webhook" ? "Dernière tentative" : "Dernier contrôle";
-  const successLabel = health?.provider === "webhook" ? "Dernière livraison" : "Dernier succès";
+  const checkLabel = health?.provider === "webhook" ? "Tentative" : "Contrôle";
+  const successLabel = health?.provider === "webhook" ? "Livraison" : "Succès";
+  const checkedAt = formatTimestamp(health?.last_checked_at);
+  const succeededAt = health?.last_success_at
+    ? formatTimestamp(health.last_success_at)
+    : "Jamais";
   const details = unavailable
     ? "État de santé indisponible."
     : loading && !health
       ? "Chargement de l’état de santé."
       : health
-        ? `${checkLabel} : ${formatTimestamp(health.last_checked_at)} · ${successLabel} : ${formatTimestamp(health.last_success_at)}`
+        ? `${checkLabel} : ${checkedAt} · ${successLabel} : ${succeededAt}`
         : "Aucun contrôle périodique enregistré.";
 
   return (
@@ -75,9 +79,22 @@ export function IntegrationHealthBadge({
     >
       <span className={`cc-conn-badge ${className}`}>
         <Icon size={12} className={loading ? "cc-spin" : undefined} aria-hidden="true" />
-        Surveillance : {label}
+        {label}
       </span>
-      <small className="cc-integration-health-meta">{details}</small>
+      <small className="cc-integration-health-meta">
+        {health && !unavailable ? (
+          <>
+            <span>
+              {checkLabel} : {checkedAt}
+            </span>
+            <span>
+              {successLabel} : {succeededAt}
+            </span>
+          </>
+        ) : (
+          <span>{details}</span>
+        )}
+      </small>
     </span>
   );
 }

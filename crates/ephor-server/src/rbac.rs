@@ -22,7 +22,7 @@ pub enum RbacRole {
     Viewer = 1,
     /// Project-level developer access (read, comments, `FalsePositive`/`Mitigated` triage).
     Developer = 2,
-    /// `AppSec` governance (`AcceptedRisk` triage, Quality Gates, project API tokens).
+    /// `AppSec` governance (`AcceptedRisk` triage and project API tokens). Security Gate policy is Admin-only.
     SecurityLead = 3,
     /// Full `Organization` administration (teams, projects, org tokens, audit logs, settings).
     Admin = 4,
@@ -67,7 +67,7 @@ impl FromStr for RbacRole {
     }
 }
 
-/// Severity threshold used for Quality Gates (`info`, `low`, `medium`, `high`, `critical`).
+/// Severity threshold used for Security Gates (`info`, `low`, `medium`, `high`, `critical`).
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema,
 )]
@@ -115,7 +115,7 @@ impl FromStr for QualityGateSeverity {
             "high" => Ok(Self::High),
             "critical" => Ok(Self::Critical),
             other => Err(format!(
-                "invalid quality gate severity '{other}' (expected info, low, medium, high, or critical)"
+                "invalid Security Gate severity '{other}' (expected info, low, medium, high, or critical)"
             )),
         }
     }

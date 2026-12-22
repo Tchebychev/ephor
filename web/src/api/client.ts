@@ -10,6 +10,8 @@ import type {
   AuditLogPageResponse,
   AuthMeResponse,
   AuthModeStatus,
+  BulkDeleteProjectsRequest,
+  BulkDeleteProjectsResponse,
   ConnectionTestResponse,
   CreateApiTokenRequest,
   CreateGitHubInstallationRequest,
@@ -19,6 +21,7 @@ import type {
   CreateOrganizationRequest,
   CreateOutboundWebhookRequest,
   CreateProjectRequest,
+  CreateSecurityGateRequest,
   CreateScanJobRequest,
   CreateScanScheduleRequest,
   CreateTeamRequest,
@@ -49,7 +52,10 @@ import type {
   RbacRole,
   ScanJobResponse,
   ScanScheduleResponse,
+  SecurityGateResponse,
   ScannedGitReferencesPage,
+  SetDefaultSecurityGateRequest,
+  SetDefaultSecurityGateResponse,
   Team,
   TeamDetailResponse,
   TriageAlertRequest,
@@ -60,6 +66,7 @@ import type {
   UpdateOrganizationRequest,
   UpdateOutboundWebhookRequest,
   UpdateProjectRequest,
+  UpdateSecurityGateRequest,
   UpdateScanScheduleRequest,
   UpdatedOutboundWebhookResponse,
   UserSummary,
@@ -287,6 +294,45 @@ export const api = {
     });
   },
 
+  listSecurityGates(org: string): Promise<SecurityGateResponse[]> {
+    return apiRequest<SecurityGateResponse[]>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/security-gates`,
+    );
+  },
+
+  createSecurityGate(org: string, payload: CreateSecurityGateRequest): Promise<SecurityGateResponse> {
+    return apiRequest<SecurityGateResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/security-gates`,
+      { method: "POST", body: payload },
+    );
+  },
+
+  updateSecurityGate(
+    org: string,
+    gateId: string,
+    payload: UpdateSecurityGateRequest,
+  ): Promise<SecurityGateResponse> {
+    return apiRequest<SecurityGateResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/security-gates/${encodeURIComponent(gateId)}`,
+      { method: "PUT", body: payload },
+    );
+  },
+
+  deleteSecurityGate(org: string, gateId: string): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/security-gates/${encodeURIComponent(gateId)}`,
+      { method: "DELETE", responseType: "void" },
+    );
+  },
+
+  setDefaultSecurityGate(org: string, gateId: string): Promise<SetDefaultSecurityGateResponse> {
+    const payload: SetDefaultSecurityGateRequest = { gate_id: gateId };
+    return apiRequest<SetDefaultSecurityGateResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/security-gates/default`,
+      { method: "PUT", body: payload },
+    );
+  },
+
   listOrgMembers(org: string): Promise<OrganizationMemberResponse[]> {
     return apiRequest<OrganizationMemberResponse[]>(
       `/api/v1/organizations/${encodeURIComponent(org)}/members`,
@@ -415,6 +461,14 @@ export const api = {
     return apiRequest<void>(
       `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}`,
       { method: "DELETE", responseType: "void" },
+    );
+  },
+
+  bulkDeleteProjects(org: string, projectIds: string[]): Promise<BulkDeleteProjectsResponse> {
+    const payload: BulkDeleteProjectsRequest = { project_ids: projectIds };
+    return apiRequest<BulkDeleteProjectsResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/projects/bulk-delete`,
+      { method: "POST", body: payload },
     );
   },
 

@@ -111,6 +111,7 @@ fn api_v1_router() -> Router<AppState> {
             get(routes::retention::get_retention_policy)
                 .put(routes::retention::update_retention_policy),
         )
+        .merge(security_gates_router())
         .route(
             "/api/v1/organizations/{org}/users",
             post(routes::organizations::create_local_user),
@@ -148,6 +149,10 @@ fn api_v1_router() -> Router<AppState> {
             get(routes::projects::list_projects).post(routes::projects::create_project),
         )
         .route(
+            "/api/v1/organizations/{org}/projects/bulk-delete",
+            post(routes::projects::bulk_delete_projects),
+        )
+        .route(
             "/api/v1/organizations/{org}/projects/{project}",
             get(routes::projects::get_project)
                 .patch(routes::projects::update_project)
@@ -182,6 +187,24 @@ fn api_v1_router() -> Router<AppState> {
         .merge(alerts_router())
         .merge(webhooks_router())
         .merge(gitlab_router())
+}
+
+fn security_gates_router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/organizations/{org}/security-gates",
+            get(routes::security_gates::list_security_gates)
+                .post(routes::security_gates::create_security_gate),
+        )
+        .route(
+            "/api/v1/organizations/{org}/security-gates/default",
+            put(routes::security_gates::set_default_security_gate),
+        )
+        .route(
+            "/api/v1/organizations/{org}/security-gates/{gate_id}",
+            put(routes::security_gates::update_security_gate)
+                .delete(routes::security_gates::delete_security_gate),
+        )
 }
 
 fn scan_jobs_router() -> Router<AppState> {

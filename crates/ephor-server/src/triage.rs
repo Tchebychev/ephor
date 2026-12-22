@@ -1,7 +1,7 @@
 //! Collaborative `Alert` search/filtering, detail views, triage decisions, and `AcceptedRisk`
 //! expiration engine (`#55`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::str::FromStr;
 
@@ -26,6 +26,10 @@ use crate::rbac::{
     QualityGateSeverity, RbacRole,
 };
 use crate::routes::projects::find_project;
+use crate::security_gate::{
+    evaluate_security_gate_expression, load_effective_security_gates_for_projects,
+    SecurityGateFindingCount, SecurityGatePillar,
+};
 
 /// Maximum page size returned by Alert listing endpoints.
 pub const MAX_ALERT_PAGE_LIMIT: i64 = 200;
@@ -252,14 +256,16 @@ pub struct AlertBucketCounts {
     pub all: i64,
 }
 
-/// Current Quality Gate evaluation summary for the queried scope (PR delta, branch, or org).
+/// Current Security Gate evaluation summary for the queried scope (PR delta, branch, or org).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct QualityGateOverview {
-    /// Live Quality Gate verdict (`pending`, `pass`, or `fail`).
+    /// Live Security Gate verdict (`pending`, `pass`, or `fail`).
     pub status: QualityGateStatus,
-    /// Effective minimum severity threshold that fails the gate.
+    /// Effective named Security Gate when the query is project-scoped.
+    pub gate_name: Option<String>,
+    /// Legacy scalar severity projection retained for API compatibility.
     pub min_severity: QualityGateSeverity,
-    /// Number of currently blocking (`open` + `severity >= min_severity`) alerts in scope.
+    /// Number of alerts violating the effective conditions; maximum-count rules count only the excess.
     pub blocking_alerts: i64,
     /// Pull Request / Merge Request number when viewing a PR delta scope.
     pub pr_number: Option<i32>,
@@ -316,7 +322,7 @@ pub struct AlertSummary {
     pub metadata: Value,
     /// Persistent presence state (`open`, `suppressed_in_code`, `fixed`).
     pub presence: PresenceState,
-    /// Canonical effective bucket matching the Command Center UI & Quality Gate contract.
+    /// Canonical effective bucket matching the Command Center UI & Security Gate contract.
     pub bucket: EffectiveAlertBucket,
     /// Git suppression metadata when present (`SuppressedInCode`).
     pub suppression: Option<CodeSuppressionInfo>,
@@ -332,7 +338,7 @@ pub struct AlertSummary {
     pub fixed_at: Option<DateTime<Utc>>,
 }
 
-/// Paginated `Alert` search response with left-rail bucket counts and Quality Gate status.
+/// Paginated `Alert` search response with left-rail bucket counts and Security Gate status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct AlertListResponse {
     /// Current page of matching alerts ordered by severity DESC, `last_seen_at` DESC.
@@ -345,7 +351,7 @@ pub struct AlertListResponse {
     pub offset: i64,
     /// Per-bucket totals for the active scope and non-bucket filters.
     pub bucket_counts: AlertBucketCounts,
-    /// Current Quality Gate evaluation for the queried scope.
+    /// Current Security Gate evaluation for the queried scope.
     pub quality_gate: Option<QualityGateOverview>,
 }
 
@@ -414,7 +420,7 @@ pub struct AlertDetailResponse {
     pub metadata: Value,
     /// Persistent presence state (`open`, `suppressed_in_code`, `fixed`).
     pub presence: PresenceState,
-    /// Canonical effective bucket matching the Command Center UI & Quality Gate contract.
+    /// Canonical effective bucket matching the Command Center UI & Security Gate contract.
     pub bucket: EffectiveAlertBucket,
     /// Git suppression metadata when present (`SuppressedInCode`).
     pub suppression: Option<CodeSuppressionInfo>,
@@ -561,6 +567,14 @@ struct LatestScanRow {
     status: String,
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct SecurityGateCountRow {
+    project_id: Uuid,
+    pillar: String,
+    severity: String,
+    count: i64,
+}
+
 struct ParsedAlertMeta {
     pillar: AlertPillar,
     severity: QualityGateSeverity,
@@ -583,7 +597,7 @@ struct AlertEventDbRow {
 }
 
 /// Queries filtered, paginated, RBAC-scoped `Alert`s for a human user along with left-rail bucket
-/// counts and live Quality Gate status.
+/// counts and live Security Gate status.
 pub async fn query_alerts(
     pool: &PgPool,
     organization: Organization,
@@ -1288,17 +1302,12 @@ async fn compute_quality_gate_overview(
         .project_qg_override
         .as_deref()
         .unwrap_or(&scope.organization.quality_gate_min_severity);
-    let min_severity =
-        QualityGateSeverity::from_str(min_sev_str).unwrap_or(QualityGateSeverity::High);
+    let min_severity = QualityGateSeverity::from_str(min_sev_str).map_err(ApiError::internal)?;
 
-    // Count live blocking alerts (`effective_bucket == open` AND `severity >= effective_threshold`)
-    // across the queried scope (ignoring pillar/severity/q search filters so the Quality Gate banner
-    // always reflects the true gate verdict for the project/PR/org scope).
-    let mut blocking_qb: QueryBuilder<Postgres> = QueryBuilder::new(
-        "SELECT COUNT(*)
+    let mut counts_qb: QueryBuilder<Postgres> = QueryBuilder::new(
+        "SELECT a.project_id, a.pillar, a.severity, COUNT(*) AS count
          FROM alerts a
          JOIN projects p ON p.id = a.project_id
-         JOIN organizations o ON o.id = p.organization_id
          LEFT JOIN tracked_branches tb ON tb.id = a.tracked_branch_id
          LEFT JOIN triage_decisions td
              ON td.project_id = a.project_id
@@ -1307,31 +1316,58 @@ async fn compute_quality_gate_overview(
             AND (td.expires_at IS NULL OR td.expires_at > now())
          WHERE p.organization_id = ",
     );
-    blocking_qb.push_bind(scope.organization.id);
-    push_project_and_reference_scope(&mut blocking_qb, scope);
-    blocking_qb.push(
+    counts_qb.push_bind(scope.organization.id);
+    push_project_and_reference_scope(&mut counts_qb, scope);
+    counts_qb.push(
         " AND a.presence = 'open'
           AND td.id IS NULL
-          AND (
-              CASE a.severity
-                  WHEN 'critical' THEN 5
-                  WHEN 'high' THEN 4
-                  WHEN 'medium' THEN 3
-                  WHEN 'low' THEN 2
-                  ELSE 1
-              END
-          ) >= (
-              CASE COALESCE(p.quality_gate_min_severity, o.quality_gate_min_severity)
-                  WHEN 'critical' THEN 5
-                  WHEN 'high' THEN 4
-                  WHEN 'medium' THEN 3
-                  WHEN 'low' THEN 2
-                  ELSE 1
-              END
-          )",
+         GROUP BY a.project_id, a.pillar, a.severity",
     );
+    let count_rows: Vec<SecurityGateCountRow> = counts_qb.build_query_as().fetch_all(pool).await?;
 
-    let blocking_alerts: i64 = blocking_qb.build_query_scalar().fetch_one(pool).await?;
+    let mut project_ids: BTreeSet<Uuid> = count_rows.iter().map(|row| row.project_id).collect();
+    if let Some(project_id) = scope.project_id {
+        project_ids.insert(project_id);
+    }
+    let project_ids: Vec<Uuid> = project_ids.into_iter().collect();
+    let mut connection = pool.acquire().await?;
+    let gates = load_effective_security_gates_for_projects(
+        &mut connection,
+        scope.organization.id,
+        &project_ids,
+    )
+    .await?;
+
+    let mut counts_by_project = HashMap::<Uuid, Vec<SecurityGateFindingCount>>::new();
+    for row in count_rows {
+        let pillar = SecurityGatePillar::from_str(&row.pillar).map_err(ApiError::internal)?;
+        let severity = QualityGateSeverity::from_str(&row.severity).map_err(ApiError::internal)?;
+        counts_by_project
+            .entry(row.project_id)
+            .or_default()
+            .push(SecurityGateFindingCount {
+                pillar,
+                severity,
+                count: row.count,
+            });
+    }
+
+    let blocking_alerts = gates.iter().fold(0_i64, |total, (project_id, gate)| {
+        let evaluation = evaluate_security_gate_expression(
+            &gate.expression,
+            counts_by_project.get(project_id).map_or(&[], Vec::as_slice),
+        );
+        total.saturating_add(evaluation.blocking_alerts)
+    });
+    let gate_name = scope
+        .project_id
+        .map(|project_id| {
+            gates
+                .get(&project_id)
+                .map(|gate| gate.name.clone())
+                .ok_or_else(|| ApiError::internal("project Security Gate could not be loaded"))
+        })
+        .transpose()?;
     let latest_scan = fetch_latest_scan_in_scope(pool, scope).await?;
 
     let status = if blocking_alerts > 0 {
@@ -1348,6 +1384,7 @@ async fn compute_quality_gate_overview(
 
     Ok(Some(QualityGateOverview {
         status,
+        gate_name,
         min_severity,
         blocking_alerts,
         pr_number: scope.pr_number,
@@ -1700,6 +1737,7 @@ struct AlertTargetContext {
     org_name: String,
     allow_developer_accepted_risk: bool,
     org_qg_min_severity: String,
+    org_default_security_gate_id: Uuid,
     org_created_at: DateTime<Utc>,
     org_updated_at: DateTime<Utc>,
 }
@@ -1712,6 +1750,7 @@ impl AlertTargetContext {
             name: self.org_name.clone(),
             allow_developer_accepted_risk: self.allow_developer_accepted_risk,
             quality_gate_min_severity: self.org_qg_min_severity.clone(),
+            default_security_gate_id: self.org_default_security_gate_id,
             created_at: self.org_created_at,
             updated_at: self.org_updated_at,
         }
@@ -1745,6 +1784,7 @@ async fn load_alert_target_context(pool: &PgPool, alert_id: Uuid) -> ApiResult<A
                 o.name AS org_name,
                 o.allow_developer_accepted_risk,
                 o.quality_gate_min_severity AS org_qg_min_severity,
+                o.default_security_gate_id AS org_default_security_gate_id,
                 o.created_at AS org_created_at,
                 o.updated_at AS org_updated_at
          FROM alerts a
@@ -1772,7 +1812,7 @@ fn triage_advisory_lock_key(project_id: Uuid, fingerprint: &str) -> i64 {
 
 /// Records or replaces the active `(Project, Fingerprint)` `TriageDecision` for `alert_id`,
 /// propagating immediately to every branch and PR delta sharing `(project_id, fingerprint)`,
-/// recalculating affected Quality Gates, and writing immutable `AlertEvent` + `AuditLog` entries.
+/// recalculating affected Security Gates, and writing immutable `AlertEvent` + `AuditLog` entries.
 #[allow(clippy::too_many_lines)]
 pub async fn triage_alert(
     pool: &PgPool,
@@ -1792,7 +1832,7 @@ pub async fn triage_alert(
 }
 
 /// Records a collaborative `(Project, Fingerprint)` `TriageDecision`, propagates across branches
-/// and PRs, recalculates Quality Gates, and enqueues matching `alert.triaged` outbound webhooks.
+/// and PRs, recalculates Security Gates, and enqueues matching `alert.triaged` outbound webhooks.
 #[allow(clippy::too_many_lines)]
 pub async fn triage_alert_with_webhook_options(
     pool: &PgPool,
@@ -2006,7 +2046,7 @@ pub async fn triage_alert_with_webhook_options(
 }
 
 /// Deactivates the active `(Project, Fingerprint)` `TriageDecision` for `alert_id`,
-/// recalculates affected PR/branch Quality Gates, and records `reopened` `AlertEvent` + `AuditLog`.
+/// recalculates affected PR/branch Security Gates, and records `reopened` `AlertEvent` + `AuditLog`.
 #[allow(clippy::too_many_lines)]
 pub async fn reopen_alert(
     pool: &PgPool,
@@ -2320,7 +2360,7 @@ pub struct ExpirationSummary {
     pub expired_decisions: usize,
     /// Number of `Alert` rows that received a `triage_expired` `AlertEvent`.
     pub affected_alerts: usize,
-    /// Number of `ScanRun` Quality Gates recalculated across affected PRs and branches.
+    /// Number of `ScanRun` Security Gates recalculated across affected PRs and branches.
     pub recalculated_scan_runs: usize,
 }
 
@@ -2340,7 +2380,7 @@ struct ExpiredTriageRow {
 
 /// Sweeps active `AcceptedRisk` `TriageDecision` rows whose `expires_at <= now()`, marks them
 /// inactive under `pg_advisory_xact_lock`, appends `triage_expired` `AlertEvent` rows on every
-/// affected alert, recalculates affected PR/branch Quality Gates, and records `triage.expired`
+/// affected alert, recalculates affected PR/branch Security Gates, and records `triage.expired`
 /// `AuditLog` entries atomically.
 #[allow(clippy::too_many_lines)]
 pub async fn expire_accepted_risk_decisions(pool: &PgPool) -> ServerResult<ExpirationSummary> {

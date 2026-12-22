@@ -277,7 +277,7 @@ pub async fn process_gitlab_mr_feedback_job(
         _ => "CANCELED",
     };
     let description = format!(
-        "ephor Quality Gate {verdict_word} — {total_open} open (SAST: {}, SCA: {}, Secrets: {}), {total_suppressed} SuppressedInCode",
+        "ephor Security Gate {verdict_word} — {total_open} open (SAST: {}, SCA: {}, Secrets: {}), {total_suppressed} SuppressedInCode",
         sast_counts.open, sca_counts.open, secrets_counts.open
     );
 
@@ -450,7 +450,7 @@ fn render_mr_summary_note(
     let _ = writeln!(md, "{GITLAB_MR_NOTE_MARKER}");
     let _ = writeln!(
         md,
-        "### ephor Security Scan — Quality Gate: **{verdict_badge}**"
+        "### ephor Security Scan — Security Gate: **{verdict_badge}**"
     );
     let _ = writeln!(md);
     let _ = writeln!(

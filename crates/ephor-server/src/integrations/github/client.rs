@@ -274,7 +274,7 @@ pub struct CreateCheckRunRequest {
     pub head_sha: String,
     /// Execution status (`"completed"`).
     pub status: String,
-    /// Quality Gate conclusion (`"success"`, `"failure"`, or `"neutral"`).
+    /// Security Gate conclusion (`"success"`, `"failure"`, or `"neutral"`).
     pub conclusion: String,
     /// Optional deep link to `ephor Server` UI.
     #[serde(skip_serializing_if = "Option::is_none")]

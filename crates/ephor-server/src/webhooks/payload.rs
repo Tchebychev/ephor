@@ -50,7 +50,7 @@ pub struct WebhookScanRef {
     pub pr_number: Option<i32>,
     /// Execution mode (`full`, `diff`, `staged`).
     pub mode: String,
-    /// Quality Gate verdict (`pass`, `fail`, `pending`).
+    /// Security Gate verdict (`pass`, `fail`, `pending`).
     pub quality_gate_status: String,
     /// Deep link to the `ephor Server` Console view for this scan/project.
     pub deep_link: String,

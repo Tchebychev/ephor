@@ -1,18 +1,89 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Download, RefreshCw } from "lucide-react";
 
 import { api } from "../../api/client";
 import type { AdminTabProps } from "../../extensions/registry";
+import type { AuditLogEntry } from "../../types/domain";
 import { formatTimestamp } from "../../types/domain";
 
 const PAGE_SIZE = 25;
 
+function initialAuditPage(): number {
+  const rawPage = Number.parseInt(new URLSearchParams(window.location.search).get("audit_page") ?? "", 10);
+  return Number.isFinite(rawPage) && rawPage > 1 ? rawPage : 1;
+}
+
+function csvCell(value: string): string {
+  const safeValue = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  return `"${safeValue.replace(/"/g, '""')}"`;
+}
+
+function auditEntriesToCsv(entries: AuditLogEntry[]): string {
+  const rows = [
+    [
+      "ID",
+      "Organisation",
+      "Horodatage",
+      "ID acteur",
+      "Acteur",
+      "Action",
+      "Type de cible",
+      "ID cible",
+      "Métadonnées",
+    ],
+    ...entries.map((entry) => [
+      entry.id,
+      entry.organization_id,
+      entry.created_at,
+      entry.actor_user_id ?? "",
+      entry.actor_label,
+      entry.action,
+      entry.target_type,
+      entry.target_id ?? "",
+      JSON.stringify(entry.metadata) ?? "",
+    ]),
+  ];
+  return `\uFEFF${rows.map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
+}
+
 export function AuditLogTab({ organization }: AdminTabProps) {
-  const [actionFilter, setActionFilter] = useState("");
-  const [targetTypeFilter, setTargetTypeFilter] = useState("");
-  const [offset, setOffset] = useState(0);
+  const initialParams = new URLSearchParams(window.location.search);
+  const [actionFilter, setActionFilter] = useState(initialParams.get("audit_action") ?? "");
+  const [targetTypeFilter, setTargetTypeFilter] = useState(initialParams.get("audit_target") ?? "");
+  const [offset, setOffset] = useState((initialAuditPage() - 1) * PAGE_SIZE);
+  const [exportFormat, setExportFormat] = useState<"json" | "csv">("json");
   const [exportStatus, setExportStatus] = useState<string | null>(null);
+
+  function writeAuditUrl(action: string, targetType: string, nextOffset: number, push: boolean) {
+    const url = new URL(window.location.href);
+    url.searchParams.set("org", organization.slug);
+    if (action.trim()) url.searchParams.set("audit_action", action.trim());
+    else url.searchParams.delete("audit_action");
+    if (targetType) url.searchParams.set("audit_target", targetType);
+    else url.searchParams.delete("audit_target");
+
+    const pageNumber = Math.floor(nextOffset / PAGE_SIZE) + 1;
+    if (pageNumber > 1) url.searchParams.set("audit_page", String(pageNumber));
+    else url.searchParams.delete("audit_page");
+
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    if (push) window.history.pushState(window.history.state, "", nextUrl);
+    else window.history.replaceState(window.history.state, "", nextUrl);
+  }
+
+  useEffect(() => {
+    function syncFromUrl() {
+      const params = new URLSearchParams(window.location.search);
+      const pageNumber = Number.parseInt(params.get("audit_page") ?? "", 10);
+      setActionFilter(params.get("audit_action") ?? "");
+      setTargetTypeFilter(params.get("audit_target") ?? "");
+      setOffset(Number.isFinite(pageNumber) && pageNumber > 1 ? (pageNumber - 1) * PAGE_SIZE : 0);
+    }
+
+    window.addEventListener("popstate", syncFromUrl);
+    return () => window.removeEventListener("popstate", syncFromUrl);
+  }, []);
 
   const logsQuery = useQuery({
     queryKey: ["audit-logs", organization.slug, actionFilter, targetTypeFilter, offset],
@@ -25,33 +96,37 @@ export function AuditLogTab({ organization }: AdminTabProps) {
       }),
   });
 
-  async function handleExportJson() {
+  async function handleDownload() {
     setExportStatus("Export…");
     try {
       const entries = await api.exportAuditLogs(organization.slug, {
         action: actionFilter.trim() || undefined,
         target_type: targetTypeFilter || undefined,
       });
-      const blob = new Blob([JSON.stringify(entries, null, 2)], {
-        type: "application/json",
-      });
+      const isCsv = exportFormat === "csv";
+      const blob = new Blob(
+        [isCsv ? auditEntriesToCsv(entries) : JSON.stringify(entries, null, 2)],
+        { type: isCsv ? "text/csv;charset=utf-8" : "application/json" },
+      );
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `ephor-audit-logs-${organization.slug}.json`;
+      a.download = `ephor-audit-logs-${organization.slug}.${exportFormat}`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      setExportStatus(`${entries.length} événement(s) exporté(s).`);
+      setExportStatus(`${entries.length} événement(s) téléchargé(s) en ${exportFormat.toUpperCase()}.`);
     } catch {
-      setExportStatus("Échec de l'export JSON.");
+      setExportStatus("Échec du téléchargement.");
     }
   }
 
   const page = logsQuery.data;
   const items = page?.items ?? [];
   const total = page?.total ?? 0;
+  const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
+  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   return (
     <section className="cc-card" data-testid="audit-log-section">
@@ -70,7 +145,7 @@ export function AuditLogTab({ organization }: AdminTabProps) {
             Journal d&apos;audit sécurité (append-only · {total} entrées)
           </h3>
           <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>
-            Connexions, RBAC, jetons API, projets et décisions de triage — exportable en JSON/SIEM.
+            Connexions, RBAC, jetons API, projets et décisions de triage — téléchargement JSON ou CSV.
           </div>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -80,8 +155,10 @@ export function AuditLogTab({ organization }: AdminTabProps) {
             placeholder="Action exacte (ex. api_token.created)"
             value={actionFilter}
             onChange={(e) => {
-              setActionFilter(e.target.value);
+              const nextAction = e.target.value;
+              setActionFilter(nextAction);
               setOffset(0);
+              writeAuditUrl(nextAction, targetTypeFilter, 0, false);
             }}
             style={{ width: 220 }}
           />
@@ -90,8 +167,10 @@ export function AuditLogTab({ organization }: AdminTabProps) {
             data-testid="audit-target-filter"
             value={targetTypeFilter}
             onChange={(e) => {
-              setTargetTypeFilter(e.target.value);
+              const nextTarget = e.target.value;
+              setTargetTypeFilter(nextTarget);
               setOffset(0);
+              writeAuditUrl(actionFilter, nextTarget, 0, false);
             }}
           >
             <option value="">Toutes cibles</option>
@@ -112,13 +191,23 @@ export function AuditLogTab({ organization }: AdminTabProps) {
           >
             <RefreshCw size={13} /> Actualiser
           </button>
+          <select
+            className="cc-input"
+            data-testid="audit-export-format"
+            aria-label="Format du téléchargement"
+            value={exportFormat}
+            onChange={(event) => setExportFormat(event.target.value as "json" | "csv")}
+          >
+            <option value="json">JSON</option>
+            <option value="csv">CSV</option>
+          </select>
           <button
             type="button"
             className="cc-btn cc-btn-primary"
             data-testid="audit-export-btn"
-            onClick={() => void handleExportJson()}
+            onClick={() => void handleDownload()}
           >
-            <Download size={13} /> Exporter JSON
+            <Download size={13} /> Télécharger
           </button>
         </div>
       </div>
@@ -212,22 +301,33 @@ export function AuditLogTab({ organization }: AdminTabProps) {
           }}
         >
           <span>
-            Affichage {offset + 1}–{Math.min(offset + items.length, total)} sur {total}
+            Page {currentPage} sur {pageCount} · Affichage {offset + 1}–
+            {Math.min(offset + items.length, total)} sur {total}
           </span>
           <div style={{ display: "flex", gap: 6 }}>
             <button
               type="button"
               className="cc-btn"
+              data-testid="audit-prev-page"
               disabled={offset === 0}
-              onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+              onClick={() => {
+                const nextOffset = Math.max(0, offset - PAGE_SIZE);
+                setOffset(nextOffset);
+                writeAuditUrl(actionFilter, targetTypeFilter, nextOffset, true);
+              }}
             >
               Précédent
             </button>
             <button
               type="button"
               className="cc-btn"
+              data-testid="audit-next-page"
               disabled={offset + PAGE_SIZE >= total}
-              onClick={() => setOffset(offset + PAGE_SIZE)}
+              onClick={() => {
+                const nextOffset = offset + PAGE_SIZE;
+                setOffset(nextOffset);
+                writeAuditUrl(actionFilter, targetTypeFilter, nextOffset, true);
+              }}
             >
               Suivant
             </button>

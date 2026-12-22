@@ -4,6 +4,7 @@ import {
   FolderSearch,
   GitBranch,
   Pencil,
+  Plus,
   Trash2,
 } from "lucide-react";
 
@@ -19,6 +20,11 @@ import { effectiveOrgRole, roleSatisfies } from "../../types/domain";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { AdminWizardModal } from "./AdminWizardModal";
 import { GitLabProjectImportModal } from "./GitLabProjectImportModal";
+import {
+  AdminListWithDetails,
+  integrationHealthDetails,
+  integrationStatus,
+} from "./AdminListWithDetails";
 import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
 import { useIntegrationHealth } from "./useIntegrationHealth";
 
@@ -80,6 +86,86 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
   const integrationHealth = useIntegrationHealth(organization.slug);
 
   const connections = connectionsQuery.data ?? [];
+  const cardItems = connections.map((connection) => {
+    const health = integrationHealth.healthById.get(connection.id);
+    const status = integrationStatus(health, {
+      loading: integrationHealth.isLoading,
+      unavailable: integrationHealth.unavailable,
+    });
+    return {
+      id: connection.id,
+      testId: `gitlab-conn-${connection.id}`,
+      selectorTestId: `gitlab-conn-select-${connection.id}`,
+      name: connection.display_name,
+      kind: `GitLab · ${AUTH_KIND_LABELS[connection.auth_kind]}`,
+      subtitle: connection.base_url,
+      summary: `${connection.linked_projects_count} projet(s) lié(s) · ${
+        connection.server_scan_enabled ? "Analyse serveur" : "Push / CI"
+      }`,
+      statusLabel: status.label,
+      statusTone: status.tone,
+      statusContent: (
+        <IntegrationHealthBadge
+          health={health}
+          loading={integrationHealth.isLoading}
+          unavailable={integrationHealth.unavailable}
+          testId={`gitlab-health-${connection.id}`}
+        />
+      ),
+      badges: (
+        <>
+          {connection.has_webhook_secret && (
+            <span className="cc-chip" style={{ fontSize: 10.5 }}>
+              Webhook HMAC/Token actif
+            </span>
+          )}
+          {connection.has_extra_ca_pem && (
+            <span className="cc-chip" style={{ fontSize: 10.5 }}>
+              CA TLS privée
+            </span>
+          )}
+          {connection.has_pinned_jwks && (
+            <span className="cc-chip" style={{ fontSize: 10.5 }}>
+              JWKS hors-ligne épinglé
+            </span>
+          )}
+          {connection.auto_provision_enabled && (
+            <span className="cc-chip" style={{ fontSize: 10.5 }}>
+              Auto-provisioning CI actif
+            </span>
+          )}
+          {connection.server_scan_enabled && (
+            <span
+              className="cc-chip"
+              data-testid={`gitlab-server-scan-badge-${connection.id}`}
+              style={{
+                fontSize: 10.5,
+                background: "var(--pil-sast-bg)",
+                color: "var(--pil-sast-fg)",
+              }}
+            >
+              Analyse serveur active
+            </span>
+          )}
+          <span className="cc-chip" style={{ fontSize: 10.5 }}>
+            Commentaire de synthèse MR par défaut :{" "}
+            {connection.mr_note_enabled_default ? "actif" : "inactif"}
+          </span>
+        </>
+      ),
+      details: [
+        { label: "URL", value: connection.base_url },
+        { label: "Authentification", value: AUTH_KIND_LABELS[connection.auth_kind] },
+        { label: "Projets liés", value: String(connection.linked_projects_count) },
+        { label: "Issuer OIDC", value: connection.oidc_issuer_url },
+        { label: "Audience OIDC", value: connection.oidc_audience },
+        { label: "Secret webhook", value: connection.has_webhook_secret ? "Configuré" : "Absent" },
+        { label: "Scan serveur", value: connection.server_scan_enabled ? "Actif" : "Inactif" },
+        { label: "Notes MR", value: connection.mr_note_enabled_default ? "Actives par défaut" : "Inactives par défaut" },
+        ...integrationHealthDetails(health),
+      ],
+    };
+  });
   const importModalConnection =
     connections.find((connection) => connection.id === importModalConnectionId) ?? null;
 
@@ -224,15 +310,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
 
   const configuredConnections = (
     <section className="cc-card" data-testid="gitlab-connections-list">
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 12,
-          marginBottom: 12,
-        }}
-      >
+      <div className="cc-admin-section-header" data-testid="gitlab-section-header">
         <div>
           <h3
             style={{
@@ -258,142 +336,60 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
             data-testid="open-gitlab-editor"
             onClick={openCreateForm}
           >
-            Ajouter une connexion
+            <Plus size={13} /> Configurer une intégration GitLab
           </button>
         )}
       </div>
 
-      {connections.length === 0 ? (
-        <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-          Aucune connexion GitLab configurée pour cette Organization.
-        </div>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          {connections.map((conn) => {
-            return (
-              <div
-                key={conn.id}
-                data-testid={`gitlab-conn-${conn.id}`}
-                style={{
-                  border: "1px solid var(--border-subtle)",
-                  borderRadius: 8,
-                  padding: "10px 12px",
-                  background: "var(--bg-surface)",
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "flex-start",
-                    gap: 12,
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 260, flex: 1 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                      <strong style={{ fontSize: 13.5, color: "var(--text-strong)" }}>
-                        {conn.display_name}
-                      </strong>
-                      <IntegrationHealthBadge
-                        health={integrationHealth.healthById.get(conn.id)}
-                        loading={integrationHealth.isLoading}
-                        unavailable={integrationHealth.unavailable}
-                        testId={`gitlab-health-${conn.id}`}
-                      />
-                      <span className="cc-chip" style={{ fontSize: 11 }}>
-                        {AUTH_KIND_LABELS[conn.auth_kind]}
-                      </span>
-                      <span className="cc-chip" style={{ fontSize: 11 }}>
-                        {conn.linked_projects_count} projet(s) lié(s)
-                      </span>
-                    </div>
-                    <div className="font-mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                      URL: {conn.base_url} | OIDC iss: {conn.oidc_issuer_url} | aud:{" "}
-                      {conn.oidc_audience}
-                    </div>
-                    <div className="font-mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                      Webhook: POST {window.location.origin}
-                      {conn.webhook_path}
-                    </div>
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 2 }}>
-                      {conn.has_webhook_secret && (
-                        <span className="cc-chip" style={{ fontSize: 10.5 }}>
-                          Webhook HMAC/Token actif
-                        </span>
-                      )}
-                      {conn.has_extra_ca_pem && (
-                        <span className="cc-chip" style={{ fontSize: 10.5 }}>
-                          CA TLS privée
-                        </span>
-                      )}
-                      {conn.has_pinned_jwks && (
-                        <span className="cc-chip" style={{ fontSize: 10.5 }}>
-                          JWKS hors-ligne épinglé
-                        </span>
-                      )}
-                      {conn.auto_provision_enabled && (
-                        <span className="cc-chip" style={{ fontSize: 10.5 }}>
-                          Auto-provisioning CI actif
-                        </span>
-                      )}
-                      {conn.server_scan_enabled && (
-                        <span
-                          className="cc-chip"
-                          data-testid={`gitlab-server-scan-badge-${conn.id}`}
-                          style={{
-                            fontSize: 10.5,
-                            background: "var(--pil-sast-bg)",
-                            color: "var(--pil-sast-fg)",
-                          }}
-                        >
-                          Analyse serveur active
-                        </span>
-                      )}
-                                <span className="cc-chip" style={{ fontSize: 10.5 }}>
-                                  Commentaire de synthèse MR par défaut :{" "}
-                        {conn.mr_note_enabled_default ? "actif" : "inactif"}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    <button
-                      type="button"
-                      className="cc-btn"
-                      data-testid={`open-connection-projects-${conn.id}`}
-                      onClick={() => {
-                        setImportFeedback(null);
-                        setImportModalConnectionId(conn.id);
-                      }}
-                      aria-label={`Parcourir les projets de ${conn.display_name}`}
-                    >
-                      <FolderSearch size={12} /> Parcourir les projets
-                    </button>
-                    {isAdmin && (
-                      <>
-                        <button
-                          type="button"
-                          className="cc-btn"
-                          onClick={() => startEdit(conn)}
-                          disabled={saveConnectionMutation.isPending}
-                          title="Modifier la connexion"
-                        >
-                          <Pencil size={12} /> Modifier
-                        </button>
-                        <button
-                          type="button"
-                          className="cc-btn"
-                          onClick={() => setConnToDelete(conn)}
-                          disabled={deleteConnectionMutation.isPending || saveConnectionMutation.isPending}
-                          title="Supprimer la connexion"
-                        >
-                          <Trash2 size={12} /> Supprimer
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+      <AdminListWithDetails
+        listLabel="Connexions GitLab"
+        items={cardItems}
+        emptyMessage="Aucune connexion GitLab configurée pour cette Organization."
+        renderActions={(item) => {
+          const connection = connections.find(({ id }) => id === item.id);
+          if (!connection) return null;
+          return (
+            <>
+              <button
+                type="button"
+                className="cc-btn"
+                data-testid={`open-connection-projects-${connection.id}`}
+                onClick={() => {
+                  setImportFeedback(null);
+                  setImportModalConnectionId(connection.id);
+                }}
+                aria-label={`Parcourir les projets de ${connection.display_name}`}
+              >
+                <FolderSearch size={12} /> Parcourir les projets
+              </button>
+              {isAdmin && (
+                <>
+                  <button
+                    type="button"
+                    className="cc-btn"
+                    onClick={() => startEdit(connection)}
+                    disabled={saveConnectionMutation.isPending}
+                    title="Modifier la connexion"
+                  >
+                    <Pencil size={12} /> Modifier
+                  </button>
+                  <button
+                    type="button"
+                    className="cc-btn cc-btn-danger"
+                    onClick={() => setConnToDelete(connection)}
+                    disabled={
+                      deleteConnectionMutation.isPending || saveConnectionMutation.isPending
+                    }
+                    title="Supprimer la connexion"
+                  >
+                    <Trash2 size={12} /> Supprimer
+                  </button>
+                </>
+              )}
+            </>
+          );
+        }}
+      />
     </section>
   );
 
@@ -408,7 +404,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
           focusOnMount={formVersion > 0}
           testId="gitlab-connection-form-card"
           submitTestId="save-gitlab-connection-btn"
-          title={editingId ? "Modifier la connexion GitLab" : "Ajouter une connexion GitLab"}
+          title={editingId ? "Modifier la connexion GitLab" : "Configurer une intégration GitLab"}
           saveLabel="Enregistrer"
           savingLabel="Vérification…"
           saving={saveConnectionMutation.isPending}

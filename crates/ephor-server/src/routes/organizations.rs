@@ -20,6 +20,7 @@ use crate::rbac::{
     effective_org_role, has_any_access_to_org, is_any_org_admin, require_org_role,
     QualityGateSeverity, RbacRole,
 };
+use crate::security_gate;
 use crate::state::AppState;
 
 /// Request body for `POST /api/v1/organizations`.
@@ -32,7 +33,7 @@ pub struct CreateOrganizationRequest {
     /// Optional policy allowing `Developer` users to record `AcceptedRisk` triage decisions.
     #[serde(default)]
     pub allow_developer_accepted_risk: Option<bool>,
-    /// Optional default Quality Gate minimum severity (`info|low|medium|high|critical`).
+    /// Legacy initial threshold used to seed the default Security Gate (`info|low|medium|high|critical`).
     #[serde(default)]
     pub quality_gate_min_severity: Option<QualityGateSeverity>,
 }
@@ -46,7 +47,7 @@ pub struct UpdateOrganizationRequest {
     /// Updated `Developer` `AcceptedRisk` permission (`Admin` only).
     #[serde(default)]
     pub allow_developer_accepted_risk: Option<bool>,
-    /// Updated default Quality Gate minimum severity (`Admin` or org `SecurityLead`).
+    /// Legacy alias that replaces the default Gate's per-pillar severity thresholds (`Admin` only).
     #[serde(default)]
     pub quality_gate_min_severity: Option<QualityGateSeverity>,
 }
@@ -120,7 +121,7 @@ pub async fn list_organizations(
 ) -> ApiResult<Json<Vec<Organization>>> {
     let orgs: Vec<Organization> = sqlx::query_as(
         "SELECT DISTINCT o.id, o.slug, o.name, o.allow_developer_accepted_risk,
-                o.quality_gate_min_severity, o.created_at, o.updated_at
+            o.quality_gate_min_severity, o.default_security_gate_id, o.created_at, o.updated_at
          FROM organizations o
          WHERE EXISTS (
              SELECT 1 FROM organization_members om
@@ -181,15 +182,25 @@ pub async fn create_organization(
         .unwrap_or(QualityGateSeverity::High);
 
     let mut tx = state.pool.begin().await?;
-    let org: Organization = sqlx::query_as(
+    let organization_id: Uuid = sqlx::query_scalar(
         "INSERT INTO organizations (slug, name, allow_developer_accepted_risk, quality_gate_min_severity)
          VALUES ($1, $2, $3, $4)
-         RETURNING id, slug, name, allow_developer_accepted_risk, quality_gate_min_severity, created_at, updated_at",
+         RETURNING id",
     )
     .bind(&slug)
     .bind(name)
     .bind(allow_dev_ar)
     .bind(qg_sev.as_str())
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let org: Organization = sqlx::query_as(
+        "SELECT id, slug, name, allow_developer_accepted_risk,
+                quality_gate_min_severity, default_security_gate_id, created_at, updated_at
+         FROM organizations
+         WHERE id = $1",
+    )
+    .bind(organization_id)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -219,6 +230,7 @@ pub async fn create_organization(
                 "name": org.name,
                 "allow_developer_accepted_risk": org.allow_developer_accepted_risk,
                 "quality_gate_min_severity": org.quality_gate_min_severity,
+                "default_security_gate_id": org.default_security_gate_id,
             }),
         },
     )
@@ -251,7 +263,7 @@ pub async fn get_organization(
     Ok(Json(org))
 }
 
-/// Updates `Organization` settings (`Admin` for all fields; org `SecurityLead` for Quality Gate severity only).
+/// Updates `Organization` settings. Only an organization `Admin` may modify the default Security Gate policy.
 #[utoipa::path(
     patch,
     path = "/api/v1/organizations/{org}",
@@ -274,12 +286,8 @@ pub async fn update_organization(
     let org = db::find_organization(&state.pool, &org_ref).await?;
     let role = effective_org_role(&state.pool, session.user.id, org.id).await?;
 
-    let touches_admin_only_fields =
-        payload.name.is_some() || payload.allow_developer_accepted_risk.is_some();
-
     match role {
         Some(RbacRole::Admin) => {}
-        Some(RbacRole::SecurityLead) if !touches_admin_only_fields => {}
         _ => {
             return Err(ApiError::forbidden(
                 "insufficient permissions to update organization settings",
@@ -307,6 +315,16 @@ pub async fn update_organization(
         |s| s.as_str().to_string(),
     );
 
+    let mut tx = state.pool.begin().await?;
+    if let Some(minimum_severity) = payload.quality_gate_min_severity {
+        security_gate::update_default_gate_thresholds(
+            &mut tx,
+            org.default_security_gate_id,
+            minimum_severity,
+        )
+        .await?;
+    }
+
     let updated: Organization = sqlx::query_as(
         "UPDATE organizations
          SET name = $2,
@@ -314,14 +332,16 @@ pub async fn update_organization(
              quality_gate_min_severity = $4,
              updated_at = now()
          WHERE id = $1
-         RETURNING id, slug, name, allow_developer_accepted_risk, quality_gate_min_severity, created_at, updated_at",
+         RETURNING id, slug, name, allow_developer_accepted_risk,
+                   quality_gate_min_severity, default_security_gate_id, created_at, updated_at",
     )
     .bind(org.id)
     .bind(&next_name)
     .bind(next_allow_dev_ar)
     .bind(&next_qg)
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     let target_id = updated.id.to_string();
     let _ = audit::record_event(
@@ -337,6 +357,7 @@ pub async fn update_organization(
                 "name": updated.name,
                 "allow_developer_accepted_risk": updated.allow_developer_accepted_risk,
                 "quality_gate_min_severity": updated.quality_gate_min_severity,
+                "default_security_gate_id": updated.default_security_gate_id,
             }),
         },
     )

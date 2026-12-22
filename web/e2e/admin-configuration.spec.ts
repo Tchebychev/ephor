@@ -22,6 +22,17 @@ async function loginToAdmin(page: Page, tab: string) {
   await expect(page.getByTestId("admin-page")).toBeVisible();
 }
 
+test("admin list pages use list-and-detail views by default", async ({ page }) => {
+  await loginToAdmin(page, "github");
+
+  for (const tab of ["github", "gitlab", "sso", "ldap", "tokens", "webhooks"]) {
+    await page.goto(`${server.baseUrl}/admin/${tab}`);
+    await expect(page.getByTestId("admin-page")).toBeVisible();
+    await expect(page.getByTestId("admin-list-with-details")).toBeVisible();
+    await expect(page.getByTestId("admin-list-prototype-switcher")).toHaveCount(0);
+  }
+});
+
 /**
  * Intercepts POST/PUT saves to verify that the browser sends `verify_connection: true`,
  * then forwards the real request to `ephor-server` with `verify_connection: false` so
@@ -64,6 +75,12 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
   });
 
   await loginToAdmin(page, "gitlab");
+  await expect(page.getByTestId("admin-list-with-details")).toBeVisible();
+  await expect(page.getByTestId("admin-list-prototype-switcher")).toHaveCount(0);
+  await expect(page.getByTestId("open-gitlab-editor")).toHaveText(
+    "Configurer une intégration GitLab",
+  );
+  await expect(page.getByTestId("open-gitlab-editor").locator("svg.lucide-plus")).toHaveCount(1);
   await page.getByTestId("open-gitlab-editor").click();
   const form = page.getByTestId("gitlab-connection-form-card");
   const name = form.getByRole("textbox", { name: "Nom d’affichage" });
@@ -129,6 +146,11 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
   const createdBody = (await createdResp.json()) as { id: string; server_scan_enabled: boolean };
   expect(createdBody.server_scan_enabled).toBe(true);
   await expect(page.getByTestId("gitlab-editor-modal")).toBeHidden();
+  await expect(page.getByTestId(`gitlab-conn-select-${createdBody.id}`)).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.getByTestId(`gitlab-conn-${createdBody.id}`)).toBeVisible();
   await expect(page.getByTestId(`gitlab-health-${createdBody.id}`)).toContainText("En attente");
   await expect(page.getByTestId(`gitlab-server-scan-badge-${createdBody.id}`)).toContainText(
     "Analyse serveur active",
@@ -141,13 +163,22 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
       name: "GitLab configuration test",
       status: "failing",
       last_checked_at: new Date().toISOString(),
-      last_success_at: new Date(Date.now() - 3_600_000).toISOString(),
+      last_success_at: null,
       consecutive_failures: 2,
     },
   ];
   await page.reload();
   await expect(page.getByTestId("admin-page")).toBeVisible();
   await expect(page.getByTestId(`gitlab-health-${createdBody.id}`)).toContainText("En échec");
+  await expect(page.getByTestId(`gitlab-health-${createdBody.id}`)).toContainText(
+    "Succès : Jamais",
+  );
+  await expect(
+    page.getByTestId(`gitlab-health-${createdBody.id}`).locator(".cc-integration-health-meta span"),
+  ).toHaveCount(2);
+  const healthDetails = page.getByTestId(`gitlab-conn-${createdBody.id}`).locator("dl");
+  await expect(healthDetails).toContainText("Dernier succès");
+  await expect(healthDetails).toContainText("Jamais");
 
   // Edit preserves the stored token while still sending verify_connection: true.
   await page.getByRole("button", { name: "Modifier", exact: true }).click();
@@ -168,7 +199,9 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
   const response = await updated;
   expect(response.ok()).toBe(true);
   expect(response.request().postDataJSON()).not.toHaveProperty("access_token");
-  await expect(page.getByText("GitLab configuration updated", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "GitLab configuration updated", exact: true }),
+  ).toBeVisible();
 });
 
 test("GitHub configuration verifies before saving, keeps the draft on failure, and shows scheduled health", async ({
@@ -181,8 +214,12 @@ test("GitHub configuration verifies before saving, keeps the draft on failure, a
   const endpoint = `${server.baseUrl}/api/v1/organizations/${server.orgSlug}/integrations/github`;
 
   await loginToAdmin(page, "github");
+  await expect(page.getByTestId("open-github-editor")).toHaveText(
+    "Configurer une intégration GitHub",
+  );
+  await expect(page.getByTestId("open-github-editor").locator("svg.lucide-plus")).toHaveCount(1);
   await page.getByTestId("open-github-editor").click();
-  const wizard = page.getByRole("form", { name: "Configurer une GitHub App" });
+  const wizard = page.getByRole("form", { name: "Configurer une intégration GitHub" });
   await expect(wizard).toBeVisible();
   const next = wizard.getByRole("button", { name: "Continuer" });
   const back = wizard.getByRole("button", { name: "Retour" });
@@ -244,7 +281,7 @@ test("GitHub configuration verifies before saving, keeps the draft on failure, a
   const savedBody = (await savedResp.json()) as { id: string; server_scan_enabled: boolean };
   expect(savedBody.server_scan_enabled).toBe(true);
   await expect(page.getByTestId("github-editor-modal")).toBeHidden();
-  await expect(page.getByTestId("gh-installations-list").getByText("GitHub App", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "GitHub App", exact: true })).toBeVisible();
   await expect(page.getByTestId(`github-health-${savedBody.id}`)).toContainText("En attente");
   await expect(page.getByTestId(`gh-test-btn-${savedBody.id}`)).toHaveCount(0);
   await expect(page.getByTestId(`gh-server-scan-badge-${savedBody.id}`)).toContainText(
@@ -326,6 +363,13 @@ test("OIDC settings verify before saving, validate public JWKS and mappings, and
   const savedProvider = page.getByTestId("oidc-provider-row-test-idp");
   await expect(savedProvider).toBeVisible();
   await expect(page.getByTestId("oidc-test-test-idp")).toHaveCount(0);
+  const copyCallbackButton = savedProvider.getByTestId("oidc-copy-callback-test-idp");
+  const editProviderButton = savedProvider.getByTestId("oidc-edit-test-idp");
+  const [copyButtonHeight, editButtonHeight] = await Promise.all([
+    copyCallbackButton.evaluate((element) => element.getBoundingClientRect().height),
+    editProviderButton.evaluate((element) => element.getBoundingClientRect().height),
+  ]);
+  expect(copyButtonHeight).toBe(editButtonHeight);
 
   await page.getByTestId("oidc-edit-test-idp").click();
   await expect(page.getByTestId("oidc-editor-modal")).toBeVisible();
@@ -344,29 +388,32 @@ test("OIDC settings verify before saving, validate public JWKS and mappings, and
   expect(await (await updated).json()).toMatchObject({ has_client_secret: false });
 });
 
-test("LDAP wizard fills the content width and places its step guide next to the fields on desktop", async ({
+test("LDAP editor dialog stays in the viewport and keeps its step guide accessible", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await loginToAdmin(page, "ldap");
+  await page.getByTestId("open-ldap-editor").click();
+  const modal = page.getByTestId("ldap-editor-modal");
   const wizard = page.getByTestId("ldap-provider-form");
-  const inventory = page.getByTestId("ldap-providers-table");
   const steps = wizard.getByRole("list", { name: "Étapes de configuration" });
   const help = page.getByText("À cette étape", { exact: true });
   const name = wizard.getByTestId("ldap-display-name-input");
   const slug = wizard.getByTestId("ldap-slug-input");
+  await expect(modal).toBeVisible();
   await expect(name).toBeVisible();
 
   async function measureLayout() {
-    const [card, list, progress, guide, firstField, secondField] = await Promise.all([
-      wizard.boundingBox(), inventory.boundingBox(), steps.boundingBox(),
+    const [dialog, card, progress, guide, firstField, secondField] = await Promise.all([
+      modal.boundingBox(), wizard.boundingBox(), steps.boundingBox(),
       help.boundingBox(), name.boundingBox(), slug.boundingBox(),
     ]);
-    assert(card && list && progress && guide && firstField && secondField, "The form and its guide must be visible");
-    expect(Math.abs(card.x - list.x)).toBeLessThanOrEqual(1);
-    expect(Math.abs(card.width - list.width)).toBeLessThanOrEqual(1);
-    expect(card.y + card.height).toBeLessThan(list.y);
-    return { card, progress, guide, firstField, secondField };
+    const viewport = page.viewportSize();
+    assert(dialog && card && progress && guide && firstField && secondField && viewport);
+    expect(dialog.x).toBeGreaterThanOrEqual(0);
+    expect(dialog.x + dialog.width).toBeLessThanOrEqual(viewport.width);
+    expect(card.width).toBeLessThanOrEqual(dialog.width);
+    return { progress, guide, firstField, secondField };
   }
 
   const desktop = await measureLayout();
@@ -378,7 +425,7 @@ test("LDAP wizard fills the content width and places its step guide next to the 
   const mobile = await measureLayout();
   expect(mobile.guide.y + mobile.guide.height).toBeLessThan(mobile.firstField.y);
   expect(mobile.firstField.y + mobile.firstField.height).toBeLessThan(mobile.secondField.y);
-  expect(mobile.card.x + mobile.card.width).toBeLessThanOrEqual(320);
+  expect(mobile.firstField.x + mobile.firstField.width).toBeLessThanOrEqual(320);
 });
 
 test("LDAP verifies before saving, requires a bind password on create, and edits in a dialog", async ({
@@ -652,6 +699,8 @@ test("Developer can create, use, and revoke a personal token scoped to their own
   await expect(page.getByTestId("admin-nav-organizations")).toHaveCount(0);
   await expect(page.getByTestId("admin-nav-audit")).toHaveCount(0);
 
+  await page.getByTestId("open-token-create-modal").click();
+  await expect(page.getByTestId("token-create-modal")).toBeVisible();
   const wizard = page.getByTestId("token-create-wizard");
   await expect(wizard.getByTestId("token-scope-user")).toBeVisible();
   await expect(wizard.getByTestId("token-scope-organization")).toHaveCount(0);
@@ -753,6 +802,7 @@ test("Deleting projects, SCM integrations, SSO, and LDAP providers requires expl
     };
     page.on("request", listener);
     try {
+      await expect(trigger).toHaveClass(/cc-btn-danger/);
       await trigger.click();
       await expect(dialog).toBeVisible();
       await expect(dialog.getByTestId("confirm-dialog-cancel")).toBeFocused();
@@ -774,9 +824,12 @@ test("Deleting projects, SCM integrations, SSO, and LDAP providers requires expl
   }
 
   // 1. Project deletion
-  await page.getByTestId("project-slug-input").fill("temp-delete-proj");
-  await page.getByTestId("project-name-input").fill("Temp Delete Project");
-  await page.getByTestId("create-project-btn").click();
+  await page.getByTestId("open-project-create-modal").click();
+  const projectEditor = page.getByTestId("project-editor-modal");
+  await projectEditor.getByTestId("project-slug-input").fill("temp-delete-proj");
+  await projectEditor.getByTestId("project-name-input").fill("Temp Delete Project");
+  await projectEditor.getByTestId("create-project-btn").click();
+  await expect(projectEditor).toBeHidden();
   await expect(page.getByTestId("project-row-temp-delete-proj")).toBeVisible();
   await expectCancelThenDelete(
     page.getByTestId("delete-project-temp-delete-proj"),
@@ -804,21 +857,27 @@ test("Deleting projects, SCM integrations, SSO, and LDAP providers requires expl
 
   // 4. GitLab connection deletion
   await page.getByTestId("admin-nav-gitlab").click();
-  await expect(page.getByText("GitLab configuration updated", { exact: true })).toBeVisible();
+  const updatedGitLabSelector = page
+    .locator('[data-testid^="gitlab-conn-select-"]')
+    .filter({ hasText: "GitLab configuration updated" });
+  await expect(updatedGitLabSelector).toBeVisible();
   await expectCancelThenDelete(
     page.getByRole("button", { name: "Supprimer" }).first(),
     `${apiBase}/integrations/gitlab/`,
   );
-  await expect(page.getByText("GitLab configuration updated", { exact: true })).toHaveCount(0);
+  await expect(updatedGitLabSelector).toHaveCount(0);
 
   // 5. GitHub installation deletion
   await page.getByTestId("admin-nav-github").click();
   const ghList = page.getByTestId("gh-installations-list");
-  await expect(ghList.getByText("GitHub App", { exact: true })).toBeVisible();
+  const githubSelector = ghList
+    .locator('[data-testid^="gh-inst-select-"]')
+    .filter({ hasText: "GitHub App" });
+  await expect(githubSelector).toBeVisible();
   await expectCancelThenDelete(
     ghList.getByRole("button", { name: /Supprimer/i }).first(),
     `${apiBase}/integrations/github/`,
   );
-  await expect(ghList.getByText("GitHub App", { exact: true })).toHaveCount(0);
+  await expect(githubSelector).toHaveCount(0);
 });
 

@@ -30,7 +30,7 @@ Extend **ephor Server** into a **hybrid opt-in model** while keeping Push CI as 
 
 5. **Offline-first OSV execution & unified correlation**:
    - Run `osv-scanner` in `--offline` mode by default against a local OSV database (baked into the scanner image or mounted volume), with opt-in periodic sync in connected environments ([ADR 0002](./0002-offline-first-toolchain.md)).
-   - Feed completed **ScanJob** outputs as standard `full` **ScanRun**s into the existing alert correlation, Quality Gate, and outbound webhook pipeline (without publishing SCM Commit Statuses or Check Runs by default on branch scans).
+   - Feed completed **ScanJob** outputs as standard `full` **ScanRun**s into the existing alert correlation, Security Gate, and outbound webhook pipeline (without publishing SCM Commit Statuses or Check Runs by default on branch scans).
 
 6. **V1 Triggers, scheduling, RBAC & operational guardrails**:
    - Support manual **ScanJob**s (including optional post-import initial scan when `server_scan_enabled = true`) and **ScanSchedule**s expressed as 5-field POSIX cron with configurable IANA timezone (`UTC` default), minimum 1-hour interval floor, jitter, and re-execution even when the commit SHA has not changed.

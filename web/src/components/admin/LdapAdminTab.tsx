@@ -19,6 +19,11 @@ import type {
 import { formatTimestamp } from "../../types/domain";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { AdminWizardModal } from "./AdminWizardModal";
+import {
+  AdminListWithDetails,
+  integrationHealthDetails,
+  integrationStatus,
+} from "./AdminListWithDetails";
 import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
 import { useIntegrationHealth } from "./useIntegrationHealth";
 
@@ -95,26 +100,6 @@ function providerToForm(provider: LdapProviderResponse): LdapFormState {
       organization_role: m.organization_role ?? "",
     })),
   };
-}
-
-function tlsBadgeStyle(mode: LdapTlsMode): { label: string; style: React.CSSProperties } {
-  switch (mode) {
-    case "ldaps":
-      return {
-        label: "LDAPS (TLS)",
-        style: { background: "var(--st-mitigated-bg)", color: "var(--st-mitigated-fg)" },
-      };
-    case "starttls":
-      return {
-        label: "StartTLS",
-        style: { background: "var(--pil-sast-bg)", color: "var(--pil-sast-fg)" },
-      };
-    case "insecure_dev_only":
-      return {
-        label: "Insecure Dev",
-        style: { background: "var(--sev-medium-bg)", color: "var(--sev-medium-fg)" },
-      };
-  }
 }
 
 export function LdapAdminTab({ organization }: AdminTabProps) {
@@ -244,6 +229,69 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
   });
 
   const providers = providersQuery.data ?? [];
+  const cardItems = providers.map((provider) => {
+    const health = integrationHealth.healthById.get(provider.id);
+    const status = integrationStatus(health, {
+      enabled: provider.enabled,
+      loading: integrationHealth.isLoading,
+      unavailable: integrationHealth.unavailable,
+    });
+    return {
+      id: provider.id,
+      testId: `ldap-provider-row-${provider.slug}`,
+      selectorTestId: `ldap-provider-select-${provider.slug}`,
+      name: provider.display_name,
+      kind: `LDAP · ${provider.tls_mode.toUpperCase()}`,
+      subtitle: `${provider.slug} · ${provider.url}`,
+      summary: `${provider.group_mappings.length} mapping(s) · ${provider.user_base_dn}`,
+      statusLabel: status.label,
+      statusTone: status.tone,
+      statusContent: (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "flex-end",
+            flexWrap: "wrap",
+            gap: 6,
+          }}
+        >
+          <span
+            className="cc-chip"
+            style={
+              provider.enabled
+                ? { background: "var(--st-mitigated-bg)", color: "var(--st-mitigated-fg)" }
+                : { background: "var(--st-open-bg)", color: "var(--st-open-fg)" }
+            }
+          >
+            {provider.enabled ? "Actif" : "Désactivé"}
+          </span>
+          {provider.enabled && (
+            <IntegrationHealthBadge
+              health={health}
+              loading={integrationHealth.isLoading}
+              unavailable={integrationHealth.unavailable}
+              testId={`ldap-health-${provider.id}`}
+            />
+          )}
+        </div>
+      ),
+      badges: provider.has_ca_cert_pem ? (
+        <span className="cc-chip">CA PEM privée configurée</span>
+      ) : null,
+      details: [
+        { label: "Endpoint", value: provider.url },
+        { label: "Bind DN", value: provider.bind_dn },
+        { label: "TLS", value: provider.tls_mode.toUpperCase() },
+        { label: "Base utilisateurs", value: provider.user_base_dn },
+        { label: "Attribut UID", value: provider.uid_attribute },
+        { label: "Mappings", value: String(provider.group_mappings.length) },
+        { label: "Mot de passe de bind", value: provider.has_bind_password ? "Configuré" : "Absent" },
+        { label: "Modifié", value: formatTimestamp(provider.updated_at) },
+        ...integrationHealthDetails(health),
+      ],
+    };
+  });
   const teams = teamsQuery.data ?? [];
 
   function addGroupMappingRow() {
@@ -275,143 +323,56 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
   const configuredDirectories = (
     <>
       <section className="cc-card" data-testid="ldap-providers-table">
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            marginBottom: 12,
-          }}
-        >
+        <div className="cc-admin-section-header" data-testid="ldap-section-header">
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Server size={15} style={{ color: "var(--accent-border)" }} />
             <h3 style={{ margin: 0, fontSize: 14, color: "var(--text-strong)" }}>
               Annuaires LDAP / Active Directory ({providers.length})
             </h3>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-              100% pure-Rust · `rustls` · Échappement RFC 4515 · Zéro auto-fusion par email
-            </span>
-            <button
-              type="button"
-              className="cc-btn cc-btn-primary"
-              data-testid="open-ldap-editor"
-              onClick={openCreateForm}
-            >
-              Ajouter un annuaire
-            </button>
-          </div>
+          <button
+            type="button"
+            className="cc-btn cc-btn-primary"
+            data-testid="open-ldap-editor"
+            onClick={openCreateForm}
+          >
+            <Plus size={13} /> Ajouter un annuaire
+          </button>
         </div>
 
-        {providers.length === 0 ? (
-          <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-            Aucun annuaire LDAP configuré pour cette Organization.
-          </div>
-        ) : (
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
-            <thead>
-              <tr style={{ borderBottom: "1px solid var(--border-subtle)", textAlign: "left" }}>
-                <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Nom / Slug</th>
-                <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Endpoint</th>
-                <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Transport TLS</th>
-                <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Mappings</th>
-                <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Statut</th>
-                <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Mis à jour</th>
-                <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {providers.map((p) => {
-                const tlsBadge = tlsBadgeStyle(p.tls_mode);
-                return (
-                  <tr
-                    key={p.id}
-                    data-testid={`ldap-provider-row-${p.slug}`}
-                    style={{ borderBottom: "1px solid var(--border-row)" }}
-                  >
-                    <td style={{ padding: "8px" }}>
-                      <div style={{ fontWeight: 600, color: "var(--text-strong)" }}>
-                        {p.display_name}
-                      </div>
-                      <div className="font-mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                        {p.slug}
-                      </div>
-                    </td>
-                    <td className="font-mono" style={{ padding: "8px", fontSize: 11.5 }}>
-                      {p.url}
-                      {p.has_ca_cert_pem && (
-                        <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
-                          CA PEM privée configurée
-                        </div>
-                      )}
-                    </td>
-                    <td style={{ padding: "8px" }}>
-                      <span className="cc-badge" style={tlsBadge.style}>
-                        {tlsBadge.label}
-                      </span>
-                    </td>
-                    <td style={{ padding: "8px", color: "var(--text-muted)" }}>
-                      {p.group_mappings.length} règle(s)
-                    </td>
-                    <td style={{ padding: "8px" }}>
-                      <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
-                        <span
-                          className="cc-badge"
-                          style={
-                            p.enabled
-                              ? {
-                                  background: "var(--st-mitigated-bg)",
-                                  color: "var(--st-mitigated-fg)",
-                                }
-                              : { background: "var(--st-open-bg)", color: "var(--st-open-fg)" }
-                          }
-                        >
-                          {p.enabled ? "Actif" : "Désactivé"}
-                        </span>
-                        {p.enabled && (
-                          <IntegrationHealthBadge
-                            health={integrationHealth.healthById.get(p.id)}
-                            loading={integrationHealth.isLoading}
-                            unavailable={integrationHealth.unavailable}
-                            testId={`ldap-health-${p.id}`}
-                          />
-                        )}
-                      </div>
-                    </td>
-                    <td style={{ padding: "8px", color: "var(--text-muted)", fontSize: 11.5 }}>
-                      {formatTimestamp(p.updated_at)}
-                    </td>
-                    <td style={{ padding: "8px" }}>
-                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                        <button
-                          type="button"
-                          className="cc-btn"
-                          data-testid={`ldap-edit-btn-${p.slug}`}
-                          onClick={() => openEditForm(p)}
-                          disabled={saveMutation.isPending}
-                          style={{ padding: "4px 8px", fontSize: 11.5 }}
-                        >
-                          <Pencil size={12} /> Éditer
-                        </button>
-                        <button
-                          type="button"
-                          className="cc-btn cc-btn-danger"
-                          data-testid={`ldap-delete-btn-${p.slug}`}
-                          disabled={deleteMutation.isPending || saveMutation.isPending}
-                          onClick={() => setProviderToDelete(p)}
-                          style={{ padding: "4px 8px", fontSize: 11.5 }}
-                        >
-                          <Trash2 size={12} /> Supprimer
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
+        <AdminListWithDetails
+          listLabel="Annuaires LDAP"
+          items={cardItems}
+          emptyMessage="Aucun annuaire LDAP configuré pour cette Organization."
+          renderActions={(item) => {
+            const provider = providers.find(({ id }) => id === item.id);
+            if (!provider) return null;
+            return (
+              <>
+                <button
+                  type="button"
+                  className="cc-btn"
+                  data-testid={`ldap-edit-btn-${provider.slug}`}
+                  onClick={() => openEditForm(provider)}
+                  disabled={saveMutation.isPending}
+                  style={{ padding: "4px 8px", fontSize: 11.5 }}
+                >
+                  <Pencil size={12} /> Éditer
+                </button>
+                <button
+                  type="button"
+                  className="cc-btn cc-btn-danger"
+                  data-testid={`ldap-delete-btn-${provider.slug}`}
+                  disabled={deleteMutation.isPending || saveMutation.isPending}
+                  onClick={() => setProviderToDelete(provider)}
+                  style={{ padding: "4px 8px", fontSize: 11.5 }}
+                >
+                  <Trash2 size={12} /> Supprimer
+                </button>
+              </>
+            );
+          }}
+        />
         {actionError && <p className="cc-wizard-feedback" role="alert">{actionError}</p>}
       </section>
     </>
@@ -669,7 +630,7 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
                       </label>
                       <button
                         type="button"
-                        className="cc-btn"
+                        className="cc-btn cc-btn-danger"
                         onClick={() => removeGroupMappingRow(idx)}
                         aria-label={`Retirer la règle ${idx + 1}`}
                       >

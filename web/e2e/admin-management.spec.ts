@@ -35,6 +35,7 @@ test("organization, team, and member administration use dedicated dialogs", asyn
   await teamsDialog.getByTestId("team-name-input").fill("AppSec Modal");
   await teamsDialog.getByTestId("create-team-btn").click();
   await expect(teamsDialog.getByTestId("team-item-appsec-modal")).toBeVisible();
+  await expect(teamsDialog.getByTestId("delete-team-appsec-modal")).toHaveClass(/cc-btn-danger/);
   await teamsDialog.getByTestId("edit-team-appsec-modal").click();
   await teamsDialog.getByTestId("team-name-input").fill("AppSec Updated");
   await teamsDialog.getByTestId("save-team-btn").click();

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
@@ -8,7 +8,7 @@ import {
   Loader2,
   Play,
   RefreshCw,
-  Square,
+  X,
   XCircle,
 } from "lucide-react";
 
@@ -77,7 +77,8 @@ export function ProjectScanJobsPanel({
   const [panelOpen, setPanelOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<"jobs" | "schedules">("jobs");
   const [refKind, setRefKind] = useState<"branch" | "tag">("branch");
-  const [refName, setRefName] = useState("");
+  const [branchName, setBranchName] = useState(project.default_branch);
+  const [tagName, setTagName] = useState("");
   const [selectedPillars, setSelectedPillars] = useState<Record<"sast" | "sca" | "secrets", boolean>>({
     sast: true,
     sca: true,
@@ -87,6 +88,17 @@ export function ProjectScanJobsPanel({
   const [jobToCancel, setJobToCancel] = useState<ScanJobResponse | null>(null);
 
   const chosenPillars = (["sast", "sca", "secrets"] as const).filter((p) => selectedPillars[p]);
+  const availableBranches = useMemo(() => {
+    const names = new Set([
+      project.default_branch,
+      ...project.tracked_branches.map((branch) => branch.name),
+    ]);
+    return [...names].sort((a, b) => {
+      if (a === project.default_branch) return -1;
+      if (b === project.default_branch) return 1;
+      return a.localeCompare(b);
+    });
+  }, [project.default_branch, project.tracked_branches]);
 
   const jobsQuery = useQuery({
     queryKey: ["project-scan-jobs", organization.slug, project.slug],
@@ -103,12 +115,12 @@ export function ProjectScanJobsPanel({
       if (chosenPillars.length === 0) {
         throw new Error("Sélectionnez au moins un pilier (SAST, SCA ou Secrets).");
       }
-      if (refKind === "tag" && !refName.trim()) {
+      if (refKind === "tag" && !tagName.trim()) {
         throw new Error("Indiquez un nom de tag explicite lorsque le type vaut « Tag ».");
       }
       return api.createScanJob(organization.slug, project.slug, {
         ref_kind: refKind,
-        ref_name: refName.trim() || null,
+        ref_name: (refKind === "branch" ? branchName : tagName).trim() || null,
         pillars: chosenPillars,
       });
     },
@@ -308,16 +320,33 @@ export function ProjectScanJobsPanel({
               <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11.5 }}>
                 {refKind === "tag"
                   ? "Nom du tag (requis)"
-                  : `Référence cible (défaut : ${project.default_branch})`}
-                <input
-                  className="cc-input font-mono"
-                  data-testid="scan-job-ref-name-input"
-                  placeholder={refKind === "tag" ? "ex. v1.2.3" : project.default_branch}
-                  required={refKind === "tag"}
-                  value={refName}
-                  onChange={(e) => setRefName(e.target.value)}
-                  style={{ height: 30, fontSize: 12, width: 210 }}
-                />
+                  : "Branche à analyser"}
+                {refKind === "tag" ? (
+                  <input
+                    className="cc-input font-mono"
+                    data-testid="scan-job-ref-name-input"
+                    placeholder="ex. v1.2.3"
+                    required
+                    value={tagName}
+                    onChange={(e) => setTagName(e.target.value)}
+                    style={{ height: 30, fontSize: 12, width: 210 }}
+                  />
+                ) : (
+                  <select
+                    className="cc-input font-mono"
+                    data-testid="scan-job-ref-name-input"
+                    value={branchName}
+                    onChange={(e) => setBranchName(e.target.value)}
+                    style={{ height: 30, fontSize: 12, width: 210 }}
+                  >
+                    {availableBranches.map((branch) => (
+                      <option key={branch} value={branch}>
+                        {branch}
+                        {branch === project.default_branch ? " (par défaut)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </label>
               <fieldset
                 style={{
@@ -472,7 +501,7 @@ export function ProjectScanJobsPanel({
                                 onClick={() => setJobToCancel(job)}
                                 style={{ padding: "2px 7px", fontSize: 11 }}
                               >
-                                <Square size={10} /> Annuler
+                                <X size={10} /> Annuler
                               </button>
                             )}
                           </div>

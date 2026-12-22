@@ -6,9 +6,12 @@ This glossary defines the canonical domain vocabulary shared across **ephor CLI*
 
 - **ephor CLI**: Offline-first static analysis binary that runs the SAST, SCA, and Secrets engines to produce a canonical `ScanReport` (and optional opt-in upload to **ephor Server**). _Avoid_: standalone scanner, server agent.
 - **ephor Server**: Self-hosted web platform and HTTP API that ingests `ScanReport` (and SARIF 2.1.0) payloads in Push mode by default, optionally orchestrates server-side **ScanJob**s via **Scanner**s, correlates **Finding**s into persistent **Alert**s over time, and governs collaborative triage, RBAC, webhooks, and PR/MR feedback. _Avoid_: dashboard only.
-- **Organization**: Root administrative scope grouping **Project**s and **Team**s within an **ephor Server** instance. A default **Organization** is bootstrapped on startup while preserving multi-organization support in the schema. _Avoid_: SaaS tenant, workspace.
+- **Organization**: Root administrative scope grouping **Project**s and **Team**s within an **ephor Server** instance. A default **Organization** is bootstrapped on startup while preserving multi-organization support in the schema; each **Organization** has one default **SecurityGate**. _Avoid_: SaaS tenant, workspace.
+- **SecurityGate**: Named security policy owned by an **Organization**, selected as its default or overridden by a **Project**. It contains a **SecurityGateExpression** over per-pillar minimum severity and maximum active **Alert** counts by pillar and severity. _Avoid_: quality gate.
+- **SecurityGateExpression**: Bounded Boolean policy made of **SecurityGateCondition** leaves and nested groups combined with `AND` or `OR`. Each leaf represents a violated condition; the Gate fails when the complete expression is true. _Avoid_: arbitrary executable policy.
+- **SecurityGateCondition**: One violation predicate in a **SecurityGateExpression**: a minimum severity for a pillar, or a maximum number of active, untriaged **Alert**s for an exact pillar and severity. _Avoid_: quality rule.
 - **Team**: Cross-functional group of users granted role-based access to one or more **Project**s via an N:N relationship (allowing both product ownership and AppSec oversight). _Avoid_: AD group, department.
-- **Project**: Security tracking unit identified by `(organization_id, slug)`, corresponding by default to a single Git repository, with optional `subpath` support for monorepos and immutable SCM repository ID binding. _Avoid_: repo, application.
+- **Project**: Security tracking unit identified by `(organization_id, slug)`, corresponding by default to a single Git repository, with optional `subpath` support for monorepos and immutable SCM repository ID binding. A **Project** inherits its **Organization**'s default **SecurityGate** unless it has an explicit override. _Avoid_: repo, application.
 - **TrackedReference**: A branch or tag belonging to a **Project**, identified by its full Git reference. A branch and a tag can share a short name without sharing alerts. The console only lists references with a successful scan, including scans with no findings. _Avoid_: environment.
 - **TrackedBranch**: A branch **TrackedReference**. A **Project** can have a configured default branch before it has any scanned branch. Pull Request / Merge Request scans are evaluated as isolated deltas against the target branch without mutating its state.
 - **ScanRun**: Result of a security analysis for a **Project** — produced either by **ephor CLI** in Push mode or by a **Scanner** executing a **ScanJob** — recording commit SHA, Git reference or PR/MR context, scan mode (`full`, `diff`, `staged`), and per-pillar `EngineStatus`. _Avoid_: job, build, raw report.
@@ -25,7 +28,9 @@ This glossary defines the canonical domain vocabulary shared across **ephor CLI*
 
 ```text
 Organization (1..N)
+ ├── SecurityGate (default 1, named policies 0..N)
  ├── Team (N:N via team_project_roles) ──▶ Project (organization_id, slug, optional subpath)
+ │                                           └── inherits Organization default or overrides SecurityGate
  │                                           ├── TrackedReference (0..N branches or tags)
  │                                           ├── ScanSchedule (0..N) ──▶ ScanJob (Queued..Succeeded|Failed|Cancelled) ──▶ ScanRun
  │                                           ├── TriageDecision scoped to (Project, Fingerprint)

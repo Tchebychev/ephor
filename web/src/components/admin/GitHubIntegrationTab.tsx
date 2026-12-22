@@ -1,12 +1,9 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  CheckCircle2,
   Copy,
-  Download,
-  GitBranch,
-  Lock,
-  RefreshCw,
+  FolderSearch,
+  Plus,
   ShieldCheck,
   Trash2,
 } from "lucide-react";
@@ -14,13 +11,18 @@ import {
 import { api, ApiClientError } from "../../api/client";
 import type { AdminTabProps } from "../../extensions/registry";
 import type {
-  GitHubImportableRepoResponse,
   GitHubInstallationResponse,
   GitHubProjectLinkResponse,
 } from "../../types/domain";
 import { effectiveOrgRole, roleSatisfies } from "../../types/domain";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { AdminWizardModal } from "./AdminWizardModal";
+import {
+  AdminListWithDetails,
+  integrationHealthDetails,
+  integrationStatus,
+} from "./AdminListWithDetails";
+import { GitHubProjectImportModal } from "./GitHubProjectImportModal";
 import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
 import { useIntegrationHealth } from "./useIntegrationHealth";
 
@@ -62,13 +64,9 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
   const [installationToDelete, setInstallationToDelete] =
     useState<GitHubInstallationResponse | null>(null);
 
-  // Guided repository import state
-  const [repoFilter, setRepoFilter] = useState("");
-  const [selectedRepoIds, setSelectedRepoIds] = useState<Record<number, boolean>>({});
-  const [slugOverrides, setSlugOverrides] = useState<Record<number, string>>({});
-  const [importTriggerInitialScan, setImportTriggerInitialScan] = useState(true);
-  const [importError, setImportError] = useState<string | null>(null);
-  const [importSuccess, setImportSuccess] = useState<string | null>(null);
+  const [importInstallation, setImportInstallation] =
+    useState<GitHubInstallationResponse | null>(null);
+  const [importFeedback, setImportFeedback] = useState<string | null>(null);
   const [copiedWebhookId, setCopiedWebhookId] = useState<string | null>(null);
 
   const installationsQuery = useQuery({
@@ -78,33 +76,73 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
   const integrationHealth = useIntegrationHealth(organization.slug);
 
   const installations = installationsQuery.data ?? [];
+  const cardItems = installations.map((installation) => {
+    const health = integrationHealth.healthById.get(installation.id);
+    const status = integrationStatus(health, {
+      loading: integrationHealth.isLoading,
+      unavailable: integrationHealth.unavailable,
+    });
+    return {
+      id: installation.id,
+      testId: `gh-inst-${installation.id}`,
+      selectorTestId: `gh-inst-select-${installation.id}`,
+      name: installation.name,
+      kind: "GitHub App / GHES",
+      subtitle: installation.api_base_url,
+      summary: `${installation.linked_projects_count} projet(s) lié(s) · App #${installation.app_id} · Installation #${installation.installation_id}`,
+      statusLabel: status.label,
+      statusTone: status.tone,
+      statusContent: (
+        <IntegrationHealthBadge
+          health={health}
+          loading={integrationHealth.isLoading}
+          unavailable={integrationHealth.unavailable}
+          testId={`github-health-${installation.id}`}
+        />
+      ),
+      badges: (
+        <>
+          {installation.has_webhook_secret && (
+            <span className="cc-chip">
+              <ShieldCheck size={11} /> Webhook HMAC-SHA256
+            </span>
+          )}
+          {installation.has_custom_ca && <span className="cc-chip">CA Privée GHES</span>}
+          {installation.has_pinned_jwks && <span className="cc-chip">JWKS Hors-ligne</span>}
+          {installation.auto_provision_enabled && (
+            <span className="cc-chip">Auto-provision OIDC</span>
+          )}
+          {installation.server_scan_enabled && (
+            <span
+              className="cc-chip"
+              data-testid={`gh-server-scan-badge-${installation.id}`}
+              style={{ background: "var(--pil-sast-bg)", color: "var(--pil-sast-fg)" }}
+            >
+              Analyse serveur active
+            </span>
+          )}
+        </>
+      ),
+      details: [
+        { label: "App ID", value: String(installation.app_id) },
+        { label: "Installation ID", value: String(installation.installation_id) },
+        { label: "API", value: installation.api_base_url },
+        { label: "Audience OIDC", value: installation.oidc_audience },
+        { label: "Projets liés", value: String(installation.linked_projects_count) },
+        { label: "Webhook HMAC", value: installation.has_webhook_secret ? "Configuré" : "Absent" },
+        { label: "Scan serveur", value: installation.server_scan_enabled ? "Actif" : "Inactif" },
+        ...integrationHealthDetails(health),
+      ],
+    };
+  });
   const activeInstallation =
     installations.find((inst) => inst.id === selectedInstallationId) ?? installations[0] ?? null;
-
-  const reposQuery = useQuery({
-    queryKey: ["github-repos", organization.slug, activeInstallation?.id],
-    queryFn: () => api.listGitHubInstallationRepositories(organization.slug, activeInstallation!.id),
-    enabled: Boolean(activeInstallation),
-    retry: false,
-  });
 
   const linksQuery = useQuery({
     queryKey: ["github-links", organization.slug, activeInstallation?.id],
     queryFn: () => api.listGitHubInstallationLinks(organization.slug, activeInstallation!.id),
     enabled: Boolean(activeInstallation),
   });
-
-  const filteredRepos = useMemo(() => {
-    const q = repoFilter.trim().toLowerCase();
-    const list = reposQuery.data ?? [];
-    if (!q) return list;
-    return list.filter(
-      (r) =>
-        r.full_name.toLowerCase().includes(q) ||
-        String(r.repository_id).includes(q) ||
-        r.default_branch.toLowerCase().includes(q),
-    );
-  }, [reposQuery.data, repoFilter]);
 
   function resetForm() {
     setFormVersion((version) => version + 1);
@@ -273,49 +311,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
     },
   });
 
-  const importMutation = useMutation({
-    mutationFn: async (repos: GitHubImportableRepoResponse[]) => {
-      if (!activeInstallation) throw new Error("Aucune installation sélectionnée.");
-      return api.importGitHubRepositories(organization.slug, activeInstallation.id, {
-        repositories: repos.map((repo) => ({
-          repository_id: repo.repository_id,
-          repository_owner_id: repo.repository_owner_id,
-          repo_full_name: repo.full_name,
-          default_branch: repo.default_branch,
-          slug: slugOverrides[repo.repository_id]?.trim() || null,
-          name: repo.name,
-        })),
-        trigger_initial_scan: Boolean(
-          activeInstallation.server_scan_enabled && importTriggerInitialScan,
-        ),
-      });
-    },
-    onSuccess: (res) => {
-      setSelectedRepoIds({});
-      setImportError(null);
-      const jobsCount = res.scan_job_ids?.length ?? 0;
-      setImportSuccess(
-        jobsCount > 0
-          ? `${res.imported.length} dépôt(s) importé(s) et ${jobsCount} analyse(s) initiale(s) mise(s) en file.`
-          : `${res.imported.length} dépôt(s) importé(s) et lié(s) sur repository_id immuable.`,
-      );
-      void queryClient.invalidateQueries({
-        queryKey: ["github-repos", organization.slug, activeInstallation?.id],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["github-links", organization.slug, activeInstallation?.id],
-      });
-      void queryClient.invalidateQueries({ queryKey: ["github-installations", organization.slug] });
-      void queryClient.invalidateQueries({ queryKey: ["projects", organization.slug] });
-    },
-    onError: (err) => {
-      setImportSuccess(null);
-      setImportError(
-        err instanceof ApiClientError ? err.message : "Erreur lors de l'import des dépôts.",
-      );
-    },
-  });
-
   const updateLinkMutation = useMutation({
     mutationFn: ({
       projectSlug,
@@ -333,15 +328,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
       });
     },
   });
-
-  function toggleRepoSelection(repoId: number) {
-    setSelectedRepoIds((prev) => ({ ...prev, [repoId]: !prev[repoId] }));
-  }
-
-  const chosenRepos = useMemo(() => {
-    const all = reposQuery.data ?? [];
-    return all.filter((r) => !r.already_imported && selectedRepoIds[r.repository_id]);
-  }, [reposQuery.data, selectedRepoIds]);
 
   function copyWebhook(inst: GitHubInstallationResponse) {
     const fullUrl = inst.webhook_url.startsWith("http")
@@ -362,7 +348,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
           modalTestId="github-editor-modal"
           focusOnMount={formVersion > 0}
           submitTestId="gh-save-installation-btn"
-          title={editingId ? "Modifier la GitHub App" : "Configurer une GitHub App"}
+          title={editingId ? "Modifier la GitHub App" : "Configurer une intégration GitHub"}
           saveLabel="Enregistrer"
           savingLabel="Vérification…"
           saving={saveMutation.isPending}
@@ -602,16 +588,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
       )}
 
       <section className="cc-card" data-testid="gh-installations-list">
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: 10,
-            marginBottom: 12,
-          }}
-        >
+        <div className="cc-admin-section-header" data-testid="github-section-header">
           <h3 style={{ margin: 0, fontSize: 14, color: "var(--text-strong)" }}>
             Installations GitHub / GHES configurées ({installations.length})
           </h3>
@@ -622,306 +599,82 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
               data-testid="open-github-editor"
               onClick={openCreateForm}
             >
-              Configurer une GitHub App
+              <Plus size={13} /> Configurer une intégration GitHub
             </button>
           )}
         </div>
-        {installations.length === 0 ? (
-          <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-            Aucune GitHub App configurée pour cette Organization.
-          </div>
-        ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {installations.map((inst) => {
-              const isSelected = activeInstallation?.id === inst.id;
-              return (
-                <div
-                  key={inst.id}
-                  data-testid={`gh-inst-${inst.id}`}
-                  style={{
-                    padding: "10px 12px",
-                    borderRadius: 8,
-                    border: isSelected
-                      ? "1px solid var(--accent)"
-                      : "1px solid var(--border-subtle)",
-                    background: "var(--bg-surface-2)",
-                    display: "flex",
-                    alignItems: "flex-start",
-                    justifyContent: "space-between",
-                    flexWrap: "wrap",
-                    gap: 10,
-                  }}
+        <AdminListWithDetails
+          listLabel="Installations GitHub / GHES"
+          items={cardItems}
+          emptyMessage="Aucune GitHub App configurée pour cette Organization."
+          renderActions={(item) => {
+            const installation = installations.find(({ id }) => id === item.id);
+            if (!installation) return null;
+            const isSelected = activeInstallation?.id === installation.id;
+            return (
+              <>
+                <button
+                  type="button"
+                  className="cc-btn"
+                  onClick={() => copyWebhook(installation)}
+                  title="Copier l'URL du webhook entrant"
                 >
-                  <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1, minWidth: 260 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                      <GitBranch size={14} />
-                      <strong style={{ fontSize: 13, color: "var(--text-strong)" }}>
-                        {inst.name}
-                      </strong>
-                      <IntegrationHealthBadge
-                        health={integrationHealth.healthById.get(inst.id)}
-                        loading={integrationHealth.isLoading}
-                        unavailable={integrationHealth.unavailable}
-                        testId={`github-health-${inst.id}`}
-                      />
-                      <span className="font-mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                        App #{inst.app_id} · Inst #{inst.installation_id}
-                      </span>
-                    </div>
-                    <div className="font-mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                      API: {inst.api_base_url} · OIDC aud: {inst.oidc_audience}
-                    </div>
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", fontSize: 11 }}>
-                      <span className="cc-chip">
-                        {inst.linked_projects_count} projet(s) lié(s)
-                      </span>
-                      {inst.has_webhook_secret && (
-                        <span className="cc-chip">
-                          <ShieldCheck size={11} /> Webhook HMAC-SHA256
-                        </span>
-                      )}
-                      {inst.has_custom_ca && <span className="cc-chip">CA Privée GHES</span>}
-                      {inst.has_pinned_jwks && <span className="cc-chip">JWKS Hors-ligne</span>}
-                      {inst.auto_provision_enabled && (
-                        <span className="cc-chip">Auto-provision OIDC</span>
-                      )}
-                      {inst.server_scan_enabled && (
-                        <span
-                          className="cc-chip"
-                          data-testid={`gh-server-scan-badge-${inst.id}`}
-                          style={{
-                            background: "var(--pil-sast-bg)",
-                            color: "var(--pil-sast-fg)",
-                          }}
-                        >
-                          Analyse serveur active
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <Copy size={12} />{" "}
+                  {copiedWebhookId === installation.id ? "Copié !" : "Webhook URL"}
+                </button>
+                <button
+                  type="button"
+                  className={`cc-btn ${isSelected ? "cc-btn-primary" : ""}`}
+                  data-testid={`open-github-projects-${installation.id}`}
+                  onClick={() => {
+                    setSelectedInstallationId(installation.id);
+                    setImportFeedback(null);
+                    setImportInstallation(installation);
+                  }}
+                  aria-label={`Parcourir les projets de ${installation.name}`}
+                >
+                  <FolderSearch size={12} /> Parcourir les projets
+                </button>
+                {isAdmin && (
+                  <>
                     <button
                       type="button"
                       className="cc-btn"
-                      onClick={() => copyWebhook(inst)}
-                      title="Copier l'URL du webhook entrant"
+                      onClick={() => startEdit(installation)}
+                      disabled={saveMutation.isPending}
                     >
-                      <Copy size={12} />{" "}
-                      {copiedWebhookId === inst.id ? "Copié !" : "Webhook URL"}
+                      Modifier
                     </button>
                     <button
                       type="button"
-                      className={`cc-btn ${isSelected ? "cc-btn-primary" : ""}`}
-                      onClick={() => {
-                        setSelectedInstallationId(inst.id);
-                        setImportError(null);
-                        setImportSuccess(null);
-                      }}
+                      className="cc-btn cc-btn-danger"
+                      onClick={() => setInstallationToDelete(installation)}
+                      disabled={deleteMutation.isPending || saveMutation.isPending}
+                      title="Supprimer cette installation GitHub"
+                      aria-label={`Supprimer ${installation.name}`}
                     >
-                      <Download size={12} /> Importer des dépôts
+                      <Trash2 size={12} />
                     </button>
-                    {isAdmin && (
-                      <>
-                        <button
-                          type="button"
-                          className="cc-btn"
-                          onClick={() => startEdit(inst)}
-                          disabled={saveMutation.isPending}
-                        >
-                          Modifier
-                        </button>
-                        <button
-                          type="button"
-                          className="cc-btn"
-                          onClick={() => setInstallationToDelete(inst)}
-                          disabled={deleteMutation.isPending || saveMutation.isPending}
-                          title="Supprimer cette installation GitHub"
-                          aria-label={`Supprimer ${inst.name}`}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+                  </>
+                )}
+              </>
+            );
+          }}
+        />
       </section>
 
-      {activeInstallation && (
-        <section className="cc-card" data-testid="gh-repo-import-card">
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              flexWrap: "wrap",
-              gap: 10,
-              marginBottom: 12,
-            }}
-          >
-            <div>
-              <h3 style={{ margin: 0, fontSize: 14, color: "var(--text-strong)" }}>
-                Import guidé de dépôts — {activeInstallation.name}
-              </h3>
-              <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
-                Chaque projet importé est ancré sur son <code className="font-mono">repository_id</code>{" "}
-                immuable et sa branche par défaut.
-              </div>
-            </div>
-            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              <input
-                className="cc-input"
-                placeholder="Filtrer un dépôt..."
-                value={repoFilter}
-                onChange={(e) => setRepoFilter(e.target.value)}
-                style={{ width: 210 }}
-              />
-              <button
-                type="button"
-                className="cc-btn"
-                onClick={() => void reposQuery.refetch()}
-                disabled={reposQuery.isFetching}
-              >
-                <RefreshCw size={12} /> Actualiser
-              </button>
-              <button
-                type="button"
-                className="cc-btn cc-btn-primary"
-                data-testid="gh-import-selected-btn"
-                disabled={chosenRepos.length === 0 || importMutation.isPending}
-                onClick={() => importMutation.mutate(chosenRepos)}
-              >
-                <Download size={12} /> Importer ({chosenRepos.length})
-              </button>
-            </div>
-          </div>
-
-          {activeInstallation.server_scan_enabled && (
-            <label
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 6,
-                fontSize: 12,
-                marginBottom: 10,
-              }}
-            >
-              <input
-                type="checkbox"
-                data-testid="gh-import-initial-scan"
-                checked={importTriggerInitialScan}
-                onChange={(e) => setImportTriggerInitialScan(e.target.checked)}
-              />
-              Lancer une analyse initiale sur la branche par défaut après l’import
-            </label>
-          )}
-
-          {importError && (
-            <div style={{ fontSize: 12, color: "#f87171", marginBottom: 8 }}>{importError}</div>
-          )}
-          {importSuccess && (
-            <div style={{ fontSize: 12, color: "#34d399", marginBottom: 8 }}>{importSuccess}</div>
-          )}
-
-          {reposQuery.isLoading ? (
-            <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-              Chargement des dépôts de l&apos;installation GitHub…
-            </div>
-          ) : reposQuery.isError ? (
-            <div style={{ fontSize: 12.5, color: "#f87171" }}>
-              {reposQuery.error instanceof ApiClientError
-                ? reposQuery.error.message
-                : "Impossible de joindre l'API GitHub pour lister les dépôts."}
-            </div>
-          ) : filteredRepos.length === 0 ? (
-            <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-              Aucun dépôt trouvé pour cette installation.
-            </div>
-          ) : (
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
-              <thead>
-                <tr style={{ borderBottom: "1px solid var(--border-subtle)", textAlign: "left" }}>
-                  <th style={{ padding: "7px 8px", width: 32 }} />
-                  <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Dépôt</th>
-                  <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>ID immuable</th>
-                  <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Branche défaut</th>
-                  <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Slug projet</th>
-                  <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Statut</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredRepos.map((repo) => (
-                  <tr
-                    key={repo.repository_id}
-                    style={{ borderBottom: "1px solid var(--border-row)" }}
-                  >
-                    <td style={{ padding: "8px" }}>
-                      <input
-                        type="checkbox"
-                        disabled={repo.already_imported}
-                        checked={Boolean(selectedRepoIds[repo.repository_id])}
-                        onChange={() => toggleRepoSelection(repo.repository_id)}
-                      />
-                    </td>
-                    <td style={{ padding: "8px" }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <strong style={{ color: "var(--text-strong)" }}>{repo.full_name}</strong>
-                        {repo.private && <Lock size={11} style={{ color: "var(--text-muted)" }} />}
-                      </div>
-                    </td>
-                    <td className="font-mono" style={{ padding: "8px", color: "var(--text-muted)" }}>
-                      {repo.repository_id}
-                    </td>
-                    <td className="font-mono" style={{ padding: "8px" }}>
-                      {repo.default_branch}
-                    </td>
-                    <td style={{ padding: "8px" }}>
-                      {repo.already_imported ? (
-                        <span className="font-mono" style={{ color: "var(--text-muted)" }}>
-                          {repo.linked_project_slug ?? "—"}
-                        </span>
-                      ) : (
-                        <input
-                          className="cc-input font-mono"
-                          style={{ padding: "4px 7px", fontSize: 12, width: 160 }}
-                          placeholder={repo.name.toLowerCase()}
-                          value={slugOverrides[repo.repository_id] ?? ""}
-                          onChange={(e) =>
-                            setSlugOverrides((prev) => ({
-                              ...prev,
-                              [repo.repository_id]: e.target.value,
-                            }))
-                          }
-                        />
-                      )}
-                    </td>
-                    <td style={{ padding: "8px" }}>
-                      {repo.already_imported ? (
-                        <span
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: 4,
-                            color: "#34d399",
-                            fontSize: 12,
-                          }}
-                        >
-                          <CheckCircle2 size={12} /> Importé
-                        </span>
-                      ) : (
-                        <span style={{ color: "var(--text-muted)", fontSize: 12 }}>Disponible</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </section>
+      {importFeedback && (
+        <p className="cc-wizard-feedback" role="status" data-testid="github-import-feedback">
+          {importFeedback}
+        </p>
+      )}
+      {importInstallation && (
+        <GitHubProjectImportModal
+          organization={organization}
+          installation={importInstallation}
+          onClose={() => setImportInstallation(null)}
+          onImported={setImportFeedback}
+        />
       )}
 
       {activeInstallation && (linksQuery.data?.length ?? 0) > 0 && (

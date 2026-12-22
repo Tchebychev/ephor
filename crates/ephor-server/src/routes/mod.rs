@@ -14,6 +14,7 @@ pub mod retention;
 pub mod scan_jobs;
 pub mod scan_schedules;
 pub mod scans;
+pub mod security_gates;
 pub mod teams;
 pub mod tokens;
 pub mod webhooks;

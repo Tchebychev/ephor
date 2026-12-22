@@ -18,6 +18,9 @@ export type AuthMeResponse = components["schemas"]["AuthMeResponse"];
 export type AuthMethod = components["schemas"]["AuthMethod"];
 export type AuthModeStatus = components["schemas"]["AuthModeStatus"];
 export type ConnectionTestResponse = components["schemas"]["ConnectionTestResponse"];
+export type BulkDeleteProjectsRequest = components["schemas"]["BulkDeleteProjectsRequest"];
+export type BulkDeleteProjectsResponse = components["schemas"]["BulkDeleteProjectsResponse"];
+export type CreateSecurityGateRequest = components["schemas"]["CreateSecurityGateRequest"];
 export type CreateApiTokenRequest = components["schemas"]["CreateApiTokenRequest"];
 export type CreateGitHubInstallationRequest =
   components["schemas"]["CreateGitHubInstallationRequest"];
@@ -68,6 +71,12 @@ export type PublicLdapProvider = components["schemas"]["PublicLdapProvider"];
 export type QualityGateOverview = components["schemas"]["QualityGateOverview"];
 export type QualityGateSeverity = components["schemas"]["QualityGateSeverity"];
 export type QualityGateStatus = components["schemas"]["QualityGateStatus"];
+export type SecurityGateCondition = components["schemas"]["SecurityGateCondition"];
+export type SecurityGateConditionLogic = components["schemas"]["SecurityGateConditionLogic"];
+export type SecurityGateExpression = components["schemas"]["SecurityGateExpression"];
+export type SecurityGateExpressionNode = components["schemas"]["SecurityGateExpressionNode"];
+export type SecurityGatePillar = components["schemas"]["SecurityGatePillar"];
+export type SecurityGateResponse = components["schemas"]["SecurityGateResponse"];
 export type RbacRole = components["schemas"]["RbacRole"];
 export type ScanJobResponse = components["schemas"]["ScanJobResponse"];
 export type ScanJobStatus = components["schemas"]["ScanJobStatus"];
@@ -75,6 +84,8 @@ export type ScanJobTrigger = components["schemas"]["ScanJobTrigger"];
 export type ScanScheduleResponse = components["schemas"]["ScanScheduleResponse"];
 export type ScannedGitReference = components["schemas"]["ScannedGitReference"];
 export type ScannedGitReferencesPage = components["schemas"]["ScannedGitReferencesPage"];
+export type SetDefaultSecurityGateRequest = components["schemas"]["SetDefaultSecurityGateRequest"];
+export type SetDefaultSecurityGateResponse = components["schemas"]["SetDefaultSecurityGateResponse"];
 export type Team = components["schemas"]["Team"];
 export type TeamDetailResponse = components["schemas"]["TeamDetailResponse"];
 export type TriageAlertRequest = components["schemas"]["TriageAlertRequest"];
@@ -86,6 +97,7 @@ export type UpdateGitHubProjectLinkRequest =
   components["schemas"]["UpdateGitHubProjectLinkRequest"];
 export type UpdateLdapProviderRequest = components["schemas"]["UpdateLdapProviderRequest"];
 export type UpdateOrganizationRequest = components["schemas"]["UpdateOrganizationRequest"];
+export type UpdateSecurityGateRequest = components["schemas"]["UpdateSecurityGateRequest"];
 export type UpdateOutboundWebhookRequest = components["schemas"]["UpdateOutboundWebhookRequest"];
 export type UpdateProjectRequest = components["schemas"]["UpdateProjectRequest"];
 export type UpdateScanScheduleRequest = components["schemas"]["UpdateScanScheduleRequest"];
@@ -100,6 +112,17 @@ export function gitReferenceLabel(gitRef: string): string {
   if (gitRef.startsWith("refs/tags/")) return `Tag : ${gitRef.slice("refs/tags/".length)}`;
   if (gitRef.startsWith("refs/heads/")) return `Branche : ${gitRef.slice("refs/heads/".length)}`;
   return gitRef;
+}
+
+export function scmProviderLabel(provider: string | null | undefined): string | null {
+  switch (provider) {
+    case "github":
+      return "GitHub / GHES";
+    case "gitlab":
+      return "GitLab";
+    default:
+      return null;
+  }
 }
 
 const ROLE_WEIGHT: Record<RbacRole, number> = {
