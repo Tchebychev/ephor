@@ -227,6 +227,7 @@ fn build_report(
         suppressed,
         outcomes,
         warnings: Vec::new(),
+        dependency_graphs: None,
     }
 }
 

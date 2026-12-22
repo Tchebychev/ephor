@@ -1,0 +1,531 @@
+//! Canonical dependency graph shared by lockfile parsers, registry resolvers, reporters and
+//! **ephor Server**.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use serde::{Deserialize, Serialize};
+
+/// Package ecosystem, serialized with the OSV ecosystem names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Ecosystem {
+    #[serde(rename = "npm")]
+    Npm,
+    #[serde(rename = "crates.io")]
+    CratesIo,
+    #[serde(rename = "PyPI")]
+    PyPi,
+    #[serde(rename = "Packagist")]
+    Packagist,
+    #[serde(rename = "NuGet")]
+    NuGet,
+    #[serde(rename = "Maven")]
+    Maven,
+    #[serde(rename = "Go")]
+    Go,
+}
+
+impl Ecosystem {
+    pub const fn osv_name(self) -> &'static str {
+        match self {
+            Self::Npm => "npm",
+            Self::CratesIo => "crates.io",
+            Self::PyPi => "PyPI",
+            Self::Packagist => "Packagist",
+            Self::NuGet => "NuGet",
+            Self::Maven => "Maven",
+            Self::Go => "Go",
+        }
+    }
+
+    pub fn from_osv_name(name: &str) -> Option<Self> {
+        [
+            Self::Npm,
+            Self::CratesIo,
+            Self::PyPi,
+            Self::Packagist,
+            Self::NuGet,
+            Self::Maven,
+            Self::Go,
+        ]
+        .into_iter()
+        .find(|ecosystem| ecosystem.osv_name() == name)
+    }
+
+    /// Hosts of the public registry of this ecosystem.
+    pub const fn public_hosts(self) -> &'static [&'static str] {
+        match self {
+            Self::Npm => &["registry.npmjs.org", "registry.yarnpkg.com"],
+            Self::CratesIo => &["index.crates.io", "static.crates.io", "crates.io"],
+            Self::PyPi => &["pypi.org", "files.pythonhosted.org"],
+            Self::Packagist => &["packagist.org", "repo.packagist.org"],
+            Self::NuGet => &["api.nuget.org", "www.nuget.org"],
+            Self::Maven => &[
+                "repo.maven.apache.org",
+                "repo1.maven.org",
+                "central.sonatype.com",
+            ],
+            Self::Go => &["proxy.golang.org"],
+        }
+    }
+}
+
+/// How much of the real graph is known.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphCompleteness {
+    /// Every package and every parent/child link is known.
+    #[default]
+    Complete,
+    /// Links are known but some packages or subtrees could not be determined.
+    Partial,
+    /// The manifest only lists packages: parent/child links are unknown.
+    Flat,
+}
+
+/// Where a package comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageOrigin {
+    Public,
+    PrivateRegistry,
+    Git,
+    Path,
+    Workspace,
+    #[default]
+    Unknown,
+}
+
+/// Why a package is part of the build. Ordered from the most to the least included.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyScope {
+    #[default]
+    Compile,
+    Runtime,
+    Provided,
+    System,
+    Optional,
+    Peer,
+    Build,
+    Development,
+    Test,
+}
+
+impl DependencyScope {
+    // `serde(skip_serializing_if)` requires a `&Self` argument.
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn is_default(&self) -> bool {
+        *self == Self::Compile
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Compile => "compile",
+            Self::Runtime => "runtime",
+            Self::Provided => "provided",
+            Self::System => "system",
+            Self::Optional => "optional",
+            Self::Peer => "peer",
+            Self::Build => "build",
+            Self::Development => "dev",
+            Self::Test => "test",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DependencyPackage {
+    /// Ecosystem name (`@scope/name` for npm, `group:artifact` for Maven, module path for Go).
+    pub name: String,
+    /// Resolved version, empty when unknown.
+    pub version: String,
+    /// Maven classifier, when any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classifier: Option<String>,
+    #[serde(default, skip_serializing_if = "DependencyScope::is_default")]
+    pub scope: DependencyScope,
+    #[serde(default)]
+    pub origin: PackageOrigin,
+    /// Host (and port) of the registry or repository. Never a full URL or credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_host: Option<String>,
+    /// Why this package or its subtree could not be fully determined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// `true` when the package was never checked against the vulnerability database.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unanalyzed: bool,
+}
+
+impl DependencyPackage {
+    pub fn new(name: impl Into<String>, version: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            version: version.into(),
+            classifier: None,
+            scope: DependencyScope::Compile,
+            origin: PackageOrigin::Unknown,
+            registry_host: None,
+            problem: None,
+            unanalyzed: false,
+        }
+    }
+
+    #[must_use]
+    pub fn with_origin(mut self, origin: PackageOrigin, registry_host: Option<String>) -> Self {
+        self.origin = origin;
+        self.registry_host = registry_host;
+        self
+    }
+
+    #[must_use]
+    pub fn with_scope(mut self, scope: DependencyScope) -> Self {
+        self.scope = scope;
+        self
+    }
+
+    /// `name@version`, or `name` when the version is unknown.
+    pub fn label(&self) -> String {
+        if self.version.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}@{}", self.name, self.version)
+        }
+    }
+}
+
+/// Dependency graph of one manifest. Edges go from parent to child and may form cycles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DependencyGraph {
+    /// Manifest or lockfile path, relative to the scan target, with `/` separators.
+    pub manifest: String,
+    pub ecosystem: Ecosystem,
+    #[serde(default)]
+    pub completeness: GraphCompleteness,
+    pub packages: Vec<DependencyPackage>,
+    /// Indices of the project nodes (root project and workspace members) the tree starts from.
+    pub roots: Vec<usize>,
+    /// Directed parent to child links between `packages` indices.
+    pub edges: Vec<(usize, usize)>,
+}
+
+impl DependencyGraph {
+    /// Children of every package, indexed like `packages`, sorted by label.
+    pub fn children(&self) -> Vec<Vec<usize>> {
+        self.adjacency(false)
+    }
+
+    /// Parents of every package, indexed like `packages`, sorted by label.
+    pub fn parents(&self) -> Vec<Vec<usize>> {
+        self.adjacency(true)
+    }
+
+    fn adjacency(&self, reverse: bool) -> Vec<Vec<usize>> {
+        let mut adjacency = vec![Vec::new(); self.packages.len()];
+        for &(parent, child) in &self.edges {
+            let (from, to) = if reverse {
+                (child, parent)
+            } else {
+                (parent, child)
+            };
+            if from < self.packages.len() && to < self.packages.len() {
+                adjacency[from].push(to);
+            }
+        }
+        for targets in &mut adjacency {
+            self.sort_by_label(targets);
+            targets.dedup();
+        }
+        adjacency
+    }
+
+    fn sort_by_label(&self, indices: &mut [usize]) {
+        indices.sort_by(|&a, &b| {
+            let (left, right) = (&self.packages[a], &self.packages[b]);
+            left.name
+                .cmp(&right.name)
+                .then_with(|| left.version.cmp(&right.version))
+                .then_with(|| a.cmp(&b))
+        });
+    }
+
+    /// Packages declared directly by the project: children of the roots that are not roots.
+    pub fn direct_dependencies(&self) -> Vec<usize> {
+        let roots: BTreeSet<usize> = self.roots.iter().copied().collect();
+        let children = self.children();
+        let mut direct: Vec<usize> = self
+            .roots
+            .iter()
+            .filter_map(|&root| children.get(root))
+            .flatten()
+            .copied()
+            .filter(|index| !roots.contains(index))
+            .collect();
+        self.sort_by_label(&mut direct);
+        direct.dedup();
+        direct
+    }
+
+    /// One shortest path from each direct dependency that reaches `target`, root side first.
+    pub fn paths_from_direct(&self, target: usize) -> Vec<Vec<usize>> {
+        if target >= self.packages.len() {
+            return Vec::new();
+        }
+        let parents = self.parents();
+        let mut next_towards_target: Vec<Option<usize>> = vec![None; self.packages.len()];
+        let mut seen = vec![false; self.packages.len()];
+        seen[target] = true;
+        let mut queue = VecDeque::from([target]);
+        while let Some(node) = queue.pop_front() {
+            for &parent in &parents[node] {
+                if !seen[parent] {
+                    seen[parent] = true;
+                    next_towards_target[parent] = Some(node);
+                    queue.push_back(parent);
+                }
+            }
+        }
+
+        self.direct_dependencies()
+            .into_iter()
+            .filter(|&direct| seen[direct])
+            .map(|direct| {
+                let mut path = vec![direct];
+                let mut node = direct;
+                while let Some(next) = next_towards_target[node] {
+                    path.push(next);
+                    node = next;
+                }
+                path
+            })
+            .collect()
+    }
+}
+
+type PackageKey = (
+    String,
+    String,
+    Option<String>,
+    PackageOrigin,
+    Option<String>,
+);
+
+/// Builds a [`DependencyGraph`], merging identical packages and links.
+#[derive(Debug)]
+pub struct DependencyGraphBuilder {
+    manifest: String,
+    ecosystem: Ecosystem,
+    completeness: GraphCompleteness,
+    packages: Vec<DependencyPackage>,
+    index: BTreeMap<PackageKey, usize>,
+    roots: Vec<usize>,
+    edges: BTreeSet<(usize, usize)>,
+}
+
+impl DependencyGraphBuilder {
+    pub fn new(manifest: impl Into<String>, ecosystem: Ecosystem) -> Self {
+        Self {
+            manifest: manifest.into(),
+            ecosystem,
+            completeness: GraphCompleteness::Complete,
+            packages: Vec::new(),
+            index: BTreeMap::new(),
+            roots: Vec::new(),
+            edges: BTreeSet::new(),
+        }
+    }
+
+    /// Lowers the completeness of the graph; it never raises it back.
+    pub fn degrade(&mut self, completeness: GraphCompleteness) {
+        self.completeness = self.completeness.max(completeness);
+    }
+
+    /// Adds `package`, or returns the index of the identical one, keeping the widest scope.
+    pub fn add_package(&mut self, package: DependencyPackage) -> usize {
+        let key = (
+            package.name.clone(),
+            package.version.clone(),
+            package.classifier.clone(),
+            package.origin,
+            package.registry_host.clone(),
+        );
+        if let Some(&existing) = self.index.get(&key) {
+            let current = &mut self.packages[existing];
+            current.scope = current.scope.min(package.scope);
+            if current.problem.is_none() {
+                current.problem = package.problem;
+            }
+            return existing;
+        }
+        let index = self.packages.len();
+        self.packages.push(package);
+        self.index.insert(key, index);
+        index
+    }
+
+    pub fn add_root(&mut self, index: usize) {
+        if !self.roots.contains(&index) {
+            self.roots.push(index);
+        }
+    }
+
+    pub fn add_edge(&mut self, parent: usize, child: usize) {
+        if parent != child {
+            self.edges.insert((parent, child));
+        }
+    }
+
+    pub fn package_mut(&mut self, index: usize) -> Option<&mut DependencyPackage> {
+        self.packages.get_mut(index)
+    }
+
+    pub fn finish(self) -> DependencyGraph {
+        DependencyGraph {
+            manifest: self.manifest,
+            ecosystem: self.ecosystem,
+            completeness: self.completeness,
+            packages: self.packages,
+            roots: self.roots,
+            edges: self.edges.into_iter().collect(),
+        }
+    }
+}
+
+/// Host (with port) of a registry or source URL, without scheme, credentials, path or query.
+///
+/// Lockfiles may embed tokens in URLs: callers must keep only this value.
+pub fn url_host(raw: &str) -> Option<String> {
+    let mut rest = raw.trim();
+    for prefix in ["git+", "registry+", "sparse+"] {
+        rest = rest.strip_prefix(prefix).unwrap_or(rest);
+    }
+
+    let authority = if let Some((scheme, after)) = rest.split_once("://") {
+        if scheme.eq_ignore_ascii_case("file") {
+            return None;
+        }
+        after.split(['/', '?', '#']).next().unwrap_or_default()
+    } else {
+        // scp-like Git syntax: `[user@]host:path`
+        let (authority, path) = rest.split_once(':')?;
+        if authority.contains('/') || path.starts_with("//") || authority.len() < 2 {
+            return None;
+        }
+        authority
+    };
+
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = host.to_ascii_lowercase();
+    let valid = !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'));
+    valid.then_some(host)
+}
+
+/// Classifies a registry URL as the public registry of `ecosystem` or a private one.
+pub fn registry_origin(ecosystem: Ecosystem, url: &str) -> (PackageOrigin, Option<String>) {
+    match url_host(url) {
+        Some(host) if ecosystem.public_hosts().contains(&host.as_str()) => {
+            (PackageOrigin::Public, Some(host))
+        }
+        Some(host) => (PackageOrigin::PrivateRegistry, Some(host)),
+        None => (PackageOrigin::Unknown, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn graph_with_diamond_and_cycle() -> DependencyGraph {
+        let mut builder = DependencyGraphBuilder::new("Cargo.lock", Ecosystem::CratesIo);
+        let root = builder.add_package(DependencyPackage::new("app", "1.0.0"));
+        let a = builder.add_package(DependencyPackage::new("a", "1.0.0"));
+        let b = builder.add_package(DependencyPackage::new("b", "1.0.0"));
+        let c = builder.add_package(DependencyPackage::new("c", "1.0.0"));
+        let d = builder.add_package(DependencyPackage::new("d", "1.0.0"));
+        builder.add_root(root);
+        for (parent, child) in [(root, a), (root, b), (a, c), (b, c), (c, d), (d, c)] {
+            builder.add_edge(parent, child);
+        }
+        builder.finish()
+    }
+
+    #[test]
+    fn url_host_keeps_only_the_host_and_never_credentials() {
+        for (url, expected) in [
+            (
+                "https://user:s3cr3t-token@nexus.corp:8081/repo/x?t=1",
+                Some("nexus.corp:8081"),
+            ),
+            (
+                "registry+https://github.com/rust-lang/crates.io-index",
+                Some("github.com"),
+            ),
+            (
+                "git+ssh://git@git.corp.local/team/lib.git#abc",
+                Some("git.corp.local"),
+            ),
+            ("git@GitHub.com:org/repo.git", Some("github.com")),
+            ("file:///opt/packages", None),
+            ("../local/path", None),
+            ("C:\\packages", None),
+            ("", None),
+        ] {
+            assert_eq!(url_host(url).as_deref(), expected, "url: {url}");
+        }
+    }
+
+    #[test]
+    fn registry_origin_separates_public_and_private_hosts() {
+        let (origin, host) =
+            registry_origin(Ecosystem::Npm, "https://registry.npmjs.org/a/-/a.tgz");
+        assert_eq!(
+            (origin, host.as_deref()),
+            (PackageOrigin::Public, Some("registry.npmjs.org"))
+        );
+        let (origin, _) = registry_origin(Ecosystem::Npm, "https://npm.corp.local/a/-/a.tgz");
+        assert_eq!(origin, PackageOrigin::PrivateRegistry);
+    }
+
+    #[test]
+    fn builder_merges_identical_packages_and_keeps_the_widest_scope() {
+        let mut builder = DependencyGraphBuilder::new("package-lock.json", Ecosystem::Npm);
+        let dev = builder
+            .add_package(DependencyPackage::new("x", "1").with_scope(DependencyScope::Development));
+        let prod = builder.add_package(DependencyPackage::new("x", "1"));
+        let other = builder.add_package(DependencyPackage::new("x", "2"));
+        assert_eq!(dev, prod);
+        assert_ne!(dev, other);
+        assert_eq!(
+            builder.finish().packages[dev].scope,
+            DependencyScope::Compile
+        );
+    }
+
+    #[test]
+    fn direct_dependencies_and_shortest_paths_handle_diamonds_and_cycles() {
+        let graph = graph_with_diamond_and_cycle();
+        assert_eq!(graph.direct_dependencies(), vec![1, 2]);
+        assert_eq!(
+            graph.paths_from_direct(4),
+            vec![vec![1, 3, 4], vec![2, 3, 4]]
+        );
+        assert_eq!(graph.paths_from_direct(2), vec![vec![2]]);
+        assert_eq!(graph.paths_from_direct(99), Vec::<Vec<usize>>::new());
+    }
+
+    #[test]
+    fn serialization_omits_defaults_and_round_trips() {
+        let graph = graph_with_diamond_and_cycle();
+        let json = serde_json::to_value(&graph).expect("serialize");
+        assert_eq!(json["ecosystem"], "crates.io");
+        assert_eq!(json["completeness"], "complete");
+        assert_eq!(json["packages"][0].as_object().expect("object").len(), 3);
+        let back: DependencyGraph = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, graph);
+    }
+}

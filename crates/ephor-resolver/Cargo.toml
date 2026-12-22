@@ -1,0 +1,21 @@
+[package]
+name = "ephor-resolver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Opt-in registry resolution of dependency links (Maven, Gradle, Go) without running build tools."
+
+[dependencies]
+ephor-core.workspace = true
+gomod-parser = "0.6.1"
+rv-maven-model = "=0.8.1"
+rv-maven-types = "=0.8.1"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+
+[lints]
+workspace = true

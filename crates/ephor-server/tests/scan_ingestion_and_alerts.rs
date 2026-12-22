@@ -167,6 +167,7 @@ fn sample_sast_report(rule_id: &str, file: &str, severity: Severity, fp: &str) -
             duration_ms: 120,
         }],
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary {
             total_active: 1,
             total_suppressed: 0,
@@ -927,6 +928,7 @@ async fn worker_correlates_tracked_branch_alert_lifecycle_fixed_rules_suppressio
             },
         ],
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
 
@@ -1069,6 +1071,7 @@ async fn worker_correlates_tracked_branch_alert_lifecycle_fixed_rules_suppressio
             duration_ms: 45,
         }],
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let scan_3_id = upload_json_scan(
@@ -1126,6 +1129,7 @@ async fn worker_correlates_tracked_branch_alert_lifecycle_fixed_rules_suppressio
             duration_ms: 10,
         }],
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let scan_4_id = upload_json_scan(
@@ -1168,6 +1172,7 @@ async fn worker_correlates_tracked_branch_alert_lifecycle_fixed_rules_suppressio
             duration_ms: 12,
         }],
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     for (commit, mode, key) in [
@@ -1227,6 +1232,7 @@ async fn worker_correlates_tracked_branch_alert_lifecycle_fixed_rules_suppressio
             duration_ms: 48,
         }],
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let scan_7_id = upload_json_scan(
@@ -1653,6 +1659,7 @@ async fn sarif_2_1_0_ingestion_computes_fingerprints_and_redacts_all_raw_secrets
             duration_ms: 5,
         }],
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let scan_3_id = upload_json_scan(
@@ -1880,6 +1887,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
         suppressed: Vec::new(),
         outcomes: sast_ok.clone(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let main_scan_id = upload_json_scan(
@@ -1929,6 +1937,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
         suppressed: Vec::new(),
         outcomes: sast_ok.clone(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let pr101_id = upload_json_scan(
@@ -2000,6 +2009,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
         suppressed: Vec::new(),
         outcomes: sast_ok.clone(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let pr102_run1_id = upload_json_scan(
@@ -2036,6 +2046,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
         suppressed: Vec::new(),
         outcomes: sast_ok.clone(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let pr102_run2_id = upload_json_scan(
@@ -2076,6 +2087,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
         }],
         outcomes: sast_ok.clone(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let pr103_id = upload_json_scan(
@@ -2122,6 +2134,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
         suppressed: Vec::new(),
         outcomes: sast_ok.clone(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let pr104_id = upload_json_scan(
@@ -2172,6 +2185,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
         suppressed: Vec::new(),
         outcomes: sast_ok.clone(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let pr105_id = upload_json_scan(
@@ -2224,6 +2238,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
         suppressed: Vec::new(),
         outcomes: sast_ok.clone(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let pr106_id = upload_json_scan(
@@ -2287,6 +2302,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
         suppressed: Vec::new(),
         outcomes: sast_ok,
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let pr107_id = upload_json_scan(
@@ -2800,6 +2816,7 @@ async fn custom_security_gate_evaluates_per_pillar_thresholds_and_alert_limits()
             suppressed: Vec::new(),
             outcomes: outcomes.clone(),
             warnings: Vec::new(),
+            dependency_graphs: None,
             summary: ScanSummary::default(),
         };
         let key = format!("custom-gate-pr-{pr_number}");
@@ -2850,6 +2867,7 @@ async fn custom_security_gate_evaluates_per_pillar_thresholds_and_alert_limits()
         suppressed: Vec::new(),
         outcomes: outcomes.clone(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let combined_scan_id = upload_json_scan(
@@ -3110,6 +3128,7 @@ async fn mixed_security_gate_expression_evaluates_nested_and_or_groups() {
             suppressed: Vec::new(),
             outcomes: outcomes.clone(),
             warnings: Vec::new(),
+            dependency_graphs: None,
             summary: ScanSummary::default(),
         };
         let key = format!("mixed-gate-pr-{pr_number}");

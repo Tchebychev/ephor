@@ -533,6 +533,7 @@ fn build_hostile_mr_scan_report(synthetic_raw_secret: &str) -> ScanReport {
         findings,
         suppressed,
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary {
             total_active: 3,
             total_suppressed: 1,
@@ -575,6 +576,7 @@ fn build_clean_mr_scan_report() -> ScanReport {
         findings: Vec::new(),
         suppressed: Vec::new(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary {
             total_active: 0,
             total_suppressed: 0,

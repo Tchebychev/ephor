@@ -90,6 +90,7 @@ impl Runner {
             suppressed,
             outcomes,
             warnings,
+            dependency_graphs: None,
             summary,
         }
     }

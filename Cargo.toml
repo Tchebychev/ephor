@@ -3,7 +3,9 @@ resolver = "2"
 members = [
     "crates/ephor-core",
     "crates/ephor-engines",
+    "crates/ephor-lockfiles",
     "crates/ephor-reporters",
+    "crates/ephor-resolver",
     "crates/ephor-toolchain",
     "crates/ephor-cli",
     "crates/ephor-server",
@@ -39,7 +41,9 @@ zip = { version = "2.2", default-features = false, features = ["deflate"] }
 
 ephor-core = { path = "crates/ephor-core" }
 ephor-engines = { path = "crates/ephor-engines" }
+ephor-lockfiles = { path = "crates/ephor-lockfiles" }
 ephor-reporters = { path = "crates/ephor-reporters" }
+ephor-resolver = { path = "crates/ephor-resolver" }
 ephor-toolchain = { path = "crates/ephor-toolchain" }
 
 [workspace.lints.rust]
