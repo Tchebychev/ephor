@@ -324,10 +324,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
           >
             <GitBranch size={15} /> Connexions GitLab &amp; Self-Managed CE/EE ({connections.length})
           </h3>
-          <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>
-            100 % compatible dès GitLab Free / CE (Service Accounts, PrAT/GrAT, CI OIDC &amp;
-            Commit Status + commentaire de synthèse sur les merge requests).
-          </div>
         </div>
         {isAdmin && (
           <button
