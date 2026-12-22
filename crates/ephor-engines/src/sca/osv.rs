@@ -5,7 +5,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ephor_core::dependencies::{DependencyGraph, Ecosystem, GraphCompleteness};
+use ephor_core::dependencies::DependencyGraph;
 use ephor_core::fingerprint::{compute_fingerprint, normalize_path};
 use ephor_core::git::read_file_at_ref;
 use ephor_core::model::{Finding, Location, Pillar, Remediation, Severity};
@@ -56,7 +56,8 @@ impl Drop for TempBaseDir {
 pub struct OsvAdapter {
     binary: PathBuf,
     offline_db_dir: Option<PathBuf>,
-    resolved: Vec<DependencyGraph>,
+    /// Dependency graphs whose packages are also matched through a `CycloneDX` document.
+    listed: Vec<DependencyGraph>,
 }
 
 impl OsvAdapter {
@@ -64,7 +65,7 @@ impl OsvAdapter {
         Self {
             binary,
             offline_db_dir,
-            resolved: Vec::new(),
+            listed: Vec::new(),
         }
     }
 
@@ -72,14 +73,19 @@ impl OsvAdapter {
     /// lockfile readers of OSV-Scanner do not see the transitive ones.
     #[must_use]
     pub fn with_dependency_graphs(mut self, graphs: &[DependencyGraph]) -> Self {
-        self.resolved = graphs
+        self.listed = graphs
             .iter()
-            .filter(|graph| {
-                graph.completeness != GraphCompleteness::Flat
-                    && matches!(graph.ecosystem, Ecosystem::Maven | Ecosystem::Go)
-            })
+            .filter(|graph| graph.is_resolved())
             .cloned()
             .collect();
+        self
+    }
+
+    /// Also matches every package of `graphs`, including those of manifests that OSV-Scanner
+    /// skips, such as lockfiles listed in `.gitignore`.
+    #[must_use]
+    pub fn with_all_packages(mut self, graphs: &[DependencyGraph]) -> Self {
+        self.listed = graphs.to_vec();
         self
     }
 
@@ -138,13 +144,13 @@ impl OsvAdapter {
         }
     }
 
-    fn match_resolved_packages(
+    fn match_listed_packages(
         &self,
         offline: bool,
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Vec<Finding>, EngineError> {
         let documents: Vec<(&str, String)> = self
-            .resolved
+            .listed
             .iter()
             .filter_map(|graph| Some((graph.manifest.as_str(), sbom::cyclonedx(graph)?)))
             .collect();
@@ -251,7 +257,7 @@ impl Scanner for OsvAdapter {
             let mut findings = current_findings;
             let known: BTreeSet<String> = findings.iter().map(|f| f.fingerprint.clone()).collect();
             findings.extend(
-                self.match_resolved_packages(request.offline, cancel)?
+                self.match_listed_packages(request.offline, cancel)?
                     .into_iter()
                     .filter(|finding| !known.contains(&finding.fingerprint)),
             );

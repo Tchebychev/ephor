@@ -1,12 +1,12 @@
-//! `CycloneDX` documents listing the packages found by registry resolution, which OSV-Scanner
-//! cannot read from the lockfiles itself.
+//! `CycloneDX` documents listing dependency graph packages, so that OSV-Scanner also checks those
+//! it does not read from the lockfiles itself (registry resolution, ignored lockfiles).
 
 use std::fmt::Write;
 
 use ephor_core::dependencies::{DependencyGraph, Ecosystem, PackageOrigin};
 use serde_json::{json, Value};
 
-/// Third-party Maven or Go packages of `graph`, or `None` when there is none to match.
+/// Third-party packages of `graph`, or `None` when there is none to match.
 pub(crate) fn cyclonedx(graph: &DependencyGraph) -> Option<String> {
     let components: Vec<Value> = graph
         .packages
@@ -20,25 +20,15 @@ pub(crate) fn cyclonedx(graph: &DependencyGraph) -> Option<String> {
                     PackageOrigin::Workspace | PackageOrigin::Path
                 )
         })
-        .filter_map(|(_, package)| {
+        .map(|(_, package)| {
             let version = graph.ecosystem.normalized_version(&package.version);
-            let path = match graph.ecosystem {
-                Ecosystem::Maven => {
-                    let (group, artifact) = package.name.split_once(':')?;
-                    format!("maven/{}/{}", encode(group), encode(artifact))
-                }
-                Ecosystem::Go => {
-                    let segments: Vec<String> = package.name.split('/').map(encode).collect();
-                    format!("golang/{}", segments.join("/"))
-                }
-                _ => return None,
-            };
-            Some(json!({
+            let path = purl_path(graph.ecosystem, &package.name);
+            json!({
                 "type": "library",
                 "name": package.name,
                 "version": version,
                 "purl": format!("pkg:{path}@{}", encode(version)),
-            }))
+            })
         })
         .collect();
 
@@ -51,6 +41,25 @@ pub(crate) fn cyclonedx(graph: &DependencyGraph) -> Option<String> {
         })
         .to_string()
     })
+}
+
+/// `type/namespace/name` of a package URL.
+fn purl_path(ecosystem: Ecosystem, name: &str) -> String {
+    let segments = |separator: char| {
+        name.split(separator)
+            .map(encode)
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    match ecosystem {
+        Ecosystem::Maven => format!("maven/{}", segments(':')),
+        Ecosystem::Go => format!("golang/{}", segments('/')),
+        Ecosystem::Npm => format!("npm/{}", segments('/')),
+        Ecosystem::CratesIo => format!("cargo/{}", encode(name)),
+        Ecosystem::PyPi => format!("pypi/{}", encode(&ecosystem.normalized_name(name))),
+        Ecosystem::Packagist => format!("composer/{}", segments('/')),
+        Ecosystem::NuGet => format!("nuget/{}", encode(name)),
+    }
 }
 
 /// Percent-encodes a package URL segment.
@@ -93,6 +102,14 @@ mod tests {
         assert_eq!(
             document["components"][0]["purl"],
             "pkg:golang/github.com/docker/docker@20.10.0%2Bincompatible"
+        );
+        assert_eq!(
+            purl_path(Ecosystem::Npm, "@babel/traverse"),
+            "npm/%40babel/traverse"
+        );
+        assert_eq!(
+            purl_path(Ecosystem::Maven, "org.acme:lib"),
+            "maven/org.acme/lib"
         );
     }
 }
