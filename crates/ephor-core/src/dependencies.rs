@@ -67,6 +67,29 @@ impl Ecosystem {
             Self::Go => &["proxy.golang.org"],
         }
     }
+
+    /// Package name as the vulnerability database compares it.
+    pub fn normalized_name(self, name: &str) -> String {
+        match self {
+            // PEP 503: case-insensitive, runs of `-`, `_` and `.` are equivalent.
+            Self::PyPi => name
+                .split(['-', '_', '.'])
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("-")
+                .to_ascii_lowercase(),
+            Self::NuGet | Self::Packagist => name.to_ascii_lowercase(),
+            _ => name.to_string(),
+        }
+    }
+
+    /// Version as the vulnerability database compares it.
+    pub fn normalized_version(self, version: &str) -> &str {
+        match self {
+            Self::Go | Self::Packagist => version.strip_prefix('v').unwrap_or(version),
+            _ => version,
+        }
+    }
 }
 
 /// How much of the real graph is known.
@@ -266,6 +289,62 @@ impl DependencyGraph {
         direct
     }
 
+    /// Packages called `name` (at `version` when given), compared like the vulnerability
+    /// database does.
+    pub fn find_packages(&self, name: &str, version: Option<&str>) -> Vec<usize> {
+        let ecosystem = self.ecosystem;
+        let name = ecosystem.normalized_name(name);
+        let version = version.map(|version| ecosystem.normalized_version(version));
+        self.packages
+            .iter()
+            .enumerate()
+            .filter(|(_, package)| {
+                ecosystem.normalized_name(&package.name) == name
+                    && version.is_none_or(|version| {
+                        ecosystem.normalized_version(&package.version) == version
+                    })
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// Subgraph of `targets` and every package leading to them, with the new index of each kept
+    /// package.
+    pub fn ancestors_of(&self, targets: &[usize]) -> (Self, BTreeMap<usize, usize>) {
+        let parents = self.parents();
+        let mut kept = BTreeSet::new();
+        let mut queue: VecDeque<usize> = targets
+            .iter()
+            .copied()
+            .filter(|&target| target < self.packages.len())
+            .collect();
+        while let Some(node) = queue.pop_front() {
+            if kept.insert(node) {
+                queue.extend(parents[node].iter().copied());
+            }
+        }
+
+        let indices: BTreeMap<usize, usize> = kept
+            .iter()
+            .enumerate()
+            .map(|(new, &old)| (old, new))
+            .collect();
+        let remap = |old: &usize| indices.get(old).copied();
+        let subgraph = Self {
+            manifest: self.manifest.clone(),
+            ecosystem: self.ecosystem,
+            completeness: self.completeness,
+            packages: kept.iter().map(|&old| self.packages[old].clone()).collect(),
+            roots: self.roots.iter().filter_map(remap).collect(),
+            edges: self
+                .edges
+                .iter()
+                .filter_map(|(parent, child)| Some((remap(parent)?, remap(child)?)))
+                .collect(),
+        };
+        (subgraph, indices)
+    }
+
     /// One shortest path from each direct dependency that reaches `target`, root side first.
     pub fn paths_from_direct(&self, target: usize) -> Vec<Vec<usize>> {
         if target >= self.packages.len() {
@@ -391,6 +470,23 @@ impl DependencyGraphBuilder {
     }
 }
 
+/// Flags third-party packages whose version is unknown: they cannot be checked for
+/// vulnerabilities.
+pub fn mark_unanalyzed(graphs: &mut [DependencyGraph]) {
+    for graph in graphs {
+        let roots: BTreeSet<usize> = graph.roots.iter().copied().collect();
+        for (index, package) in graph.packages.iter_mut().enumerate() {
+            let local = matches!(
+                package.origin,
+                PackageOrigin::Workspace | PackageOrigin::Path
+            );
+            if package.version.is_empty() && !local && !roots.contains(&index) {
+                package.unanalyzed = true;
+            }
+        }
+    }
+}
+
 /// Host (with port) of a registry or source URL, without scheme, credentials, path or query.
 ///
 /// Lockfiles may embed tokens in URLs: callers must keep only this value.
@@ -504,6 +600,38 @@ mod tests {
             builder.finish().packages[dev].scope,
             DependencyScope::Compile
         );
+    }
+
+    #[test]
+    fn lookups_follow_the_name_rules_of_the_ecosystem_and_keep_ancestors() {
+        let mut builder = DependencyGraphBuilder::new("poetry.lock", Ecosystem::PyPi);
+        let root = builder.add_package(DependencyPackage::new("app", "1"));
+        let web = builder.add_package(DependencyPackage::new("web", "1"));
+        let target = builder.add_package(DependencyPackage::new("Typing_Extensions", "4.0"));
+        let other = builder.add_package(DependencyPackage::new("other", ""));
+        builder.add_root(root);
+        for (parent, child) in [(root, web), (web, target), (root, other)] {
+            builder.add_edge(parent, child);
+        }
+        let mut graphs = vec![builder.finish()];
+        mark_unanalyzed(&mut graphs);
+        let graph = &graphs[0];
+
+        assert_eq!(
+            graph.find_packages("typing-extensions", Some("4.0")),
+            vec![target]
+        );
+        assert_eq!(
+            graph.find_packages("typing.extensions", Some("5.0")),
+            Vec::<usize>::new()
+        );
+        assert!(graph.packages[other].unanalyzed);
+
+        let (subgraph, indices) = graph.ancestors_of(&[target]);
+        assert_eq!(subgraph.packages.len(), 3);
+        assert!(!indices.contains_key(&other));
+        assert_eq!(subgraph.roots, vec![indices[&root]]);
+        assert_eq!(subgraph.edges, vec![(0, 1), (1, 2)]);
     }
 
     #[test]
