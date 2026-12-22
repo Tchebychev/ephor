@@ -573,6 +573,14 @@ label.cc-wizard-field > span:first-child,
   font-size: 0.8125rem;
 }
 
+.cc-wizard-check-copy {
+  min-width: 0;
+}
+
+.cc-wizard-check-copy code {
+  white-space: nowrap;
+}
+
 .cc-wizard-events legend {
   font-size: 0.8125rem;
   font-weight: 500;

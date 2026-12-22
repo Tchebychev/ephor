@@ -534,8 +534,12 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
                       checked={serverScanEnabled}
                       onChange={(e) => setServerScanEnabled(e.target.checked)}
                     />
-                    Activer l’analyse côté serveur (permet les ScanJobs manuels et planifiés ; requiert{" "}
-                    <code className="font-mono">read_repository</code> sur les Group/Project Access Tokens)
+                    <span className="cc-wizard-check-copy">
+                      Activer l’analyse côté serveur (permet les ScanJobs manuels et planifiés ;
+                      requiert{" "}
+                      <code className="font-mono">read_repository</code> sur les Group/Project
+                      Access Tokens)
+                    </span>
                   </label>
                 </>
               ),

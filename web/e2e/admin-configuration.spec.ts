@@ -109,6 +109,14 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
   await expect(serverScanToggle).not.toBeChecked();
   await serverScanToggle.check();
   await expect(form).toContainText("api + read_repository");
+  const serverScanLabel = serverScanToggle.locator("xpath=..");
+  const serverScanCopy = serverScanLabel.locator(".cc-wizard-check-copy");
+  const repositoryScope = serverScanCopy.locator("code");
+  await expect(serverScanCopy).toContainText("read_repository");
+  await expect(repositoryScope).toHaveCSS("white-space", "nowrap");
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect(await repositoryScope.evaluate((element) => element.getClientRects().length)).toBe(1);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await expect(name).toHaveCount(0);
   await next.click();
   await expect(token).toBeFocused();
