@@ -482,11 +482,16 @@ impl DependencyGraphBuilder {
 }
 
 /// Flags the third-party packages that cannot be checked for vulnerabilities: their version is
-/// unknown, or the SCA engine does not read their manifest (listed in `unread`, as when
-/// `.gitignore` lists it).
-pub fn mark_unanalyzed(graphs: &mut [DependencyGraph], unread: &BTreeSet<String>) {
+/// unknown, the SCA engine does not read their manifest (listed in `unread`, as when
+/// `.gitignore` lists it), or it has no database for their ecosystem.
+pub fn mark_unanalyzed(
+    graphs: &mut [DependencyGraph],
+    unread: &BTreeSet<String>,
+    without_database: &BTreeSet<Ecosystem>,
+) {
     for graph in graphs {
-        let skipped = unread.contains(&graph.manifest) && !graph.is_resolved();
+        let skipped = without_database.contains(&graph.ecosystem)
+            || (unread.contains(&graph.manifest) && !graph.is_resolved());
         let roots: BTreeSet<usize> = graph.roots.iter().copied().collect();
         for (index, package) in graph.packages.iter_mut().enumerate() {
             let local = matches!(
@@ -627,7 +632,7 @@ mod tests {
             builder.add_edge(parent, child);
         }
         let mut graphs = vec![builder.finish()];
-        mark_unanalyzed(&mut graphs, &BTreeSet::new());
+        mark_unanalyzed(&mut graphs, &BTreeSet::new(), &BTreeSet::new());
         let graph = &graphs[0];
 
         assert_eq!(

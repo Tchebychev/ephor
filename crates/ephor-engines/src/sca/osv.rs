@@ -5,7 +5,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ephor_core::dependencies::DependencyGraph;
+use ephor_core::dependencies::{DependencyGraph, Ecosystem};
 use ephor_core::fingerprint::{compute_fingerprint, normalize_path};
 use ephor_core::git::read_file_at_ref;
 use ephor_core::model::{Finding, Location, Pillar, Remediation, Severity};
@@ -81,12 +81,14 @@ impl OsvAdapter {
         self
     }
 
-    /// Also matches every package of `graphs`, including those of manifests that OSV-Scanner
-    /// skips, such as lockfiles listed in `.gitignore`.
-    #[must_use]
-    pub fn with_all_packages(mut self, graphs: &[DependencyGraph]) -> Self {
-        self.listed = graphs.to_vec();
-        self
+    /// Vulnerabilities of every package of `graphs`, from the local database only: package
+    /// names are never sent to the OSV API.
+    pub fn match_packages(&self, graphs: &[DependencyGraph]) -> Result<Vec<Finding>, EngineError> {
+        if !has_offline_db(self.offline_db_dir.as_deref()) {
+            let reason = OFFLINE_DB_MISSING_MSG.to_string();
+            return Err(EngineError::ExecutionFailed(reason));
+        }
+        self.match_graphs(graphs, true, None)
     }
 
     fn command(&self, offline: bool) -> Command {
@@ -144,13 +146,13 @@ impl OsvAdapter {
         }
     }
 
-    fn match_listed_packages(
+    fn match_graphs(
         &self,
+        graphs: &[DependencyGraph],
         offline: bool,
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Vec<Finding>, EngineError> {
-        let documents: Vec<(&str, String)> = self
-            .listed
+        let documents: Vec<(&str, String)> = graphs
             .iter()
             .filter_map(|graph| Some((graph.manifest.as_str(), sbom::cyclonedx(graph)?)))
             .collect();
@@ -257,7 +259,7 @@ impl Scanner for OsvAdapter {
             let mut findings = current_findings;
             let known: BTreeSet<String> = findings.iter().map(|f| f.fingerprint.clone()).collect();
             findings.extend(
-                self.match_listed_packages(request.offline, cancel)?
+                self.match_graphs(&self.listed, request.offline, cancel)?
                     .into_iter()
                     .filter(|finding| !known.contains(&finding.fingerprint)),
             );
@@ -361,6 +363,22 @@ fn has_offline_db(dir: Option<&Path>) -> bool {
         return false;
     };
     fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// Ecosystems of `graphs` without a local database. OSV-Scanner silently skips their packages
+/// when other ecosystems have one. Empty when the database layout is unknown.
+pub fn missing_databases(db_dir: Option<&Path>, graphs: &[DependencyGraph]) -> BTreeSet<Ecosystem> {
+    let Some(root) = db_dir
+        .map(|dir| dir.join("osv-scalibr"))
+        .filter(|root| root.is_dir())
+    else {
+        return BTreeSet::new();
+    };
+    graphs
+        .iter()
+        .map(|graph| graph.ecosystem)
+        .filter(|ecosystem| !root.join(ecosystem.osv_name()).join("all.zip").is_file())
+        .collect()
 }
 
 fn format_osv_error(code: i32, stderr: &str, offline: bool) -> String {
