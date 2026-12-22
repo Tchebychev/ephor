@@ -18,6 +18,7 @@ import type {
 } from "../../types/domain";
 import { formatTimestamp } from "../../types/domain";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { createUniqueSlug } from "../../utils/slug";
 import { AdminWizardModal } from "./AdminWizardModal";
 import {
   AdminListWithDetails,
@@ -35,7 +36,6 @@ interface GroupMappingDraft {
 
 interface LdapFormState {
   editingId: string | null;
-  slug: string;
   display_name: string;
   url: string;
   tls_mode: LdapTlsMode;
@@ -56,7 +56,6 @@ interface LdapFormState {
 
 const DEFAULT_FORM: LdapFormState = {
   editingId: null,
-  slug: "",
   display_name: "",
   url: "ldaps://ad.corp.local:636",
   tls_mode: "ldaps",
@@ -78,7 +77,6 @@ const DEFAULT_FORM: LdapFormState = {
 function providerToForm(provider: LdapProviderResponse): LdapFormState {
   return {
     editingId: provider.id,
-    slug: provider.slug,
     display_name: provider.display_name,
     url: provider.url,
     tls_mode: provider.tls_mode,
@@ -115,6 +113,10 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
   const providersQuery = useQuery({
     queryKey: ["ldap-providers", organization.slug],
     queryFn: () => api.listLdapProviders(organization.slug),
+  });
+  const publicProvidersQuery = useQuery({
+    queryKey: ["public-ldap-providers"],
+    queryFn: () => api.listPublicLdapProviders(),
   });
   const integrationHealth = useIntegrationHealth(organization.slug);
 
@@ -181,9 +183,16 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
         });
       }
 
+      if (!providersQuery.data || !publicProvidersQuery.data) {
+        throw new Error("Impossible de vérifier l’unicité du slug du fournisseur LDAP.");
+      }
+      const existingSlugs = [
+        ...providersQuery.data.map((provider) => provider.slug),
+        ...publicProvidersQuery.data.map((provider) => provider.slug),
+      ];
       return api.createLdapProvider(organization.slug, {
         ...commonFields,
-        slug: form.slug.trim(),
+        slug: createUniqueSlug(form.display_name, existingSlugs),
         bind_password: form.bind_password,
         verify_connection: true,
       });
@@ -199,11 +208,12 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
       void queryClient.invalidateQueries({ queryKey: ["ldap-providers", organization.slug] });
       void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
       void queryClient.invalidateQueries({ queryKey: ["auth-modes"] });
+      void queryClient.invalidateQueries({ queryKey: ["public-ldap-providers"] });
     },
     onError: (err) => {
       setFormSuccess(null);
       setFormError(
-        err instanceof ApiClientError
+        err instanceof Error
           ? err.message
           : "Erreur lors de l'enregistrement du fournisseur LDAP.",
       );
@@ -219,6 +229,7 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
       void queryClient.invalidateQueries({ queryKey: ["ldap-providers", organization.slug] });
       void queryClient.invalidateQueries({ queryKey: ["integration-health", organization.slug] });
       void queryClient.invalidateQueries({ queryKey: ["auth-modes"] });
+      void queryClient.invalidateQueries({ queryKey: ["public-ldap-providers"] });
     },
     onError: (err) => {
       setProviderToDelete(null);
@@ -394,7 +405,7 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
         testId="ldap-provider-form"
         submitTestId="ldap-save-btn"
         title={form.editingId
-          ? `Modifier l’annuaire LDAP : ${form.slug}`
+          ? `Modifier l’annuaire LDAP : ${form.display_name}`
           : "Ajouter un annuaire LDAP / Active Directory"}
         saveLabel="Enregistrer"
         savingLabel="Vérification…"
@@ -428,18 +439,6 @@ export function LdapAdminTab({ organization }: AdminTabProps) {
                     value={form.display_name}
                     onChange={(e) => updateForm({ display_name: e.target.value })}
                     required
-                  />
-                </label>
-                <label className="cc-wizard-field">
-                  <span>Slug unique</span>
-                  <input
-                    className="cc-input font-mono"
-                    data-testid="ldap-slug-input"
-                    placeholder="corp-ad"
-                    value={form.slug}
-                    onChange={(e) => updateForm({ slug: e.target.value })}
-                    disabled={Boolean(form.editingId)}
-                    required={!form.editingId}
                   />
                 </label>
                 <label className="cc-wizard-field">

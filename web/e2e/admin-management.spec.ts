@@ -23,23 +23,58 @@ test("organization, team, and member administration use dedicated dialogs", asyn
   await page.getByTestId("open-organization-modal").click();
   const organizationDialog = page.getByRole("dialog", { name: "Organisation" });
   await expect(organizationDialog).toBeVisible();
-  await organizationDialog.getByTestId("organization-create-slug").fill("modal-org");
+  await expect(organizationDialog.getByTestId("organization-create-slug")).toHaveCount(0);
   await organizationDialog.getByTestId("organization-create-name").fill("Modal Organization");
+  const organizationCreated = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/v1/organizations") &&
+      response.request().method() === "POST",
+  );
   await organizationDialog.getByTestId("create-organization-btn").click();
+  const organizationResponse = await organizationCreated;
+  expect(organizationResponse.request().postDataJSON()).toMatchObject({
+    slug: "modal-organization",
+    name: "Modal Organization",
+  });
   await expect(organizationDialog).toBeHidden();
 
   await page.getByTestId("open-teams-modal").click();
   const teamsDialog = page.getByRole("dialog", { name: "Équipes" });
   await expect(teamsDialog).toBeVisible();
-  await teamsDialog.getByTestId("team-slug-input").fill("appsec-modal");
-  await teamsDialog.getByTestId("team-name-input").fill("AppSec Modal");
+  await expect(teamsDialog.getByTestId("team-slug-input")).toHaveCount(0);
+  await teamsDialog.getByTestId("team-name-input").fill("Équipe AppSec");
+  const teamCreated = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/v1/organizations/modal-organization/teams") &&
+      response.request().method() === "POST",
+  );
   await teamsDialog.getByTestId("create-team-btn").click();
-  await expect(teamsDialog.getByTestId("team-item-appsec-modal")).toBeVisible();
-  await expect(teamsDialog.getByTestId("delete-team-appsec-modal")).toHaveClass(/cc-btn-danger/);
-  await teamsDialog.getByTestId("edit-team-appsec-modal").click();
+  const teamResponse = await teamCreated;
+  expect(teamResponse.request().postDataJSON()).toMatchObject({
+    slug: "equipe-appsec",
+    name: "Équipe AppSec",
+  });
+  await expect(teamsDialog.getByTestId("team-item-equipe-appsec")).toBeVisible();
+  await expect(teamsDialog.getByTestId("delete-team-equipe-appsec")).toHaveClass(/cc-btn-danger/);
+
+  await teamsDialog.getByTestId("team-name-input").fill("Équipe AppSec");
+  const duplicateTeamCreated = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/v1/organizations/modal-organization/teams") &&
+      response.request().method() === "POST",
+  );
+  await teamsDialog.getByTestId("create-team-btn").click();
+  const duplicateTeamResponse = await duplicateTeamCreated;
+  expect(duplicateTeamResponse.request().postDataJSON()).toMatchObject({
+    slug: "equipe-appsec-2",
+    name: "Équipe AppSec",
+  });
+  await expect(teamsDialog.getByTestId("team-item-equipe-appsec-2")).toBeVisible();
+
+  await teamsDialog.getByTestId("edit-team-equipe-appsec").click();
   await teamsDialog.getByTestId("team-name-input").fill("AppSec Updated");
   await teamsDialog.getByTestId("save-team-btn").click();
-  await expect(teamsDialog.getByTestId("team-item-appsec-modal")).toContainText(
+  await expect(teamsDialog.getByTestId("team-item-equipe-appsec")).toContainText(
     "AppSec Updated",
   );
   await teamsDialog.getByRole("button", { name: "Fermer" }).click();

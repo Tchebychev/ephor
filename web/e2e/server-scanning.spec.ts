@@ -71,12 +71,12 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
           {
             repository_id: 55101,
             repository_owner_id: 77,
-            full_name: "acme/server-scan-demo",
-            name: "server-scan-demo",
+            full_name: "acme/payments-api",
+            name: "payments-api",
             owner_login: "acme",
             default_branch: "main",
             private: true,
-            html_url: "https://github.com/acme/server-scan-demo",
+            html_url: "https://github.com/acme/payments-api",
             already_imported: false,
             linked_project_slug: null,
           },
@@ -98,6 +98,7 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
 
   // Import the repo with initial scan enabled -> creates project + initial queued ScanJob.
   const importCard = page.getByTestId("gh-repo-import-card");
+  await expect(importCard.locator('input[aria-label^="Slug Ephor"]')).toHaveCount(0);
   await importCard.locator('tbody input[type="checkbox"]').first().check();
   const importDone = page.waitForResponse(
     (res) =>
@@ -108,13 +109,17 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   const importResp = await importDone;
   expect(importResp.status()).toBe(201);
   expect(importResp.request().postDataJSON()).toMatchObject({ trigger_initial_scan: true });
-  const importJson = (await importResp.json()) as { scan_job_ids: string[] };
+  const importJson = (await importResp.json()) as {
+    imported: Array<{ project_slug: string }>;
+    scan_job_ids: string[];
+  };
   expect(importJson.scan_job_ids.length).toBe(1);
+  expect(importJson.imported[0].project_slug).toBe("payments-api-2");
   const initJobId = importJson.scan_job_ids[0];
 
   // 2. Navigate to the imported project's workbench -> verify ScanJobs panel, cancel initial job,
   //    then trigger a manual ScanJob with custom pillars.
-  await page.goto(`${server.baseUrl}/?project=server-scan-demo`);
+  await page.goto(`${server.baseUrl}/?project=payments-api-2`);
   await expect(page.getByTestId("project-scan-jobs-panel")).toBeVisible();
   await page.getByTestId("toggle-scan-jobs-btn").click();
 
@@ -141,7 +146,7 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await page.getByTestId("scan-job-pillar-sca").uncheck();
   const triggerDone = page.waitForResponse(
     (res) =>
-      res.url().endsWith("/projects/server-scan-demo/scan-jobs") &&
+      res.url().endsWith("/projects/payments-api-2/scan-jobs") &&
       res.request().method() === "POST",
   );
   await page.getByTestId("scan-job-submit-btn").click();
@@ -169,7 +174,7 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
 
   const createSched = page.waitForResponse(
     (res) =>
-      res.url().endsWith("/projects/server-scan-demo/scan-schedules") &&
+      res.url().endsWith("/projects/payments-api-2/scan-schedules") &&
       res.request().method() === "POST",
   );
   await page.getByTestId("schedule-create-btn").click();
@@ -189,7 +194,7 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await page.getByTestId("schedule-pillar-sca").uncheck();
   const updateSched = page.waitForResponse(
     (res) =>
-      res.url().endsWith(`/projects/server-scan-demo/scan-schedules/${sched.id}`) &&
+      res.url().endsWith(`/projects/payments-api-2/scan-schedules/${sched.id}`) &&
       res.request().method() === "PUT",
   );
   await page.getByTestId("schedule-save-btn").click();
@@ -206,7 +211,7 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   const devContext = await page.context().browser()!.newContext();
   const devPage = await devContext.newPage();
   try {
-    await login(devPage, "/?project=server-scan-demo", server.devEmail, server.devPassword);
+    await login(devPage, "/?project=payments-api-2", server.devEmail, server.devPassword);
     await expect(devPage.getByTestId("project-scan-jobs-panel")).toBeVisible();
     await devPage.getByTestId("toggle-scan-jobs-btn").click();
     await expect(devPage.getByTestId("trigger-server-scan-btn")).toBeVisible();

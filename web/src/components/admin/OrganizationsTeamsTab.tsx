@@ -6,6 +6,7 @@ import { api, ApiClientError } from "../../api/client";
 import type { AdminTabProps } from "../../extensions/registry";
 import type { RbacRole } from "../../types/domain";
 import { roleLabel } from "../../types/domain";
+import { createUniqueSlug } from "../../utils/slug";
 import { AdminModal } from "./AdminModal";
 
 const ROLES: RbacRole[] = ["viewer", "developer", "security_lead", "admin"];
@@ -20,12 +21,10 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
   const [orgFeedback, setOrgFeedback] = useState<string | null>(null);
 
   // Create new org state
-  const [newOrgSlug, setNewOrgSlug] = useState("");
   const [newOrgName, setNewOrgName] = useState("");
   const [createOrgErr, setCreateOrgErr] = useState<string | null>(null);
 
   // Teams state
-  const [teamSlug, setTeamSlug] = useState("");
   const [teamName, setTeamName] = useState("");
   const [teamErr, setTeamErr] = useState<string | null>(null);
   const [selectedTeamSlug, setSelectedTeamSlug] = useState<string | null>(null);
@@ -56,6 +55,11 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
   const teamsQuery = useQuery({
     queryKey: ["teams", organization.slug],
     queryFn: () => api.listTeams(organization.slug),
+  });
+
+  const organizationsQuery = useQuery({
+    queryKey: ["organizations"],
+    queryFn: () => api.listOrganizations(),
   });
 
   const membersQuery = useQuery({
@@ -91,13 +95,17 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
   });
 
   const createOrgMutation = useMutation({
-    mutationFn: () =>
-      api.createOrganization({
-        slug: newOrgSlug.trim(),
-        name: newOrgName.trim(),
-      }),
+    mutationFn: () => {
+      if (!organizationsQuery.data) {
+        throw new Error("Impossible de vérifier l’unicité du slug des organisations.");
+      }
+      const name = newOrgName.trim();
+      return api.createOrganization({
+        slug: createUniqueSlug(name, organizationsQuery.data.map((item) => item.slug)),
+        name,
+      });
+    },
     onSuccess: (created) => {
-      setNewOrgSlug("");
       setNewOrgName("");
       setCreateOrgErr(null);
       void queryClient.invalidateQueries({ queryKey: ["organizations"] });
@@ -106,18 +114,22 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
       onSelectOrganization(created.slug);
     },
     onError: (err) => {
-      setCreateOrgErr(err instanceof ApiClientError ? err.message : "Erreur de création.");
+      setCreateOrgErr(err instanceof Error ? err.message : "Erreur de création.");
     },
   });
 
   const createTeamMutation = useMutation({
-    mutationFn: () =>
-      api.createTeam(organization.slug, {
-        slug: teamSlug.trim(),
-        name: teamName.trim(),
-      }),
+    mutationFn: () => {
+      if (!teamsQuery.data) {
+        throw new Error("Impossible de vérifier l’unicité du slug des équipes.");
+      }
+      const name = teamName.trim();
+      return api.createTeam(organization.slug, {
+        slug: createUniqueSlug(name, teamsQuery.data.map((team) => team.slug)),
+        name,
+      });
+    },
     onSuccess: (created) => {
-      setTeamSlug("");
       setTeamName("");
       setTeamErr(null);
       setEditingTeamSlug(null);
@@ -125,7 +137,7 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
       void queryClient.invalidateQueries({ queryKey: ["teams", organization.slug] });
     },
     onError: (err) => {
-      setTeamErr(err instanceof ApiClientError ? err.message : "Impossible de créer l'équipe.");
+      setTeamErr(err instanceof Error ? err.message : "Impossible de créer l'équipe.");
     },
   });
 
@@ -147,7 +159,6 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
     },
     onSuccess: (updated) => {
       setEditingTeamSlug(null);
-      setTeamSlug("");
       setTeamName("");
       setTeamErr(null);
       setSelectedTeamSlug(updated.slug);
@@ -370,14 +381,6 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
             style={{ display: "flex", flexDirection: "column", gap: 8 }}
           >
             <input
-              className="cc-input font-mono"
-              data-testid="organization-create-slug"
-              placeholder="Slug (ex. acme-corp)"
-              value={newOrgSlug}
-              onChange={(e) => setNewOrgSlug(e.target.value)}
-              required
-            />
-            <input
               className="cc-input"
               data-testid="organization-create-name"
               placeholder="Nom (ex. Acme Security)"
@@ -385,7 +388,11 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
               onChange={(e) => setNewOrgName(e.target.value)}
               required
             />
-            {createOrgErr && <div style={{ fontSize: 12, color: "#f87171" }}>{createOrgErr}</div>}
+            {createOrgErr && (
+              <div role="alert" style={{ fontSize: 12, color: "#f87171" }}>
+                {createOrgErr}
+              </div>
+            )}
             <button
               type="submit"
               className="cc-btn cc-btn-primary"
@@ -440,16 +447,6 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
             style={{ display: "flex", gap: 8, flexWrap: "wrap" }}
           >
             <input
-              className="cc-input font-mono"
-              data-testid="team-slug-input"
-              placeholder="slug (ex. appsec)"
-              value={teamSlug}
-              onChange={(e) => setTeamSlug(e.target.value)}
-              disabled={Boolean(editingTeamSlug)}
-              required
-              style={{ width: 150 }}
-            />
-            <input
               className="cc-input"
               data-testid="team-name-input"
               placeholder="Nom de l'équipe"
@@ -472,7 +469,6 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
                 className="cc-btn"
                 onClick={() => {
                   setEditingTeamSlug(null);
-                  setTeamSlug("");
                   setTeamName("");
                   setTeamErr(null);
                 }}
@@ -534,7 +530,6 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
                     onClick={() => {
                       setSelectedTeamSlug(t.slug);
                       setEditingTeamSlug(t.slug);
-                      setTeamSlug(t.slug);
                       setTeamName(t.name);
                       setTeamErr(null);
                     }}

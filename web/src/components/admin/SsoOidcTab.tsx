@@ -20,6 +20,7 @@ import {
 import type { AdminTabProps } from "../../extensions/registry";
 import type { RbacRole } from "../../types/domain";
 import { roleLabel } from "../../types/domain";
+import { createUniqueSlug } from "../../utils/slug";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { AdminWizardModal } from "./AdminWizardModal";
 import {
@@ -95,7 +96,6 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
   const [editingSlug, setEditingSlug] = useState<string | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [formVersion, setFormVersion] = useState(0);
-  const [slug, setSlug] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [issuerUrl, setIssuerUrl] = useState("");
   const [clientId, setClientId] = useState("");
@@ -117,6 +117,10 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
     queryKey: ["oidc-providers", organization.slug],
     queryFn: () => oidcApi.listProviders(organization.slug),
   });
+  const publicProvidersQuery = useQuery({
+    queryKey: ["public-auth-providers"],
+    queryFn: () => api.listPublicAuthProviders(),
+  });
   const integrationHealth = useIntegrationHealth(organization.slug);
 
   const teamsQuery = useQuery({
@@ -128,7 +132,6 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
     setFormVersion((version) => version + 1);
     setEditorOpen(false);
     setEditingSlug(null);
-    setSlug("");
     setDisplayName("");
     setIssuerUrl("");
     setClientId("");
@@ -153,7 +156,6 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
     setFormVersion((version) => version + 1);
     setEditorOpen(true);
     setEditingSlug(provider.slug);
-    setSlug(provider.slug);
     setDisplayName(provider.display_name);
     setIssuerUrl(provider.issuer_url);
     setClientId(provider.client_id);
@@ -251,8 +253,17 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
         });
       }
 
+      if (!providersQuery.data || !publicProvidersQuery.data) {
+        throw new Error("Impossible de vérifier l’unicité du slug du fournisseur OIDC.");
+      }
+      const existingSlugs = [
+        ...providersQuery.data.map((provider) => provider.slug),
+        ...publicProvidersQuery.data
+          .filter((provider) => provider.provider_type === "oidc")
+          .map((provider) => provider.slug),
+      ];
       return oidcApi.createProvider(organization.slug, {
-        slug: slug.trim(),
+        slug: createUniqueSlug(displayName, existingSlugs),
         display_name: displayName.trim(),
         issuer_url: issuerUrl.trim(),
         client_id: clientId.trim(),
@@ -542,7 +553,7 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
           {
             label: "Fournisseur",
             heading: "Identifier le fournisseur",
-            help: "Le nom s’affiche sur la page de connexion. Le slug identifie le fournisseur et ne peut pas être modifié après sa création.",
+            help: "Le nom s’affiche sur la page de connexion. Le slug est généré à partir du nom et reste stable après sa création.",
             fields: (
               <>
                 <label className="cc-wizard-field">
@@ -554,18 +565,6 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
                     required
-                  />
-                </label>
-                <label className="cc-wizard-field">
-                  <span>Slug unique</span>
-                  <input
-                    className="cc-input font-mono"
-                    data-testid="oidc-slug-input"
-                    placeholder="sso-entreprise"
-                    value={slug}
-                    onChange={(e) => setSlug(e.target.value)}
-                    required={!editingSlug}
-                    disabled={Boolean(editingSlug)}
                   />
                 </label>
                 <label className="cc-wizard-field">

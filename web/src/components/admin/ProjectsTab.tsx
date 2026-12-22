@@ -394,6 +394,7 @@ export function ProjectsTab({ me, organization }: AdminTabProps) {
           isAdmin && !securityGatesQuery.isLoading && !securityGatesQuery.isError
         }
         availableTagKeys={availableTagKeys}
+        existingProjectSlugs={projectsQuery.data?.map((project) => project.slug) ?? null}
         onClose={closeEditor}
         onSaved={() => {
           void queryClient.invalidateQueries({ queryKey: ["projects", organization.slug] });

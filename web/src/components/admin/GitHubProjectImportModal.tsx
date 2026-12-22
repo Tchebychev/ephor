@@ -8,6 +8,7 @@ import type {
   GitHubInstallationResponse,
   Organization,
 } from "../../types/domain";
+import { createUniqueSlug } from "../../utils/slug";
 
 export function GitHubProjectImportModal({
   organization,
@@ -27,7 +28,6 @@ export function GitHubProjectImportModal({
   const descriptionId = useId();
   const [repoFilter, setRepoFilter] = useState("");
   const [selectedRepoIds, setSelectedRepoIds] = useState<Record<number, boolean>>({});
-  const [slugOverrides, setSlugOverrides] = useState<Record<number, string>>({});
   const [triggerInitialScan, setTriggerInitialScan] = useState(installation.server_scan_enabled);
   const [importError, setImportError] = useState<string | null>(null);
 
@@ -36,6 +36,10 @@ export function GitHubProjectImportModal({
     queryFn: () =>
       api.listGitHubInstallationRepositories(organization.slug, installation.id),
     retry: false,
+  });
+  const projectsQuery = useQuery({
+    queryKey: ["projects", organization.slug],
+    queryFn: () => api.listProjects(organization.slug),
   });
   const repositories = reposQuery.data ?? [];
   const filteredRepos = useMemo(() => {
@@ -70,15 +74,23 @@ export function GitHubProjectImportModal({
       if (chosenRepos.length === 0) {
         throw new Error("Sélectionnez au moins un dépôt à importer.");
       }
+      if (!projectsQuery.data) {
+        throw new Error("Impossible de vérifier l’unicité des slugs des projets.");
+      }
+      const usedSlugs = new Set(projectsQuery.data.map((project) => project.slug));
       return api.importGitHubRepositories(organization.slug, installation.id, {
-        repositories: chosenRepos.map((repo) => ({
-          repository_id: repo.repository_id,
-          repository_owner_id: repo.repository_owner_id,
-          repo_full_name: repo.full_name,
-          default_branch: repo.default_branch,
-          slug: slugOverrides[repo.repository_id]?.trim() || null,
-          name: repo.name,
-        })),
+        repositories: chosenRepos.map((repo) => {
+          const slug = createUniqueSlug(repo.name, usedSlugs);
+          usedSlugs.add(slug);
+          return {
+            repository_id: repo.repository_id,
+            repository_owner_id: repo.repository_owner_id,
+            repo_full_name: repo.full_name,
+            default_branch: repo.default_branch,
+            slug,
+            name: repo.name,
+          };
+        }),
         trigger_initial_scan: installation.server_scan_enabled && triggerInitialScan,
       });
     },
@@ -197,6 +209,16 @@ export function GitHubProjectImportModal({
             {importError}
           </p>
         )}
+        {projectsQuery.isPending && (
+          <p role="status" style={{ margin: 0, color: "var(--text-muted)", fontSize: 12 }}>
+            Vérification des slugs de projets existants…
+          </p>
+        )}
+        {projectsQuery.isError && (
+          <p role="alert" style={{ margin: 0, color: "var(--st-open-fg)", fontSize: 12 }}>
+            Impossible de vérifier l’unicité des slugs des projets.
+          </p>
+        )}
 
         <div
           data-testid="gh-repo-import-card"
@@ -227,7 +249,6 @@ export function GitHubProjectImportModal({
                   <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Dépôt</th>
                   <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>ID immuable</th>
                   <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Branche défaut</th>
-                  <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Slug projet</th>
                   <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Statut</th>
                 </tr>
               </thead>
@@ -257,27 +278,6 @@ export function GitHubProjectImportModal({
                     </td>
                     <td className="font-mono" style={{ padding: "8px" }}>
                       {repo.default_branch}
-                    </td>
-                    <td style={{ padding: "8px" }}>
-                      {repo.already_imported ? (
-                        <span className="font-mono" style={{ color: "var(--text-muted)" }}>
-                          {repo.linked_project_slug ?? "—"}
-                        </span>
-                      ) : (
-                        <input
-                          className="cc-input font-mono"
-                          aria-label={`Slug Ephor pour ${repo.full_name}`}
-                          style={{ padding: "4px 7px", fontSize: 12, width: 160 }}
-                          placeholder={repo.name.toLowerCase()}
-                          value={slugOverrides[repo.repository_id] ?? ""}
-                          onChange={(event) =>
-                            setSlugOverrides((current) => ({
-                              ...current,
-                              [repo.repository_id]: event.target.value,
-                            }))
-                          }
-                        />
-                      )}
                     </td>
                     <td style={{ padding: "8px" }}>
                       {repo.already_imported ? (
@@ -312,7 +312,12 @@ export function GitHubProjectImportModal({
             type="button"
             className="cc-btn cc-btn-primary"
             data-testid="gh-import-selected-btn"
-            disabled={chosenRepos.length === 0 || importMutation.isPending}
+            disabled={
+              chosenRepos.length === 0 ||
+              importMutation.isPending ||
+              projectsQuery.isPending ||
+              projectsQuery.isError
+            }
             onClick={() => importMutation.mutate()}
           >
             <Download size={12} />{" "}

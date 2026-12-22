@@ -67,6 +67,7 @@ export type OutboundWebhookResponse = components["schemas"]["OutboundWebhookResp
 export type PreviewScanScheduleRequest = components["schemas"]["PreviewScanScheduleRequest"];
 export type PreviewScanScheduleResponse = components["schemas"]["PreviewScanScheduleResponse"];
 export type ProjectResponse = components["schemas"]["ProjectResponse"];
+export type PublicAuthProvider = components["schemas"]["PublicAuthProvider"];
 export type PublicLdapProvider = components["schemas"]["PublicLdapProvider"];
 export type QualityGateOverview = components["schemas"]["QualityGateOverview"];
 export type QualityGateSeverity = components["schemas"]["QualityGateSeverity"];

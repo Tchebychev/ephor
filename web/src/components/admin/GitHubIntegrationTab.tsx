@@ -652,7 +652,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
                       title="Supprimer cette installation GitHub"
                       aria-label={`Supprimer ${installation.name}`}
                     >
-                      <Trash2 size={12} />
+                      <Trash2 size={12} /> Supprimé
                     </button>
                   </>
                 )}

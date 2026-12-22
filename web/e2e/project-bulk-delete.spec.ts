@@ -37,9 +37,16 @@ test("admins can select projects, cancel, then confirm an atomic bulk deletion",
   async function createProject(slug: string, name: string) {
     await page.getByTestId("open-project-create-modal").click();
     const editor = page.getByTestId("project-editor-modal");
-    await editor.getByTestId("project-slug-input").fill(slug);
+    await expect(editor.getByTestId("project-slug-input")).toHaveCount(0);
     await editor.getByTestId("project-name-input").fill(name);
+    const created = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/api/v1/organizations/${server.orgSlug}/projects`) &&
+        response.request().method() === "POST",
+    );
     await editor.getByTestId("create-project-btn").click();
+    const response = await created;
+    expect(response.request().postDataJSON()).toMatchObject({ slug });
     await expect(editor).toBeHidden();
     await expect(page.getByTestId(`project-row-${slug}`)).toBeVisible();
   }

@@ -25,18 +25,42 @@ test("projects accept freeform key/value tags and suggest organization keys", as
   await expect(editor).toBeVisible();
   await expect(editor).toContainText("Security Gate");
   await expect(editor).toContainText("Default (HIGH)");
-  await editor.getByTestId("project-slug-input").fill("tag-source");
+  await expect(editor.getByTestId("project-slug-input")).toHaveCount(0);
   await editor.getByTestId("project-name-input").fill("Tag Source");
   await editor.getByTestId("project-tag-key-input").fill("team");
   await editor.getByTestId("project-tag-value-input").fill("security");
   await editor.getByTestId("add-project-tag-btn").click();
+  const sourceCreated = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(`/api/v1/organizations/${server.orgSlug}/projects`) &&
+      response.request().method() === "POST",
+  );
   await editor.getByTestId("create-project-btn").click();
+  const sourceResponse = await sourceCreated;
+  expect(sourceResponse.request().postDataJSON()).toMatchObject({ slug: "tag-source" });
   await expect(editor).toBeHidden();
   await expect(page.getByTestId("project-row-tag-source")).toContainText("team");
   await expect(page.getByTestId("project-row-tag-source")).toContainText("security");
 
   await page.getByTestId("open-project-create-modal").click();
-  await editor.getByTestId("project-slug-input").fill("tag-target");
+  await expect(editor.getByTestId("project-slug-input")).toHaveCount(0);
+  await editor.getByTestId("project-name-input").fill("Tag Source");
+  const duplicateSourceCreated = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(`/api/v1/organizations/${server.orgSlug}/projects`) &&
+      response.request().method() === "POST",
+  );
+  await editor.getByTestId("create-project-btn").click();
+  const duplicateSourceResponse = await duplicateSourceCreated;
+  expect(duplicateSourceResponse.request().postDataJSON()).toMatchObject({
+    slug: "tag-source-2",
+    name: "Tag Source",
+  });
+  await expect(editor).toBeHidden();
+  await expect(page.getByTestId("project-row-tag-source-2")).toBeVisible();
+
+  await page.getByTestId("open-project-create-modal").click();
+  await expect(editor.getByTestId("project-slug-input")).toHaveCount(0);
   await editor.getByTestId("project-name-input").fill("Tag Target");
   await editor.getByTestId("create-project-btn").click();
   await expect(editor).toBeHidden();

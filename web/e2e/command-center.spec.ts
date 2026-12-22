@@ -248,7 +248,7 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await page.getByTestId("open-teams-modal").click();
   const teamsDialog = page.getByRole("dialog", { name: "Équipes" });
   await expect(teamsDialog).toBeVisible();
-  await page.getByTestId("team-slug-input").fill("appsec-core");
+  await expect(page.getByTestId("team-slug-input")).toHaveCount(0);
   await page.getByTestId("team-name-input").fill("AppSec Core");
   await page.getByTestId("create-team-btn").click();
   await expect(teamsDialog.getByTestId("team-item-appsec-core")).toBeVisible();
@@ -258,7 +258,7 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await page.getByTestId("open-project-create-modal").click();
   const projectEditor = page.getByTestId("project-editor-modal");
   await expect(projectEditor).toBeVisible();
-  await projectEditor.getByTestId("project-slug-input").fill("checkout-web");
+  await expect(projectEditor.getByTestId("project-slug-input")).toHaveCount(0);
   await projectEditor.getByTestId("project-name-input").fill("Checkout Web");
   await projectEditor.getByTestId("create-project-btn").click();
   await expect(projectEditor).toBeHidden();

@@ -291,6 +291,7 @@ test("GitHub configuration verifies before saving, keeps the draft on failure, a
   await expect(page.getByTestId(`gh-server-scan-badge-${savedBody.id}`)).toContainText(
     "Analyse serveur active",
   );
+  await expect(page.getByRole("button", { name: /^Supprimer / })).toHaveText("Supprimé");
 });
 
 test("OIDC settings verify before saving, validate public JWKS and mappings, and open editors in dialogs", async ({
@@ -311,7 +312,7 @@ test("OIDC settings verify before saving, validate public JWKS and mappings, and
   await expect(wizard.getByRole("heading", { name: "Identifier le fournisseur" })).toBeVisible();
   await expect(clientId).toHaveCount(0);
   await wizard.getByTestId("oidc-display-name-input").fill("Test OIDC provider");
-  await wizard.getByTestId("oidc-slug-input").fill("test-idp");
+  await expect(wizard.getByTestId("oidc-slug-input")).toHaveCount(0);
   await wizard.getByTestId("oidc-issuer-input").fill("https://idp.invalid/realms/ephor");
   await next.click();
   await next.click();
@@ -357,6 +358,7 @@ test("OIDC settings verify before saving, validate public JWKS and mappings, and
   await submit.click();
   const response = await created;
   expect(response.status()).toBe(201);
+  expect(response.request().postDataJSON()).toMatchObject({ slug: "test-oidc-provider" });
   expect(await response.json()).toMatchObject({
     has_client_secret: true,
     pinned_jwks_enabled: false,
@@ -364,21 +366,21 @@ test("OIDC settings verify before saving, validate public JWKS and mappings, and
   });
 
   await expect(page.getByTestId("oidc-editor-modal")).toBeHidden();
-  const savedProvider = page.getByTestId("oidc-provider-row-test-idp");
+  const savedProvider = page.getByTestId("oidc-provider-row-test-oidc-provider");
   await expect(savedProvider).toBeVisible();
-  await expect(page.getByTestId("oidc-test-test-idp")).toHaveCount(0);
-  const copyCallbackButton = savedProvider.getByTestId("oidc-copy-callback-test-idp");
-  const editProviderButton = savedProvider.getByTestId("oidc-edit-test-idp");
+  await expect(page.getByTestId("oidc-test-test-oidc-provider")).toHaveCount(0);
+  const copyCallbackButton = savedProvider.getByTestId("oidc-copy-callback-test-oidc-provider");
+  const editProviderButton = savedProvider.getByTestId("oidc-edit-test-oidc-provider");
   const [copyButtonHeight, editButtonHeight] = await Promise.all([
     copyCallbackButton.evaluate((element) => element.getBoundingClientRect().height),
     editProviderButton.evaluate((element) => element.getBoundingClientRect().height),
   ]);
   expect(copyButtonHeight).toBe(editButtonHeight);
 
-  await page.getByTestId("oidc-edit-test-idp").click();
+  await page.getByTestId("oidc-edit-test-oidc-provider").click();
   await expect(page.getByTestId("oidc-editor-modal")).toBeVisible();
   await expect(wizard.getByRole("heading", { name: "Identifier le fournisseur" })).toBeFocused();
-  await expect(wizard.getByTestId("oidc-slug-input")).toBeDisabled();
+  await expect(wizard.getByTestId("oidc-slug-input")).toHaveCount(0);
   await next.click();
   await expect(secret).toHaveValue("");
   await wizard.getByRole("checkbox", { name: "Supprimer le secret client stocké" }).check();
@@ -386,7 +388,7 @@ test("OIDC settings verify before saving, validate public JWKS and mappings, and
   await next.click();
   await expect(row.getByLabel("Groupe IdP")).toHaveValue("test-engineering");
   const updated = page.waitForResponse((res) =>
-    res.url() === `${endpoint}/test-idp` && res.request().method() === "PUT",
+    res.url() === `${endpoint}/test-oidc-provider` && res.request().method() === "PUT",
   );
   await submit.click();
   expect(await (await updated).json()).toMatchObject({ has_client_secret: false });
@@ -403,14 +405,14 @@ test("LDAP editor dialog stays in the viewport and keeps its step guide accessib
   const steps = wizard.getByRole("list", { name: "Étapes de configuration" });
   const help = page.getByText("À cette étape", { exact: true });
   const name = wizard.getByTestId("ldap-display-name-input");
-  const slug = wizard.getByTestId("ldap-slug-input");
+  const url = wizard.getByTestId("ldap-url-input");
   await expect(modal).toBeVisible();
   await expect(name).toBeVisible();
 
   async function measureLayout() {
     const [dialog, card, progress, guide, firstField, secondField] = await Promise.all([
       modal.boundingBox(), wizard.boundingBox(), steps.boundingBox(),
-      help.boundingBox(), name.boundingBox(), slug.boundingBox(),
+      help.boundingBox(), name.boundingBox(), url.boundingBox(),
     ]);
     const viewport = page.viewportSize();
     assert(dialog && card && progress && guide && firstField && secondField && viewport);
@@ -449,7 +451,7 @@ test("LDAP verifies before saving, requires a bind password on create, and edits
 
   await expect(wizard.getByRole("heading", { name: "Configurer la connexion LDAP" })).toBeVisible();
   await name.fill("Test LDAP directory");
-  await wizard.getByTestId("ldap-slug-input").fill("test-directory");
+  await expect(wizard.getByTestId("ldap-slug-input")).toHaveCount(0);
   await wizard.getByTestId("ldap-url-input").fill("ldaps://127.0.0.1:1");
   await tls.selectOption("insecure_dev_only");
   await expect(wizard.getByRole("alert")).toContainText("en clair");
@@ -480,15 +482,19 @@ test("LDAP verifies before saving, requires a bind password on create, and edits
   await submit.click();
   const createdResponse = await created;
   expect(createdResponse.status()).toBe(201);
+  expect(createdResponse.request().postDataJSON()).toMatchObject({
+    slug: "test-ldap-directory",
+    display_name: "Test LDAP directory",
+  });
   const createdBody = (await createdResponse.json()) as { id: string };
 
   await expect(page.getByTestId("ldap-editor-modal")).toBeHidden();
   const confirmation = page.getByTestId("ldap-save-feedback");
   await expect(confirmation).toBeVisible();
   await expect(page.getByTestId(`ldap-health-${createdBody.id}`)).toContainText("En attente");
-  await expect(page.getByTestId("ldap-test-btn-test-directory")).toHaveCount(0);
+  await expect(page.getByTestId("ldap-test-btn-test-ldap-directory")).toHaveCount(0);
 
-  await page.getByTestId("ldap-edit-btn-test-directory").click();
+  await page.getByTestId("ldap-edit-btn-test-ldap-directory").click();
   await expect(page.getByTestId("ldap-editor-modal")).toBeVisible();
   await expect(wizard.getByRole("heading", { name: "Configurer la connexion LDAP" })).toBeFocused();
   await expect(name).toHaveValue("Test LDAP directory");
@@ -499,7 +505,7 @@ test("LDAP verifies before saving, requires a bind password on create, and edits
   await wizard.getByRole("button", { name: "Annuler" }).click();
   await expect(page.getByTestId("ldap-editor-modal")).toBeHidden();
   await page.getByTestId("open-ldap-editor").click();
-  await expect(wizard.getByTestId("ldap-slug-input")).toBeEnabled();
+  await expect(wizard.getByTestId("ldap-slug-input")).toHaveCount(0);
 });
 
 test("Webhook setup requires a subscription before showing the one-time signing secret", async ({
@@ -830,34 +836,34 @@ test("Deleting projects, SCM integrations, SSO, and LDAP providers requires expl
   // 1. Project deletion
   await page.getByTestId("open-project-create-modal").click();
   const projectEditor = page.getByTestId("project-editor-modal");
-  await projectEditor.getByTestId("project-slug-input").fill("temp-delete-proj");
+  await expect(projectEditor.getByTestId("project-slug-input")).toHaveCount(0);
   await projectEditor.getByTestId("project-name-input").fill("Temp Delete Project");
   await projectEditor.getByTestId("create-project-btn").click();
   await expect(projectEditor).toBeHidden();
-  await expect(page.getByTestId("project-row-temp-delete-proj")).toBeVisible();
+  await expect(page.getByTestId("project-row-temp-delete-project")).toBeVisible();
   await expectCancelThenDelete(
-    page.getByTestId("delete-project-temp-delete-proj"),
-    `${apiBase}/projects/temp-delete-proj`,
+    page.getByTestId("delete-project-temp-delete-project"),
+    `${apiBase}/projects/temp-delete-project`,
   );
-  await expect(page.getByTestId("project-row-temp-delete-proj")).toHaveCount(0);
+  await expect(page.getByTestId("project-row-temp-delete-project")).toHaveCount(0);
 
   // 2. SSO OIDC deletion (delete provider created in earlier test)
   await page.getByTestId("admin-nav-sso").click();
-  await expect(page.getByTestId("oidc-provider-row-test-idp")).toBeVisible();
+  await expect(page.getByTestId("oidc-provider-row-test-oidc-provider")).toBeVisible();
   await expectCancelThenDelete(
-    page.getByTestId("oidc-delete-test-idp"),
-    `${apiBase}/auth/oidc/test-idp`,
+    page.getByTestId("oidc-delete-test-oidc-provider"),
+    `${apiBase}/auth/oidc/test-oidc-provider`,
   );
-  await expect(page.getByTestId("oidc-provider-row-test-idp")).toHaveCount(0);
+  await expect(page.getByTestId("oidc-provider-row-test-oidc-provider")).toHaveCount(0);
 
   // 3. LDAP / AD deletion (delete directory created in earlier test)
   await page.getByTestId("admin-nav-ldap").click();
-  await expect(page.getByTestId("ldap-provider-row-test-directory")).toBeVisible();
+  await expect(page.getByTestId("ldap-provider-row-test-ldap-directory")).toBeVisible();
   await expectCancelThenDelete(
-    page.getByTestId("ldap-delete-btn-test-directory"),
+    page.getByTestId("ldap-delete-btn-test-ldap-directory"),
     `${apiBase}/auth/ldap/`,
   );
-  await expect(page.getByTestId("ldap-provider-row-test-directory")).toHaveCount(0);
+  await expect(page.getByTestId("ldap-provider-row-test-ldap-directory")).toHaveCount(0);
 
   // 4. GitLab connection deletion
   await page.getByTestId("admin-nav-gitlab").click();

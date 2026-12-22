@@ -10,12 +10,12 @@ import type {
 } from "../../types/domain";
 import { AdminModal } from "./AdminModal";
 import { ProjectTagEditor } from "./ProjectTagEditor";
+import { createUniqueSlug } from "../../utils/slug";
 
 const SEVERITIES: QualityGateSeverity[] = ["info", "low", "medium", "high", "critical"];
 const LEGACY_GATE_OPTION = "__legacy_threshold__";
 
 interface ProjectDraft {
-  slug: string;
   name: string;
   defaultBranch: string;
   subpath: string;
@@ -25,7 +25,6 @@ interface ProjectDraft {
 
 function draftFromProject(project: ProjectResponse | null): ProjectDraft {
   return {
-    slug: project?.slug ?? "",
     name: project?.name ?? "",
     defaultBranch: project?.default_branch ?? "main",
     subpath: project?.subpath ?? "",
@@ -47,6 +46,7 @@ export function ProjectEditorModal({
   securityGates,
   canManageSecurityGates,
   availableTagKeys,
+  existingProjectSlugs,
   onClose,
   onSaved,
 }: {
@@ -56,6 +56,7 @@ export function ProjectEditorModal({
   securityGates: SecurityGateResponse[];
   canManageSecurityGates: boolean;
   availableTagKeys: string[];
+  existingProjectSlugs: string[] | null;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -102,8 +103,11 @@ export function ProjectEditorModal({
         });
       }
 
+      if (!existingProjectSlugs) {
+        throw new Error("Impossible de vérifier l’unicité du slug des projets.");
+      }
       return api.createProject(organization.slug, {
-        slug: draft.slug.trim(),
+        slug: createUniqueSlug(draft.name, existingProjectSlugs),
         name: draft.name.trim(),
         default_branch: draft.defaultBranch.trim() || "main",
         subpath: draft.subpath.trim() || null,
@@ -146,17 +150,6 @@ export function ProjectEditorModal({
     >
       <form className="cc-project-editor-form" onSubmit={submit}>
         <div className="cc-project-editor-fields">
-          <label className="cc-wizard-field">
-            <span>Slug du projet</span>
-            <input
-              className="cc-input font-mono"
-              data-testid="project-slug-input"
-              value={draft.slug}
-              onChange={(event) => setDraft({ ...draft, slug: event.target.value })}
-              disabled={Boolean(project)}
-              required={!project}
-            />
-          </label>
           <label className="cc-wizard-field">
             <span>Nom du projet</span>
             <input

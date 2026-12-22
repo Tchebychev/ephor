@@ -47,6 +47,7 @@ import type {
   PreviewScanScheduleRequest,
   PreviewScanScheduleResponse,
   ProjectResponse,
+  PublicAuthProvider,
   PublicLdapProvider,
   QualityGateSeverity,
   RbacRole,
@@ -214,6 +215,10 @@ export const api = {
     const me = await apiRequest<AuthMeResponse>("/api/v1/auth/me");
     setCsrfToken(me.csrf_token);
     return me;
+  },
+
+  listPublicAuthProviders(): Promise<PublicAuthProvider[]> {
+    return apiRequest<PublicAuthProvider[]>("/api/v1/auth/providers");
   },
 
   // LDAP / Active Directory Authentication & Admin Configuration
