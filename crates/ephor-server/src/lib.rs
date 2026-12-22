@@ -10,6 +10,7 @@ pub mod cli;
 pub mod config;
 pub mod crypto;
 pub mod db;
+pub(crate) mod dependencies;
 pub mod error;
 pub mod git_refs;
 pub mod ingestion;

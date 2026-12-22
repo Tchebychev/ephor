@@ -3,6 +3,7 @@
 pub mod alerts;
 pub mod audit;
 pub mod auth;
+pub mod dependencies;
 pub mod github;
 pub mod gitlab;
 pub mod integration_health;

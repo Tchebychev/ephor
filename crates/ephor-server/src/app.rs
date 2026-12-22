@@ -183,10 +183,18 @@ fn api_v1_router() -> Router<AppState> {
             post(routes::scans::ingest_scan),
         )
         .route("/api/v1/scans/{id}", get(routes::scans::get_scan_run))
+        .merge(dependencies_router())
         .merge(github_router())
         .merge(alerts_router())
         .merge(webhooks_router())
         .merge(gitlab_router())
+}
+
+fn dependencies_router() -> Router<AppState> {
+    Router::new().route(
+        "/api/v1/organizations/{org}/projects/{project}/dependencies",
+        get(routes::dependencies::get_project_dependencies),
+    )
 }
 
 fn security_gates_router() -> Router<AppState> {

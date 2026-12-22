@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+use crate::dependencies::{sanitize_graphs, store_snapshot};
 use crate::git_refs::{ensure_tracked_reference, find_tracked_branch_or_default, GitRefKind};
 use crate::ingestion::redaction::{
     sanitize_finding_for_persistence, sanitize_suppressed_for_persistence,
@@ -67,6 +68,7 @@ struct ScanRunRow {
     project_default_branch: String,
     project_qg_min_severity: Option<String>,
     org_qg_min_severity: String,
+    created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -189,6 +191,19 @@ async fn correlate_scan_run(
         deduplicate_report_findings(report.findings, report.suppressed);
     let closable_pillars = compute_closable_pillars(&report.outcomes);
     let outcomes_json = serde_json::to_value(&report.outcomes).unwrap_or_else(|_| json!([]));
+    // Only a full scan whose SCA engine succeeded may replace the graphs of a reference.
+    let dependency_graphs = report
+        .dependency_graphs
+        .take()
+        .filter(|_| {
+            scan_run.pr_number.is_none()
+                && mode == ScanRunMode::Full
+                && closable_pillars.contains(&Pillar::Sca)
+        })
+        .map(sanitize_graphs);
+    if let Some((_, warnings)) = &dependency_graphs {
+        report.warnings.extend_from_slice(warnings);
+    }
 
     let mut tx = pool.begin().await?;
     let now = Utc::now();
@@ -222,6 +237,19 @@ async fn correlate_scan_run(
             .bind(lock_key)
             .execute(&mut *tx)
             .await?;
+
+        if let Some((graphs, _)) = &dependency_graphs {
+            store_snapshot(
+                &mut tx,
+                scan_run.project_id,
+                branch_id,
+                scan_run.id,
+                &scan_run.commit_sha,
+                scan_run.created_at,
+                graphs,
+            )
+            .await?;
+        }
 
         correlate_tracked_branch(
             &mut tx,
@@ -312,7 +340,8 @@ async fn load_scan_run(
                 sr.raw_payload,
                 p.default_branch AS project_default_branch,
                 p.quality_gate_min_severity AS project_qg_min_severity,
-                o.quality_gate_min_severity AS org_qg_min_severity
+                o.quality_gate_min_severity AS org_qg_min_severity,
+                sr.created_at
          FROM scan_runs sr
          JOIN projects p ON p.id = sr.project_id
          JOIN organizations o ON o.id = p.organization_id
