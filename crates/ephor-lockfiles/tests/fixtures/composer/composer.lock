@@ -1,0 +1,92 @@
+{
+    "_readme": [
+        "This file locks the dependencies of your project to a known state"
+    ],
+    "content-hash": "0123456789abcdef0123456789abcdef",
+    "packages": [
+        {
+            "name": "acme/billing",
+            "version": "2.1.0",
+            "source": {"type": "git", "url": "https://git.acme.corp/billing/client.git", "reference": "aaaa"},
+            "dist": {"type": "zip", "url": "https://build:not-a-real-composer-token@packagist.acme.corp/dists/acme/billing/2.1.0.zip", "reference": "aaaa"},
+            "require": {
+                "php": "^8.2",
+                "acme/money": "^1.0",
+                "acme/support": "^1.0",
+                "monolog/monolog": "^3.0"
+            },
+            "notification-url": "https://packagist.acme.corp/downloads/"
+        },
+        {
+            "name": "acme/framework",
+            "version": "v1.5.0",
+            "dist": {"type": "zip", "url": "https://packagist.acme.corp/dists/acme/framework/1.5.0.zip"},
+            "require": {"psr/log": "^3.0"},
+            "replace": {"acme/support": "self.version"},
+            "notification-url": "https://packagist.acme.corp/downloads/"
+        },
+        {
+            "name": "acme/money",
+            "version": "1.0.0",
+            "source": {"type": "git", "url": "https://oauth2:not-a-real-git-token@git.acme.corp/billing/money.git", "reference": "bbbb"},
+            "require": {"acme/billing": "^2.0"}
+        },
+        {
+            "name": "acme/shared-kernel",
+            "version": "dev-main",
+            "dist": {"type": "path", "url": "../shared-kernel", "reference": "cccc"},
+            "require": {"symfony/polyfill-mbstring": "^1.29"}
+        },
+        {
+            "name": "monolog/monolog",
+            "version": "3.5.0",
+            "source": {"type": "git", "url": "https://github.com/Seldaek/monolog.git", "reference": "dddd"},
+            "dist": {"type": "zip", "url": "https://api.github.com/repos/Seldaek/monolog/zipball/dddd", "reference": "dddd"},
+            "require": {"php": ">=8.1", "psr/log": "^2.0 || ^3.0"},
+            "provide": {"psr/log-implementation": "3.0.0"},
+            "notification-url": "https://packagist.org/downloads/"
+        },
+        {
+            "name": "psr/log",
+            "version": "3.0.0",
+            "require": {"php": ">=8.0.0"},
+            "notification-url": "https://packagist.org/downloads/"
+        },
+        {
+            "name": "symfony/polyfill-mbstring",
+            "version": "v1.29.0",
+            "require": {"php": ">=7.1"},
+            "provide": {"ext-mbstring": "*"},
+            "notification-url": "https://packagist.org/downloads/"
+        }
+    ],
+    "packages-dev": [
+        {
+            "name": "myclabs/deep-copy",
+            "version": "1.11.1",
+            "require": {"php": "^7.1 || ^8.0"},
+            "notification-url": "https://packagist.org/downloads/"
+        },
+        {
+            "name": "phpunit/phpunit",
+            "version": "10.5.9",
+            "require": {
+                "ext-dom": "*",
+                "myclabs/deep-copy": "^1.10.1",
+                "php": ">=8.1",
+                "sebastian/version": "^4.0"
+            },
+            "notification-url": "https://packagist.org/downloads/"
+        },
+        {
+            "name": "sebastian/version",
+            "version": "4.0.1",
+            "require": {"php": ">=8.1"},
+            "notification-url": "https://packagist.org/downloads/"
+        }
+    ],
+    "aliases": [],
+    "minimum-stability": "stable",
+    "platform": {"php": "^8.2", "ext-json": "*"},
+    "plugin-api-version": "2.6.0"
+}

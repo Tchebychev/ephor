@@ -1,0 +1,27 @@
+[project]
+name = "Billing_Service"
+version = "1.2.0"
+requires-python = ">=3.11"
+dependencies = [
+    "requests (>=2.31,<3.0)",
+    "acme-auth>=1.0",
+]
+
+[project.optional-dependencies]
+socks = ["PySocks>=1.7"]
+
+[tool.poetry.dependencies]
+acme-auth = { source = "acme" }
+left-pad = { git = "https://github.com/acme/py-leftpad.git", tag = "v1.0.0" }
+shared-lib = { path = "../shared-lib", develop = true }
+
+[tool.poetry.group.dev.dependencies]
+black = "^24.1"
+
+[tool.poetry.group.test.dependencies]
+pytest = "^8.0"
+
+[[tool.poetry.source]]
+name = "acme"
+url = "https://pypi.acme.corp/simple/"
+priority = "explicit"

@@ -1,0 +1,166 @@
+version = 1
+revision = 3
+requires-python = ">=3.12"
+resolution-markers = [
+    "python_full_version >= '3.13'",
+    "python_full_version < '3.13'",
+]
+
+[manifest]
+members = [
+    "billing",
+    "billing-core",
+]
+
+[[package]]
+name = "acme-auth"
+version = "1.4.0"
+source = { registry = "https://build:not-a-real-uv-token@pypi.acme.corp/simple" }
+dependencies = [
+    { name = "acme-core" },
+]
+
+[[package]]
+name = "acme-core"
+version = "2.0.0"
+source = { registry = "https://build:not-a-real-uv-token@pypi.acme.corp/simple" }
+dependencies = [
+    { name = "acme-auth" },
+]
+
+[[package]]
+name = "billing"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "acme-auth" },
+    { name = "billing-core" },
+    { name = "httpx", extra = ["http2"] },
+    { name = "left-pad" },
+    { name = "shared-lib" },
+]
+
+[package.optional-dependencies]
+cli = [
+    { name = "click" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "billing-core", editable = "packages/core" },
+    { name = "click", marker = "extra == 'cli'" },
+    { name = "httpx", extras = ["http2"], specifier = ">=0.27" },
+]
+provides-extras = ["cli"]
+
+[[package]]
+name = "billing-core"
+version = "0.2.0"
+source = { editable = "packages/core" }
+dependencies = [
+    { name = "httpx" },
+    { name = "numpy", version = "1.26.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13'" },
+    { name = "numpy", version = "2.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13'" },
+]
+
+[[package]]
+name = "certifi"
+version = "2024.2.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/source/c/certifi/certifi-2024.2.2.tar.gz", hash = "sha256:0000000000000000000000000000000000000000000000000000000000000000", size = 1 }
+
+[[package]]
+name = "click"
+version = "8.1.7"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "colorama", marker = "sys_platform == 'win32'" },
+]
+
+[[package]]
+name = "colorama"
+version = "0.4.6"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "h2"
+version = "4.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "hpack" },
+    { name = "hyperframe" },
+]
+
+[[package]]
+name = "hpack"
+version = "4.0.0"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "httpx"
+version = "0.27.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "certifi" },
+    { name = "idna" },
+]
+
+[package.optional-dependencies]
+http2 = [
+    { name = "h2" },
+]
+
+[[package]]
+name = "hyperframe"
+version = "6.0.1"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "idna"
+version = "3.6"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "iniconfig"
+version = "2.0.0"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "left-pad"
+version = "1.0.0"
+source = { git = "https://oauth2:not-a-real-git-token@github.com/acme/py-leftpad?tag=v1.0.0#0123456789abcdef0123456789abcdef01234567" }
+
+[[package]]
+name = "numpy"
+version = "1.26.4"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version < '3.13'",
+]
+
+[[package]]
+name = "numpy"
+version = "2.1.0"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version >= '3.13'",
+]
+
+[[package]]
+name = "pytest"
+version = "8.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "colorama", marker = "sys_platform == 'win32'" },
+    { name = "iniconfig" },
+]
+
+[[package]]
+name = "shared-lib"
+version = "0.1.0"
+source = { directory = "../shared-lib" }

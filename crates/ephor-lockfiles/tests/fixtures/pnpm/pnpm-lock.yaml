@@ -1,0 +1,187 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      '@acme/billing-client':
+        specifier: ^2.1.0
+        version: 2.1.0
+      debug:
+        specifier: ^4.3.4
+        version: 4.3.4
+      left-pad:
+        specifier: github:left-pad/left-pad#v1.3.0
+        version: https://codeload.github.com/left-pad/left-pad/tar.gz/5d8ec8d5c70ddbb2d35b7e63a9eea6b35c2c0d6e
+      shared-utils:
+        specifier: file:libs/shared-utils
+        version: file:libs/shared-utils
+      string-width-cjs:
+        specifier: npm:string-width@^4.2.0
+        version: string-width@4.2.3
+    devDependencies:
+      mocha:
+        specifier: ^10.2.0
+        version: 10.2.0
+    optionalDependencies:
+      fsevents:
+        specifier: ~2.3.2
+        version: 2.3.3
+
+  packages/api:
+    dependencies:
+      debug:
+        specifier: ^3.2.7
+        version: 3.2.7
+
+  packages/web:
+    dependencies:
+      '@shop/api':
+        specifier: workspace:*
+        version: link:../api
+      react:
+        specifier: ^18.2.0
+        version: 18.2.0
+      react-dom:
+        specifier: ^18.2.0
+        version: 18.2.0(react@18.2.0)
+    devDependencies:
+      external-lib:
+        specifier: link:../../../external-lib
+        version: link:../../../external-lib
+
+packages:
+
+  '@acme/billing-client@2.1.0':
+    resolution: {integrity: sha512-YmlsbGluZy1jbGllbnQtMi4xLjAtaW50ZWdyaXR5AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==, tarball: 'https://build:not-a-real-npm-token@npm.acme.corp/api/npm/private/@acme/billing-client/-/billing-client-2.1.0.tgz'}
+
+  '@acme/money@1.0.2':
+    resolution: {integrity: sha512-bW9uZXktMS4wLjItaW50ZWdyaXR5AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==}
+
+  debug@3.2.7:
+    resolution: {integrity: sha512-CFjzYYAi4ThfiQvizrFQevTTXHtnCqWfe7x1AhgEscTz6ZbLbfoLRLPugTQyBth6f8ZERVUSyWHFD/7Wu4t1XQ==}
+    peerDependencies:
+      supports-color: '*'
+    peerDependenciesMeta:
+      supports-color:
+        optional: true
+
+  debug@4.3.4:
+    resolution: {integrity: sha512-PRWFHuSU3eDtQJPvnNY7Jcket1j0t5OuOsFzPPzsekD52Zl8qUfFIPEiswXqIvHWGVHOgX+7G/vCNNhehwxfkQ==}
+    engines: {node: '>=6.0'}
+    peerDependencies:
+      supports-color: '*'
+    peerDependenciesMeta:
+      supports-color:
+        optional: true
+
+  diff@5.0.0:
+    resolution: {integrity: sha512-/VTCrvm5Z0JGty/BWHljh+BAiw3IK+2j87NGMu8Nwc/f48WoDAC395uomO9ZD117ZOBaHmkX1oyLvkVM/aIT3w==}
+    engines: {node: '>=0.3.1'}
+
+  fsevents@2.3.3:
+    resolution: {integrity: sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==}
+    engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
+    os: [darwin]
+
+  js-tokens@4.0.0:
+    resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
+
+  left-pad@https://codeload.github.com/left-pad/left-pad/tar.gz/5d8ec8d5c70ddbb2d35b7e63a9eea6b35c2c0d6e:
+    resolution: {tarball: https://codeload.github.com/left-pad/left-pad/tar.gz/5d8ec8d5c70ddbb2d35b7e63a9eea6b35c2c0d6e}
+    version: 1.3.0
+
+  loose-envify@1.4.0:
+    resolution: {integrity: sha512-lyuxPGr/Wfhrlem2CL/UcnUc1zcqKAImBDzukY7Y5F/yQiNdko6+fRLevlw1HgMySw7f611UIY408EtxRSoK3Q==}
+    hasBin: true
+
+  mocha@10.2.0:
+    resolution: {integrity: sha512-IDY7fl/BecMwFHzoqF2sg/SHHANeBoMMXFlS9r0OXKDssYE1M5O43wUY/9BVPeIvfH2zmEbBfseqN9gBQZzXkg==}
+    engines: {node: '>= 14.0.0'}
+    hasBin: true
+
+  ms@2.1.2:
+    resolution: {integrity: sha512-sGkPx+VjMtmA6MX27oA4FBFELFCZZ4S4XqeGOXCv68tT+jb3vk/RyaKWP0PTKyWtmLSM0b+adUTEvbs1PEaH2w==}
+
+  react-dom@18.2.0:
+    resolution: {integrity: sha512-6IMTriUmvsjHUjNtEDudZfuDQUoWXVxKHhlEGSk81n4YFS+r/Kl99wXiwlVXtPBtJenozv2P+hxDsw9eA7Xo6g==}
+    peerDependencies:
+      react: ^18.2.0
+
+  react@18.2.0:
+    resolution: {integrity: sha512-/3IjMdb2L9QbBdWiW5e3P2/npwMBaU9mHCSCUzNln0ZCYbcfTsGbTJrU/kGemdH2IWmB2ioZ+zkxtmq6g09fGQ==}
+    engines: {node: '>=0.10.0'}
+
+  scheduler@0.23.0:
+    resolution: {integrity: sha512-CtuThmgHNg7zIZWAXi3AsyIzA3n4xx7aNyjwC2VJldO2LMVDhFK+63xGqq6CsJH4rTAt6/M+N4GhZiDYPx9eUw==}
+
+  shared-utils@file:libs/shared-utils:
+    resolution: {directory: libs/shared-utils, type: directory}
+    version: 0.0.1
+
+  string-width@4.2.3:
+    resolution: {integrity: sha512-wKyQRQpjJ0sIp62ErSZdGsjMJWsap5oRNihHhu6G7JVO/9jIB6UyevL+tXuOqrng8j/cxKTWyWUwvSTriiZz/g==}
+    engines: {node: '>=8'}
+
+snapshots:
+
+  '@acme/billing-client@2.1.0':
+    dependencies:
+      '@acme/money': 1.0.2
+      debug: 4.3.4
+
+  '@acme/money@1.0.2':
+    dependencies:
+      '@acme/billing-client': 2.1.0
+
+  debug@3.2.7:
+    dependencies:
+      ms: 2.1.2
+
+  debug@4.3.4:
+    dependencies:
+      ms: 2.1.2
+
+  diff@5.0.0: {}
+
+  fsevents@2.3.3:
+    optional: true
+
+  js-tokens@4.0.0: {}
+
+  left-pad@https://codeload.github.com/left-pad/left-pad/tar.gz/5d8ec8d5c70ddbb2d35b7e63a9eea6b35c2c0d6e: {}
+
+  loose-envify@1.4.0:
+    dependencies:
+      js-tokens: 4.0.0
+
+  mocha@10.2.0:
+    dependencies:
+      debug: 4.3.4
+      diff: 5.0.0
+
+  ms@2.1.2: {}
+
+  react-dom@18.2.0(react@18.2.0):
+    dependencies:
+      loose-envify: 1.4.0
+      react: 18.2.0
+      scheduler: 0.23.0
+
+  react@18.2.0:
+    dependencies:
+      loose-envify: 1.4.0
+
+  scheduler@0.23.0:
+    dependencies:
+      loose-envify: 1.4.0
+
+  shared-utils@file:libs/shared-utils:
+    dependencies:
+      ms: 2.1.2
+
+  string-width@4.2.3: {}

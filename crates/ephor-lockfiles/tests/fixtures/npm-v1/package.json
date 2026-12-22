@@ -1,0 +1,13 @@
+{
+  "name": "legacy-app",
+  "version": "1.0.0",
+  "dependencies": {
+    "acme-logger": "^1.0.0",
+    "express": "^4.17.1",
+    "left-pad": "github:left-pad/left-pad#v1.3.0",
+    "ms-alias": "npm:ms@2.1.3"
+  },
+  "devDependencies": {
+    "mocha": "^5.2.0"
+  }
+}

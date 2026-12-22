@@ -1,0 +1,16 @@
+{
+  "name": "shop",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": ["packages/*"],
+  "dependencies": {
+    "@acme/billing-client": "^2.1.0",
+    "@shop/web": "workspace:*",
+    "left-pad": "git+https://github.com/left-pad/left-pad.git#v1.3.0",
+    "shared-utils": "portal:../shared-utils",
+    "string-width-cjs": "npm:string-width@^4.2.0"
+  },
+  "devDependencies": {
+    "mocha": "^10.2.0"
+  }
+}
