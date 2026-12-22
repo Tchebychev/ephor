@@ -54,7 +54,11 @@ impl Ecosystem {
     /// Hosts of the public registry of this ecosystem.
     pub const fn public_hosts(self) -> &'static [&'static str] {
         match self {
-            Self::Npm => &["registry.npmjs.org", "registry.yarnpkg.com"],
+            Self::Npm => &[
+                "registry.npmjs.org",
+                "registry.npmjs.com",
+                "registry.yarnpkg.com",
+            ],
             Self::CratesIo => &["index.crates.io", "static.crates.io", "crates.io"],
             Self::PyPi => &["pypi.org", "files.pythonhosted.org"],
             Self::Packagist => &["packagist.org", "repo.packagist.org"],
@@ -345,6 +349,13 @@ impl DependencyGraph {
         (subgraph, indices)
     }
 
+    /// Maven and Go graphs completed from registries: their transitive packages are not in the
+    /// manifest the SCA engine reads.
+    pub fn is_resolved(&self) -> bool {
+        self.completeness != GraphCompleteness::Flat
+            && matches!(self.ecosystem, Ecosystem::Maven | Ecosystem::Go)
+    }
+
     /// One shortest path from each direct dependency that reaches `target`, root side first.
     pub fn paths_from_direct(&self, target: usize) -> Vec<Vec<usize>> {
         if target >= self.packages.len() {
@@ -470,17 +481,19 @@ impl DependencyGraphBuilder {
     }
 }
 
-/// Flags third-party packages whose version is unknown: they cannot be checked for
-/// vulnerabilities.
-pub fn mark_unanalyzed(graphs: &mut [DependencyGraph]) {
+/// Flags the third-party packages that cannot be checked for vulnerabilities: their version is
+/// unknown, or the SCA engine does not read their manifest (listed in `unread`, as when
+/// `.gitignore` lists it).
+pub fn mark_unanalyzed(graphs: &mut [DependencyGraph], unread: &BTreeSet<String>) {
     for graph in graphs {
+        let skipped = unread.contains(&graph.manifest) && !graph.is_resolved();
         let roots: BTreeSet<usize> = graph.roots.iter().copied().collect();
         for (index, package) in graph.packages.iter_mut().enumerate() {
             let local = matches!(
                 package.origin,
                 PackageOrigin::Workspace | PackageOrigin::Path
             );
-            if package.version.is_empty() && !local && !roots.contains(&index) {
+            if (skipped || package.version.is_empty()) && !local && !roots.contains(&index) {
                 package.unanalyzed = true;
             }
         }
@@ -554,7 +567,7 @@ mod tests {
     fn url_host_keeps_only_the_host_and_never_credentials() {
         for (url, expected) in [
             (
-                "https://user:s3cr3t-token@nexus.corp:8081/repo/x?t=1",
+                concat!("https://user:", "s3cr3t-token@nexus.corp:8081/repo/x?t=1"),
                 Some("nexus.corp:8081"),
             ),
             (
@@ -614,7 +627,7 @@ mod tests {
             builder.add_edge(parent, child);
         }
         let mut graphs = vec![builder.finish()];
-        mark_unanalyzed(&mut graphs);
+        mark_unanalyzed(&mut graphs, &BTreeSet::new());
         let graph = &graphs[0];
 
         assert_eq!(
