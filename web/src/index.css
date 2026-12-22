@@ -914,6 +914,13 @@ label.cc-wizard-field > span:first-child,
   gap: 0.5rem;
 }
 
+.cc-admin-empty-state {
+  padding: 12px 14px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-surface);
+}
+
 .cc-projects-bulk-actions {
   display: flex;
   align-items: center;

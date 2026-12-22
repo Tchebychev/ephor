@@ -164,7 +164,7 @@ export function AdminListWithDetails({
             fontSize: 12.5,
           }}
         >
-          {emptyMessage}
+          <div className="cc-admin-empty-state">{emptyMessage}</div>
         </div>
       ) : (
         <>

@@ -33,6 +33,12 @@ test("admin creation actions share their section headers and technical taglines 
   await expect(page.getByTestId("github-section-header")).toHaveClass(
     /cc-admin-section-header/,
   );
+  await expect(
+    page.getByTestId("github-section-header").locator("svg.lucide-git-branch"),
+  ).toHaveCount(1);
+  await expect(
+    page.getByTestId("gh-installations-list").getByRole("status").locator(".cc-admin-empty-state"),
+  ).toHaveCSS("border-style", "dashed");
   await page.getByTestId("admin-nav-gitlab").click();
   await expect(page.getByTestId("gitlab-section-header")).toHaveClass(
     /cc-admin-section-header/,

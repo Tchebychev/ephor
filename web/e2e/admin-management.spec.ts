@@ -78,6 +78,10 @@ test("organization, team, and member administration use dedicated dialogs", asyn
     name: "Équipe AppSec",
   });
   await expect(teamsDialog.getByTestId("team-item-equipe-appsec")).toBeVisible();
+  const teamActions = teamsDialog
+    .getByTestId("team-item-equipe-appsec")
+    .locator(".cc-admin-section-actions");
+  await expect(teamActions).toHaveCSS("gap", "8px");
   await expect(teamsDialog.getByTestId("delete-team-equipe-appsec")).toHaveClass(/cc-btn-danger/);
 
   await teamsDialog.getByTestId("team-name-input").fill("Équipe AppSec");

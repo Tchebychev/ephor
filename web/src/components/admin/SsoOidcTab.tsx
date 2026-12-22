@@ -464,14 +464,6 @@ export function SsoOidcTab({ organization }: AdminTabProps) {
             emptyMessage={
               <div
                 data-testid="oidc-empty-state"
-                style={{
-                  fontSize: 12.5,
-                  color: "var(--text-muted)",
-                  padding: "12px 14px",
-                  borderRadius: 6,
-                  background: "var(--bg-surface)",
-                  border: "1px dashed var(--border-strong)",
-                }}
               >
                 Aucun fournisseur OIDC configuré pour <strong>{organization.name}</strong>. Utilisez le
                 formulaire ci-dessus pour ajouter un fournisseur (Okta, Entra ID, Keycloak, Ping, Authentik…).

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Copy,
   FolderSearch,
+  GitBranch,
   Plus,
   ShieldCheck,
   Trash2,
@@ -589,7 +590,17 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
 
       <section className="cc-card" data-testid="gh-installations-list">
         <div className="cc-admin-section-header" data-testid="github-section-header">
-          <h3 style={{ margin: 0, fontSize: 14, color: "var(--text-strong)" }}>
+          <h3
+            style={{
+              margin: 0,
+              fontSize: 14,
+              color: "var(--text-strong)",
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+            }}
+          >
+            <GitBranch size={15} />
             Installations GitHub / GHES configurées ({installations.length})
           </h3>
           {isAdmin && (

@@ -520,31 +520,33 @@ export function OrganizationsTeamsTab({ organization, onSelectOrganization }: Ad
                       {t.slug}
                     </div>
                   </button>
-                  <button
-                    type="button"
-                    className="cc-btn"
-                    data-testid={`edit-team-${t.slug}`}
-                    aria-label={`Modifier l’équipe ${t.name}`}
-                    onClick={() => {
-                      setSelectedTeamSlug(t.slug);
-                      setEditingTeamSlug(t.slug);
-                      setTeamName(t.name);
-                      setTeamErr(null);
-                    }}
-                    style={{ padding: "4px 6px" }}
-                  >
-                    <Pencil size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    className="cc-btn cc-btn-danger"
-                    data-testid={`delete-team-${t.slug}`}
-                    title="Supprimer l'équipe"
-                    onClick={() => deleteTeamMutation.mutate(t.slug)}
-                    style={{ padding: "4px 6px" }}
-                  >
-                    <Trash2 size={12} />
-                  </button>
+                  <div className="cc-admin-section-actions">
+                    <button
+                      type="button"
+                      className="cc-btn"
+                      data-testid={`edit-team-${t.slug}`}
+                      aria-label={`Modifier l’équipe ${t.name}`}
+                      onClick={() => {
+                        setSelectedTeamSlug(t.slug);
+                        setEditingTeamSlug(t.slug);
+                        setTeamName(t.name);
+                        setTeamErr(null);
+                      }}
+                      style={{ padding: "4px 6px" }}
+                    >
+                      <Pencil size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="cc-btn cc-btn-danger"
+                      data-testid={`delete-team-${t.slug}`}
+                      title="Supprimer l'équipe"
+                      onClick={() => deleteTeamMutation.mutate(t.slug)}
+                      style={{ padding: "4px 6px" }}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
                 </div>
               ))
             )}
