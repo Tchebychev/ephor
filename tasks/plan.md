@@ -2,7 +2,7 @@
 
 Source spec: [SPEC-provider-core-auth.md](../spec/SPEC-provider-core-auth.md)
 
-Status: Approved — Task 4 complete; Task 5 is in progress.
+Status: Approved — Task 5 complete; Task 6 is in progress.
 
 ## Overview
 
@@ -38,7 +38,7 @@ Detailed acceptance criteria, verification commands, dependencies, and files are
 ### Phase 2: Integration and Delivery
 
 - [x] Task 4: Wire provider configuration to the authenticated client.
-- [ ] Task 5: Document provider usage and repository development commands.
+- [x] Task 5: Document provider usage and repository development commands.
 - [ ] Task 6: Add conditional Go validation to GitHub Actions and the CI Gate.
 
 ### Checkpoint: Complete

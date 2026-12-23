@@ -20,4 +20,4 @@ Build order: `provider-core-auth` → `org-access` → `scm-integrations`, `secu
 - The provider manages Ephor-side resources only; it does not create or modify resources at GitLab, GitHub, or an identity provider.
 - Runtime/data-plane objects are excluded: alerts, scan results, triage, audit logs, scan jobs, and one-off scans.
 - API-token creation/management is deferred because Ephor returns the raw token only once and the provider must not persist it in state.
-- The Terraform language version and provider SDK are decided in the module specification after checking current official documentation.
+- `provider-core-auth` sets Go 1.25+, Terraform Plugin Framework v1.19.0, and a Terraform CLI baseline of 1.11+; the module specification records the official references.

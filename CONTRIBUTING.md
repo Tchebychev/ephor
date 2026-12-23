@@ -8,6 +8,7 @@ Contributions are welcome under the Apache 2.0 license. You do not need to know 
 2. **External SARIF plugins & CI templates**: test and share configurations for additional scanners.
 3. **Rust core, adapters, and reporters**: see [docs/writing-adapters.md](./docs/writing-adapters.md) and [docs/architecture.md](./docs/architecture.md).
 4. **False-positive reports**: open an issue with a minimal reproducible snippet using the False Positive template.
+5. **Terraform provider**: see [terraform-provider/README.md](./terraform-provider/README.md) for Go setup and provider tests.
 
 ## Local Development (Rust 1.94+)
 
@@ -16,6 +17,18 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+## Local Development (Terraform Provider, Go 1.25+)
+
+```bash
+cd terraform-provider
+go fmt ./...
+go build ./...
+go vet ./...
+go test ./...
+```
+
+Provider unit tests use a local mock Ephor API and do not require Terraform CLI, credentials, or network access to SCM/IdP services.
 
 ## Architectural Rules
 

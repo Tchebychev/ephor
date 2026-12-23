@@ -12,6 +12,8 @@
 - `ephor-toolchain`: offline binary/DB resolver (`PATH` + cache), opt-in SHA-256 verified installer (`ureq`), and `doctor` diagnostics.
 - `ephor-cli`: thin `clap` binary wiring commands (`scan`, `deps`, `setup`, `update`, `baseline`, `doctor`) and strict CI exit codes (`0 / 1 / 2`).
 
+The Terraform provider is a separate Go module in [`terraform-provider/`](../terraform-provider/), outside the Cargo workspace. Its provider core uses Go 1.25+ and Terraform Plugin Framework v1.19.0 to authenticate to the Ephor server API; it does not provision resources at GitLab, GitHub, or an identity provider.
+
 ## Execution Pipeline (`ephor scan`)
 
 1. Load `ephor.toml` and resolve Git scope (`full`, `--diff <ref>`, or `--staged`).

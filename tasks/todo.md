@@ -3,7 +3,7 @@
 Source spec: [SPEC-provider-core-auth.md](../spec/SPEC-provider-core-auth.md)
 Implementation plan: [plan.md](./plan.md)
 
-Status: Implementation active — Task 4 complete; Task 5 is in progress.
+Status: Implementation active — Task 5 complete; Task 6 is in progress.
 
 ## Task 1: Scaffolding the isolated Go provider module
 
@@ -119,18 +119,18 @@ Status: Implementation active — Task 4 complete; Task 5 is in progress.
 
 ## Task 5: Documenting provider usage and development
 
-**Status:** In progress
+**Status:** Complete
 
 **Description:** Add provider-specific setup guidance and update the repository's contributor and architecture docs to include the new Go module.
 
 **Acceptance criteria:**
-- [ ] `terraform-provider/README.md` documents the endpoint, environment credentials, TLS/loopback rule, and Go test commands without real secrets.
-- [ ] `CONTRIBUTING.md` includes the Go toolchain and provider validation commands.
-- [ ] `docs/architecture.md` and `spec/capability-map.md` describe the separate Go provider module and approved stack consistently.
+- [x] `terraform-provider/README.md` documents the endpoint, environment credentials, TLS/loopback rule, and Go test commands without real secrets.
+- [x] `CONTRIBUTING.md` includes the Go toolchain and provider validation commands.
+- [x] `docs/architecture.md` and `spec/capability-map.md` describe the separate Go provider module and approved stack consistently.
 
 **Verification:**
-- [ ] `git diff --check`
-- [ ] Review documentation links, commands, and examples against the approved spec.
+- [x] `git diff --check`
+- [x] Review documentation links, commands, and examples against the approved spec.
 
 **Dependencies:** Task 4
 
@@ -143,6 +143,8 @@ Status: Implementation active — Task 4 complete; Task 5 is in progress.
 **Estimated scope:** Medium
 
 ## Task 6: Gating provider checks in GitHub Actions
+
+**Status:** In progress
 
 **Description:** Extend the CI change detector and CI Gate with a Go job that validates the provider module only when its files change.
 
