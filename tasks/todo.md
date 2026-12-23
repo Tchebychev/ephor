@@ -3,7 +3,7 @@
 Source spec: [SPEC-provider-core-auth.md](../spec/SPEC-provider-core-auth.md)
 Implementation plan: [plan.md](./plan.md)
 
-Status: Implementation active — Task 1 complete; Task 2 pending.
+Status: Implementation active — Task 2 complete; Task 3 pending.
 
 ## Task 1: Scaffolding the isolated Go provider module
 
@@ -35,17 +35,19 @@ Status: Implementation active — Task 1 complete; Task 2 pending.
 
 ## Task 2: Building the secure Ephor HTTP client
 
+**Status:** Complete
+
 **Description:** Implement endpoint validation and the shared HTTP client, including safe transport defaults, request contexts, timeout, and redirect rejection.
 
 **Acceptance criteria:**
-- [ ] HTTPS is required for non-loopback endpoints; plain HTTP is limited to loopback.
-- [ ] Invalid endpoint URLs and redirects are rejected without exposing credential or response data.
-- [ ] Requests use a bounded timeout and honor caller cancellation.
+- [x] HTTPS is required for non-loopback endpoints; plain HTTP is limited to loopback.
+- [x] Invalid endpoint URLs and redirects are rejected without exposing credential or response data.
+- [x] Requests use a bounded timeout and honor caller cancellation.
 
 **Verification:**
-- [ ] `go test ./internal/ephor`
-- [ ] `go vet ./...`
-- [ ] Tests use only local `httptest.Server` instances.
+- [x] `go test ./internal/ephor`
+- [x] `go vet ./...`
+- [x] Tests use only local `httptest.Server` instances.
 
 **Dependencies:** Task 1
 
