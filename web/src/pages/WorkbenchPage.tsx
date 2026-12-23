@@ -73,7 +73,7 @@ const SEVERITIES: { id: QualityGateSeverity | "all"; label: string }[] = [
   { id: "low", label: "LOW" },
 ];
 
-type ProjectView = "alerts" | "dependencies";
+type ProjectView = "alerts" | "dependencies" | "server-scans";
 
 const EMPTY_COUNTS: AlertBucketCounts = {
   open: 0,
@@ -208,9 +208,11 @@ export function WorkbenchPage({
   // and keep an open inspector anchored on a visible row during normal filtering.
   const showDependencies =
     projectView === "dependencies" && selectedProject !== null && scopeMode === "global";
+  const showServerScans =
+    projectView === "server-scans" && selectedProject !== null && scopeMode === "global";
   useEffect(() => {
     // The dependency tree may open an alert that the current list filters hide.
-    if (showDependencies) return;
+    if (showDependencies || showServerScans) return;
     if (selectedAlertId === null) {
       expandedDeepLinkRef.current = null;
       return;
@@ -237,6 +239,7 @@ export function WorkbenchPage({
     onSelectBucket,
     onSelectAlert,
     showDependencies,
+    showServerScans,
   ]);
 
   useEffect(() => {
@@ -310,8 +313,8 @@ export function WorkbenchPage({
           display: "flex",
           flexDirection: "column",
           minWidth: 0,
-          // The dependency view keeps a minimum height, so narrow screens scroll the page.
-          overflow: showDependencies ? "auto" : "hidden",
+          // Project data views may exceed the viewport on narrow screens.
+          overflow: showDependencies || showServerScans ? "auto" : "hidden",
         }}
       >
         {/* Global Top Header: Title + Searchbar + Security Gate */}
@@ -428,16 +431,6 @@ export function WorkbenchPage({
           </div>
         )}
 
-        {activeProjectObj && scopeMode === "global" && (
-          <ProjectScanJobsPanel
-            key={activeProjectObj.id}
-            me={me}
-            organization={selectedOrg}
-            project={activeProjectObj}
-            onSelectGitRef={onSelectGitRef}
-          />
-        )}
-
         <div
           className={`cc-project-content ${
             activeProjectObj && scopeMode === "global" ? "cc-project-content-with-nav" : ""
@@ -451,7 +444,15 @@ export function WorkbenchPage({
             />
           )}
           <div className="cc-project-content-main">
-            {showDependencies && activeProjectObj ? (
+            {showServerScans && activeProjectObj ? (
+              <ProjectScanJobsPanel
+                key={activeProjectObj.id}
+                me={me}
+                organization={selectedOrg}
+                project={activeProjectObj}
+                onSelectGitRef={onSelectGitRef}
+              />
+            ) : showDependencies && activeProjectObj ? (
               <ProjectDependenciesPanel
                 key={`${activeProjectObj.id}:${scopedRef ?? ""}`}
                 organization={selectedOrg}

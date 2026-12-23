@@ -175,6 +175,7 @@ test("the dependency tree expands, searches, filters vulnerabilities and opens a
   await page.setViewportSize({ width: 320, height: 640 });
   await expect(projectNavigation).toBeVisible();
   await expect(projectNavigation.getByTestId("project-view-dependencies")).toBeVisible();
+  await expect(projectNavigation.getByTestId("project-view-server-scans")).toBeVisible();
   await expect(row("urllib3@2.2.3")).toBeVisible();
 });
 

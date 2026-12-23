@@ -120,8 +120,10 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   // 2. Navigate to the imported project's workbench -> verify ScanJobs panel, cancel initial job,
   //    then trigger a manual ScanJob with custom pillars.
   await page.goto(`${server.baseUrl}/?project=payments-api-2`);
+  await expect(page.getByTestId("project-scan-jobs-panel")).toHaveCount(0);
+  const projectSections = page.getByRole("navigation", { name: "Sections du projet" });
+  await projectSections.getByTestId("project-view-server-scans").click();
   await expect(page.getByTestId("project-scan-jobs-panel")).toBeVisible();
-  await page.getByTestId("toggle-scan-jobs-btn").click();
 
   const initialRow = page.getByTestId(`scan-job-row-${initJobId}`);
   await expect(initialRow).toBeVisible();
@@ -212,8 +214,11 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   const devPage = await devContext.newPage();
   try {
     await login(devPage, "/?project=payments-api-2", server.devEmail, server.devPassword);
+    await devPage
+      .getByRole("navigation", { name: "Sections du projet" })
+      .getByTestId("project-view-server-scans")
+      .click();
     await expect(devPage.getByTestId("project-scan-jobs-panel")).toBeVisible();
-    await devPage.getByTestId("toggle-scan-jobs-btn").click();
     await expect(devPage.getByTestId("trigger-server-scan-btn")).toBeVisible();
     await devPage.getByTestId("project-scan-schedules-tab").click();
     await expect(devPage.getByTestId(`scan-schedule-row-${sched.id}`)).toBeVisible();

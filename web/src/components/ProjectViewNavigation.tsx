@@ -1,6 +1,6 @@
-import { ListTree, ShieldAlert } from "lucide-react";
+import { Activity, ListTree, ShieldAlert } from "lucide-react";
 
-type ProjectView = "alerts" | "dependencies";
+type ProjectView = "alerts" | "dependencies" | "server-scans";
 
 const VIEWS: {
   id: ProjectView;
@@ -16,6 +16,11 @@ const VIEWS: {
     id: "dependencies",
     label: "Dépendances",
     description: "Arbre direct et transitif",
+  },
+  {
+    id: "server-scans",
+    label: "Analyses serveur",
+    description: "Lancer et planifier des scans",
   },
 ];
 
@@ -33,7 +38,12 @@ export function ProjectViewNavigation({
       <h2 className="cc-project-view-nav-title">Sections du projet</h2>
       {VIEWS.map((view) => {
         const selected = current === view.id;
-        const Icon = view.id === "alerts" ? ShieldAlert : ListTree;
+        const Icon =
+          view.id === "alerts"
+            ? ShieldAlert
+            : view.id === "dependencies"
+              ? ListTree
+              : Activity;
 
         return (
           <button

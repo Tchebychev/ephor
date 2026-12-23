@@ -2,8 +2,6 @@ import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Clock,
   Loader2,
   Play,
@@ -74,7 +72,6 @@ export function ProjectScanJobsPanel({
   const canTrigger = roleSatisfies(projectRole, "developer");
   const canManageSchedules = roleSatisfies(projectRole, "security_lead");
 
-  const [panelOpen, setPanelOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<"jobs" | "schedules">("jobs");
   const [refKind, setRefKind] = useState<"branch" | "tag">("branch");
   const [branchName, setBranchName] = useState(project.default_branch);
@@ -125,7 +122,6 @@ export function ProjectScanJobsPanel({
       });
     },
     onSuccess: (job) => {
-      setPanelOpen(true);
       setFeedback({
         kind: "ok",
         text: `Analyse serveur en file (${gitReferenceLabel(job.git_ref)}).`,
@@ -135,7 +131,6 @@ export function ProjectScanJobsPanel({
       });
     },
     onError: (err) => {
-      setPanelOpen(true);
       setFeedback({
         kind: "err",
         text:
@@ -179,10 +174,16 @@ export function ProjectScanJobsPanel({
   return (
     <section
       data-testid="project-scan-jobs-panel"
+      aria-labelledby="project-scan-jobs-heading"
       style={{
-        borderBottom: "1px solid var(--border-subtle)",
-        background: "var(--bg-surface)",
-        padding: "8px 16px",
+        display: "flex",
+        flex: 1,
+        flexDirection: "column",
+        gap: 12,
+        minHeight: 0,
+        overflowY: "auto",
+        padding: "14px 16px",
+        background: "var(--bg-canvas)",
       }}
     >
       <div
@@ -194,24 +195,23 @@ export function ProjectScanJobsPanel({
           flexWrap: "wrap",
         }}
       >
-        <button
-          type="button"
-          className="cc-btn"
-          data-testid="toggle-scan-jobs-btn"
-          aria-expanded={panelOpen}
-          aria-controls="project-scan-jobs-body"
-          onClick={() => setPanelOpen((v) => !v)}
-          style={{ padding: "4px 9px", fontSize: 12 }}
-        >
-          {panelOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-          Analyses serveur ({jobs.length})
+        <div>
+          <h2
+            id="project-scan-jobs-heading"
+            style={{ margin: 0, color: "var(--text-strong)", fontSize: 15 }}
+          >
+            Analyses serveur
+          </h2>
+          <span style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
+            {jobs.length} ScanJob(s)
+          </span>
           {activeCount > 0 && (
-            <span className="cc-conn-badge cc-conn-badge-testing" style={{ marginLeft: 4 }}>
+            <span className="cc-conn-badge cc-conn-badge-testing" style={{ marginLeft: 8 }}>
               <Loader2 size={11} className="cc-spin" aria-hidden="true" />
               {activeCount} en cours
             </span>
           )}
-        </button>
+        </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           {canTrigger && project.server_scan_eligible ? (
@@ -242,16 +242,14 @@ export function ProjectScanJobsPanel({
         </div>
       </div>
 
-      {panelOpen && (
-        <div
-          id="project-scan-jobs-body"
-          style={{
-            marginTop: 10,
-            display: "flex",
-            flexDirection: "column",
-            gap: 10,
-          }}
-        >
+      <div
+        id="project-scan-jobs-body"
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 10,
+        }}
+      >
           <div role="tablist" aria-label="Analyses serveur" style={{ display: "flex", gap: 6 }}>
             <button
               type="button"
@@ -516,7 +514,6 @@ export function ProjectScanJobsPanel({
             </>
           )}
         </div>
-      )}
 
       <ConfirmDialog
         open={Boolean(jobToCancel)}
