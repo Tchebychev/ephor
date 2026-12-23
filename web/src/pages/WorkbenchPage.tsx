@@ -407,30 +407,6 @@ export function WorkbenchPage({
           </div>
         </header>
 
-        {projectForRefs && (
-          <div className="cc-ref-bar">
-            {refsQuery.isError && (
-              <span role="alert">Impossible de charger les références Git.</span>
-            )}
-            {refsPage ? (
-              <GitReferenceSelector
-                references={refs}
-                availableBranches={
-                  referenceProject?.tracked_branches.map((branch) => branch.name) ?? []
-                }
-                defaultBranch={referenceProject?.default_branch}
-                value={effectiveGitRef ?? ALL_GIT_REFERENCES}
-                onChange={onSelectGitRef}
-                hasMore={refsQuery.hasNextPage}
-                isLoadingMore={refsQuery.isFetchingNextPage}
-                onLoadMore={() => void refsQuery.fetchNextPage()}
-              />
-            ) : refsQuery.isPending ? (
-              <span role="status">Chargement des références Git…</span>
-            ) : null}
-          </div>
-        )}
-
         <div
           className={`cc-project-content ${
             activeProjectObj && scopeMode === "global" ? "cc-project-content-with-nav" : ""
@@ -441,6 +417,31 @@ export function WorkbenchPage({
               current={projectView}
               openAlerts={bucketCounts.open}
               onChange={setProjectView}
+              referenceControl={
+                projectForRefs ? (
+                  <>
+                    {refsQuery.isError && (
+                      <span role="alert">Impossible de charger les références Git.</span>
+                    )}
+                    {refsPage ? (
+                      <GitReferenceSelector
+                        references={refs}
+                        availableBranches={
+                          referenceProject?.tracked_branches.map((branch) => branch.name) ?? []
+                        }
+                        defaultBranch={referenceProject?.default_branch}
+                        value={effectiveGitRef ?? ALL_GIT_REFERENCES}
+                        onChange={onSelectGitRef}
+                        hasMore={refsQuery.hasNextPage}
+                        isLoadingMore={refsQuery.isFetchingNextPage}
+                        onLoadMore={() => void refsQuery.fetchNextPage()}
+                      />
+                    ) : refsQuery.isPending ? (
+                      <span role="status">Chargement des références Git…</span>
+                    ) : null}
+                  </>
+                ) : null
+              }
             />
           )}
           <div className="cc-project-content-main">

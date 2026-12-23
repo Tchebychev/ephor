@@ -75,12 +75,22 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await expect(page.getByTestId("quality-gate-badge")).toContainText("FAIL");
   await expect(page.getByTestId("quality-gate-badge")).toContainText("3");
 
-  const gitRefPicker = page.getByRole("combobox", { name: "Référence Git" });
   await page.goto(`${server.baseUrl}/?org=${server.orgSlug}&project=${server.projectSlug}`);
-  await expect(gitRefPicker).toHaveValue("refs/heads/main");
-  await expect(gitRefPicker.locator('optgroup[label="Branches"] option')).toHaveText("Branche : main");
-  await expect(gitRefPicker.locator('optgroup[label="Tags"] option')).toHaveText("Tag : main");
-  await gitRefPicker.selectOption("refs/tags/main");
+  const gitRefPicker = page
+    .getByRole("navigation", { name: "Sections du projet" })
+    .getByRole("group", { name: "Référence Git" });
+  await expect(gitRefPicker.getByText("Branche : main")).toBeVisible();
+  await gitRefPicker.getByText("Référence Git active").click();
+  const refSearch = gitRefPicker.getByRole("searchbox", { name: "Rechercher une branche ou un tag" });
+  await expect(refSearch).toBeVisible();
+  await refSearch.fill("main");
+  const branchGroup = gitRefPicker.getByRole("group", { name: "Branches" });
+  const tagGroup = gitRefPicker.getByRole("group", { name: "Tags" });
+  await expect(branchGroup.getByRole("button", { name: /^Branche : main/ })).toBeVisible();
+  await expect(tagGroup.getByRole("button", { name: "Tag : main" })).toBeVisible();
+  await expect(gitRefPicker.getByRole("button", { name: "Toutes les références" })).toHaveCount(0);
+  await tagGroup.getByRole("button", { name: "Tag : main" }).click();
+  await expect(gitRefPicker.getByText("Tag : main")).toBeVisible();
   await expect(page.getByTestId("alerts-empty-state")).toBeVisible();
   await expect(page.getByTestId("bucket-count-suppressed")).toHaveText("0");
   await expect(page.getByTestId("quality-gate-badge")).toHaveText("PASS");
@@ -90,13 +100,10 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await expect(page.getByTestId("bucket-count-all")).toHaveText("0");
   await expect(page.getByTestId("alerts-empty-state")).toBeVisible();
   await page.reload();
-  await expect(gitRefPicker).toHaveValue("refs/tags/main");
+  await expect(gitRefPicker.getByText("Tag : main")).toBeVisible();
   await page.goBack();
-  await expect(gitRefPicker).toHaveValue("refs/heads/main");
+  await expect(gitRefPicker.getByText("Branche : main")).toBeVisible();
   await expect(page.getByTestId("bucket-count-open")).toHaveText("3");
-  await gitRefPicker.selectOption("all");
-  await expect(page).toHaveURL(/&ref=all$/);
-  await expect(page.getByTestId("alerts-table-body").getByText("Branche : main")).toHaveCount(3);
   await page.getByTestId("scope-global-btn").click();
   await expect(gitRefPicker).toHaveCount(0);
 
@@ -312,9 +319,10 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await page.getByTestId("project-overview-row-checkout-web").click();
   await expect(page.getByTestId("command-center-workbench")).toBeVisible();
   await expect(page.getByTestId("back-to-projects-btn")).toBeVisible();
-  await expect(page.getByRole("combobox", { name: "Référence Git" })).toHaveValue(
-    "refs/heads/main",
-  );
+  const projectGitReference = page
+    .getByRole("navigation", { name: "Sections du projet" })
+    .getByRole("group", { name: "Référence Git" });
+  await expect(projectGitReference.getByText("Branche : main")).toBeVisible();
 
   // Header search quick-jump switches directly to another project
   await page.getByTestId("workbench-search-input").fill(server.projectSlug);

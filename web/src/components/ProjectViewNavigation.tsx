@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Activity, ListTree, ShieldAlert } from "lucide-react";
 
 type ProjectView = "alerts" | "dependencies" | "server-scans";
@@ -28,10 +29,12 @@ export function ProjectViewNavigation({
   current,
   openAlerts,
   onChange,
+  referenceControl,
 }: {
   current: ProjectView;
   openAlerts: number;
   onChange: (view: ProjectView) => void;
+  referenceControl?: ReactNode;
 }) {
   return (
     <nav className="cc-project-view-nav" aria-label="Sections du projet">
@@ -65,6 +68,9 @@ export function ProjectViewNavigation({
           </button>
         );
       })}
+      {referenceControl && (
+        <div className="cc-project-view-reference-control">{referenceControl}</div>
+      )}
     </nav>
   );
 }
