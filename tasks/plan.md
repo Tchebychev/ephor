@@ -31,6 +31,7 @@ Detailed acceptance criteria, verification commands, dependencies, and files are
 ### Checkpoint: Authentication Foundation
 
 - [x] Formatting, `go vet`, and all Go unit tests pass.
+- [x] The module builds under the declared Go 1.25 baseline.
 - [x] Mocked tests cover session cookies, CSRF/Origin headers, and secret-safe errors.
 - [ ] Review the client/auth boundary before wiring it into provider configuration.
 

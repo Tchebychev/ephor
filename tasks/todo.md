@@ -19,6 +19,7 @@ Status: Checkpoint after Task 3 — awaiting review before Task 4.
 **Verification:**
 - [x] `go mod tidy`
 - [x] `go fmt ./...`
+- [x] `go build ./...`
 - [x] `go vet ./...`
 - [x] `go test ./...`
 
@@ -86,6 +87,7 @@ Status: Checkpoint after Task 3 — awaiting review before Task 4.
 ## Checkpoint: After Tasks 1–3
 
 - [x] `go fmt ./...`, `go vet ./...`, and `go test ./...` pass.
+- [x] `go build ./...` passes with Go 1.25.14.
 - [x] The session and CSRF tests demonstrate that secrets are not exposed.
 - [ ] Review the auth/client boundary before provider configuration is wired to it.
 
