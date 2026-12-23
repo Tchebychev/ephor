@@ -78,7 +78,7 @@ fn gradle_lockfile_is_flat_and_marks_test_only_dependencies() {
             "com.google.guava:guava@33.0.0-jre compile unknown -",
             "org.junit.jupiter:junit-jupiter@5.10.0 test unknown -",
             "org.mockito:mockito-core@5.8.0 test unknown -",
-            "org.projectlombok:lombok@1.18.30 compile unknown -",
+            "org.projectlombok:lombok@1.18.30 provided unknown -",
         ])
     );
 }

@@ -52,6 +52,11 @@ function packageLabel(pkg: DependencyPackage): string {
   return pkg.version ? `${pkg.name}@${pkg.version}` : pkg.name;
 }
 
+/** Maven type and classifier, such as `test-jar, tests`. */
+function packageQualifiers(pkg: DependencyPackage): string {
+  return [pkg.type, pkg.classifier].filter(Boolean).join(", ");
+}
+
 function completenessMessage(graph: DependencyGraph): string | null {
   if (graph.completeness === "partial") {
     return `${graph.manifest} : graphe partiel, certains paquets ou liens n’ont pas pu être déterminés.`;
@@ -216,15 +221,17 @@ export function ProjectDependenciesPanel({
   if (!data.collected_at) {
     return (
       <div className="cc-dep-state" data-testid="dependencies-empty">
-        Aucun graphe de dépendances pour {gitReferenceLabel(`refs/${data.ref_kind === "tag" ? "tags" : "heads"}/${data.ref_name}`)}.
-        Lancez un scan complet avec le pilier SCA (ScanJob ou <code>ephor scan --upload</code>).
+        <div className="cc-admin-empty-state">
+          Aucun graphe de dépendances pour {gitReferenceLabel(`refs/${data.ref_kind === "tag" ? "tags" : "heads"}/${data.ref_name}`)}.
+          Lancez un scan complet avec le pilier SCA (ScanJob ou <code>ephor scan --upload</code>).
+        </div>
       </div>
     );
   }
   if (graphs.length === 0) {
     return (
       <div className="cc-dep-state" data-testid="dependencies-empty">
-        Aucun lockfile pris en charge dans le dernier scan.
+        <div className="cc-admin-empty-state">Aucun lockfile pris en charge dans le dernier scan.</div>
       </div>
     );
   }
@@ -278,7 +285,7 @@ export function ProjectDependenciesPanel({
       )}
       {rows.length === 0 && (
         <div className="cc-dep-state" role="status">
-          Aucun paquet ne correspond à ce filtre.
+          <div className="cc-admin-empty-state">Aucun paquet ne correspond à ce filtre.</div>
         </div>
       )}
       <div ref={scrollRef} className="cc-dep-scroll">
@@ -343,6 +350,9 @@ export function ProjectDependenciesPanel({
                 ) : (
                   <>
                     <span className="cc-dep-name font-mono">{packageLabel(pkg)}</span>
+                    {packageQualifiers(pkg) && (
+                      <span className="cc-dep-muted">({packageQualifiers(pkg)})</span>
+                    )}
                     {row.pkg !== null && indexes[row.graph].direct.has(row.pkg) && (
                       <span className="cc-badge cc-dep-tag">direct</span>
                     )}
@@ -416,6 +426,7 @@ function PackageDetails({
       </div>
       <div className="cc-dep-muted">
         {graph.manifest}
+        {packageQualifiers(target) ? ` · ${packageQualifiers(target)}` : ""}
         {target.registry_host ? ` · ${target.registry_host}` : ""}
         {target.scope ? ` · ${target.scope}` : ""}
       </div>

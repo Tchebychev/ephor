@@ -447,7 +447,7 @@ fn collect_dependencies(
         ));
     }
     let missing = missing_databases(database, &graphs);
-    mark_unanalyzed(&mut graphs, &collected.ignored, &missing);
+    mark_unanalyzed(&mut graphs, &collected.unread, &missing);
     (graphs, warnings)
 }
 

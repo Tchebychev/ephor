@@ -53,7 +53,7 @@ By default, `ephor-server` runs in **Push CI** mode with zero repository read pe
 
 ### Dependency graphs and private registries
 
-A project's **Dépendances** view shows the dependency tree of the selected reference, with vulnerable packages linked to their Alerts (`Viewer+`, API: `GET /api/v1/organizations/{org}/projects/{project}/dependencies?git_ref=refs/heads/main`). The graphs come from the latest `full` scan whose SCA engine succeeded: upload with `ephor scan . --upload` or run a **ScanJob**. Migrations `0027` and `0028` add the storage.
+A project's **Dépendances** view shows the dependency tree of the selected reference, with vulnerable packages linked to their Alerts (`Viewer+`, API: `GET /api/v1/organizations/{org}/projects/{project}/dependencies?ref=refs/heads/main`). The graphs come from the latest `full` scan whose SCA engine succeeded: upload with `ephor scan . --upload` or run a **ScanJob**. Migrations `0027` and `0028` add the storage.
 
 `ScanJob`s read lockfiles offline. To also complete Maven, Gradle and Go graphs from registries, an **Organization** `Admin` opens **Administration → Registres de paquets**, adds the registries (Maven repository URL with its `settings.xml` id, or a `GOPROXY` URL) with their credentials, tests the connection and enables resolution (disabled by default). Only the listed registries are contacted; add public ones (Maven Central, `proxy.golang.org`) there if needed.
 

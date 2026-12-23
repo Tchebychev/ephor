@@ -88,14 +88,15 @@ fn deps_prints_the_tree_and_every_path_to_a_package() {
     assert_eq!(tree.status.code(), Some(0));
     let text = stdout(&tree);
     let lines: Vec<&str> = text.lines().skip(1).collect();
+    // Without a database, nothing was analyzed.
     assert_eq!(
         lines,
         [
             "app@0.1.0 (workspace)",
-            "└── direct@1.0.0",
-            "    ├── private-lib@2.0.0 (private: crates.acme.corp)",
-            "    │   └── shared@1.2.3",
-            "    └── shared@1.2.3",
+            "└── direct@1.0.0 [not analyzed]",
+            "    ├── private-lib@2.0.0 (private: crates.acme.corp) [not analyzed]",
+            "    │   └── shared@1.2.3 [not analyzed]",
+            "    └── shared@1.2.3 [not analyzed]",
         ],
         "{text}"
     );
@@ -110,11 +111,11 @@ fn deps_prints_the_tree_and_every_path_to_a_package() {
     assert_eq!(
         lines,
         [
-            "shared@1.2.3",
-            "├── direct@1.0.0 (direct)",
+            "shared@1.2.3 [not analyzed]",
+            "├── direct@1.0.0 (direct) [not analyzed]",
             "│   └── app@0.1.0 (workspace)",
-            "└── private-lib@2.0.0 (private: crates.acme.corp)",
-            "    └── direct@1.0.0 (direct) (*)",
+            "└── private-lib@2.0.0 (private: crates.acme.corp) [not analyzed]",
+            "    └── direct@1.0.0 (direct) [not analyzed] (*)",
         ],
         "{why}"
     );
@@ -141,6 +142,50 @@ fn deps_emits_json_and_requires_the_database_for_vulnerable_only() {
     let vulnerable = project.ephor(&["deps", "--vulnerable"]);
     assert_eq!(vulnerable.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&vulnerable.stderr).contains("ephor update"));
+}
+
+#[test]
+fn deps_vulnerable_keeps_only_the_paths_to_vulnerable_packages() {
+    if std::env::var_os("EPHOR_RUN_REAL_ENGINES").is_none() {
+        return;
+    }
+    let project = Project::new("vulnerable");
+    let registry = "registry+https://github.com/rust-lang/crates.io-index";
+    let package = |name: &str, version: &str, dependency: &str| {
+        format!(
+            "[[package]]\nname = \"{name}\"\nversion = \"{version}\"\nsource = \"{registry}\"\n\
+             dependencies = [{dependency}]\n\n"
+        )
+    };
+    let lockfile = format!(
+        "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n\
+         dependencies = [\"ephor-clean-fixture\", \"ephor-wrapper-fixture\"]\n\n{}{}{}",
+        package("ephor-clean-fixture", "1.0.0", ""),
+        package("ephor-wrapper-fixture", "1.0.0", "\"regex\""),
+        package("regex", "1.5.4", ""),
+    );
+    fs::write(project.0.join("Cargo.lock"), lockfile).expect("write Cargo.lock");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ephor"))
+        .args(["deps", "--vulnerable"])
+        .arg(&project.0)
+        .output()
+        .expect("run ephor");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    let text = stdout(&output);
+    let lines: Vec<&str> = text.lines().skip(1).collect();
+    assert_eq!(
+        lines[..2],
+        ["app@0.1.0 (workspace)", "└── ephor-wrapper-fixture@1.0.0"],
+        "{text}"
+    );
+    assert!(
+        lines[2].starts_with("    └── regex@1.5.4 VULNERABLE: "),
+        "{text}"
+    );
+    assert_eq!(lines.len(), 3, "{text}");
 }
 
 #[test]

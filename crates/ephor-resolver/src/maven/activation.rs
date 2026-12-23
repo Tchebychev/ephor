@@ -1,15 +1,19 @@
 //! Adapts POM profile activations to what can be known without running Java, and reports
 //! the ones that depend on this machine.
 
+use std::path::{Component, Path};
+
 use rv_maven_model::{ActivationContext, Dependency, Pom, Profile};
 
 use super::host::{self, Host};
 use crate::documents::Warnings;
+use crate::local;
 
 pub(crate) fn prepare(
     pom: &mut Pom,
     context: &ActivationContext,
     host: &Host,
+    boundary: &Path,
     label: &str,
     warnings: &Warnings,
 ) {
@@ -64,13 +68,66 @@ pub(crate) fn prepare(
                 }
             }
         }
-        if let (Some(file), Some(home)) = (&mut activation.file, &host.user_home) {
-            let home = home.to_string_lossy();
-            for path in [&mut file.exists, &mut file.missing].into_iter().flatten() {
-                *path = path.replace("${user.home}", &home);
+        if let Some(file) = &mut activation.file {
+            let inside = [&file.exists, &file.missing]
+                .into_iter()
+                .flatten()
+                .filter(|path| !path.is_empty())
+                .all(|path| {
+                    context
+                        .base_dir
+                        .as_deref()
+                        .is_some_and(|base| in_project(path, base, boundary))
+                });
+            if !inside {
+                // An empty condition never holds; `activeByDefault` still applies.
+                file.exists = None;
+                file.missing = None;
+                if affects {
+                    warnings.group(
+                        "`<file>` conditions testing paths outside the project were ignored"
+                            .to_string(),
+                        format!("`{id}` of {label}"),
+                    );
+                }
             }
         }
     }
+}
+
+/// Whether a `<file>` condition path stays in the analyzed project: testing any other path
+/// would probe the machine running the analysis.
+fn in_project(path: &str, base_dir: &Path, boundary: &Path) -> bool {
+    let (directory, rest) = [
+        ("${basedir}", base_dir),
+        ("${project.basedir}", base_dir),
+        ("${project.rootDirectory}", boundary),
+        ("${maven.multiModuleProjectDirectory}", boundary),
+    ]
+    .into_iter()
+    .find_map(|(prefix, directory)| {
+        let rest = path.strip_prefix(prefix)?;
+        Some((directory, rest.trim_start_matches(['/', '\\'])))
+    })
+    .unwrap_or((base_dir, path));
+    let mut leading = true;
+    for component in Path::new(rest).components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => return false,
+            // `..` after a directory may resolve through a link.
+            Component::ParentDir if !leading => return false,
+            Component::Normal(_) => leading = false,
+            _ => {}
+        }
+    }
+    if rest.contains("${") {
+        return false;
+    }
+    let path = local::lexical(&directory.join(rest));
+    // Links are followed from the deepest existing directory.
+    path.ancestors()
+        .find(|ancestor| ancestor.symlink_metadata().is_ok())
+        .is_some_and(|ancestor| local::within(ancestor, boundary))
 }
 
 fn texts(dependency: &Dependency) -> impl Iterator<Item = String> + '_ {
@@ -99,4 +156,28 @@ fn affects_resolution(profile: &Profile, referencing: &[String]) -> bool {
             let reference = format!("${{{key}}}");
             referencing.iter().any(|text| text.contains(&reference))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_conditions_only_test_the_analyzed_project() {
+        let project = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .expect("crate directory");
+        let module = host::plain(&project.join("tests"));
+        for (path, inside) in [
+            ("marker.txt", true),
+            ("${basedir}/marker.txt", true),
+            ("../Cargo.toml", true),
+            ("../../outside", false),
+            ("dir/../../outside", false),
+            ("${user.home}/.m2/settings.xml", false),
+            ("/etc/passwd", false),
+        ] {
+            assert_eq!(in_project(path, &module, &project), inside, "{path}");
+        }
+    }
 }

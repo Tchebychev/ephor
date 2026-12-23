@@ -6,10 +6,6 @@ use crate::files::{ParseError, Result, MAX_PACKAGES};
 use crate::model::Draft;
 use crate::Manifest;
 
-fn is_test_configuration(configuration: &str) -> bool {
-    configuration.starts_with("test") || configuration.contains("Test")
-}
-
 /// `rootProject.name = "…"` of a settings script, when written literally.
 fn root_project_name(settings: &str) -> Option<String> {
     settings.lines().find_map(|line| {
@@ -57,17 +53,8 @@ pub(crate) fn parse(manifest: &mut Manifest<'_>) -> Result<Draft> {
         let [group, artifact, version] = module.split(':').collect::<Vec<_>>()[..] else {
             return Err(invalid);
         };
-        let mut configurations = configurations
-            .split(',')
-            .filter(|c| !c.is_empty())
-            .peekable();
-        let test_only =
-            configurations.peek().is_some() && configurations.all(is_test_configuration);
-        let scope = if test_only {
-            DependencyScope::Test
-        } else {
-            DependencyScope::Compile
-        };
+        let configurations = configurations.split(',').filter(|c| !c.is_empty());
+        let scope = DependencyScope::of_gradle_configurations(configurations);
         draft.add(DependencyPackage::new(format!("{group}:{artifact}"), version).with_scope(scope));
         if draft.packages.len() > MAX_PACKAGES {
             return Err(ParseError::TooManyPackages);

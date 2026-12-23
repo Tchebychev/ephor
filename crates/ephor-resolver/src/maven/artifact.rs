@@ -22,6 +22,8 @@ pub(crate) struct Artifact {
     pub version: String,
     pub extension: String,
     pub classifier: String,
+    /// Declared type (`jar`, `pom`, `test-jar`…), which `dependency:tree` shows.
+    pub type_: String,
     /// war, ear, rar and par bundle their dependencies, which are not followed.
     pub includes_dependencies: bool,
     /// A `system` artifact has a local file and no POM.
@@ -92,6 +94,7 @@ impl Dep {
                 version: dependency.version.clone().unwrap_or_default(),
                 extension: handler.extension(type_).to_string(),
                 classifier: classifier.to_string(),
+                type_: type_.to_string(),
                 includes_dependencies: handler.includes_dependencies,
                 system_path: dependency
                     .system_path

@@ -2331,6 +2331,8 @@ export interface components {
             registry_host?: string | null;
             /** @description `compile` when omitted. */
             scope?: string | null;
+            /** @description Maven artifact type when it is not `jar`. */
+            type?: string | null;
             /** @description Present and `true` when the package was never checked for vulnerabilities. */
             unanalyzed?: boolean | null;
             version: string;
@@ -7032,7 +7034,7 @@ export interface operations {
                 /** @description Branch short name. */
                 branch?: string;
                 /** @description Full reference (`refs/heads/...` or `refs/tags/...`). */
-                git_ref?: string;
+                ref?: string;
             };
             header?: never;
             path: {

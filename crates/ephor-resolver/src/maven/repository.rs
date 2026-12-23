@@ -9,7 +9,7 @@ use url::Url;
 
 use crate::documents::{Document, Documents, Warnings, MAX_DOCUMENT_BYTES};
 use crate::local::{self, within};
-use crate::{Credential, MavenSettings};
+use crate::{Credential, MavenMirror, MavenSettings};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Repo {
@@ -22,14 +22,6 @@ pub(crate) struct Repo {
 }
 
 pub(crate) type Repos = Arc<Vec<Arc<Repo>>>;
-
-#[derive(Debug)]
-struct Mirror {
-    id: String,
-    url: String,
-    pattern: String,
-    credential: Option<Credential>,
-}
 
 /// Who declared a repository.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,38 +40,20 @@ pub(crate) struct RepoConfig {
     first: Vec<Arc<Repo>>,
     /// The super POM's `central`: searched after POM repositories, which may replace it.
     central: Vec<Arc<Repo>>,
-    mirrors: Vec<Mirror>,
+    mirrors: Vec<MavenMirror>,
     servers: BTreeMap<String, Credential>,
     pub properties: BTreeMap<String, String>,
 }
 
 impl RepoConfig {
     pub fn new(settings: &MavenSettings, warnings: &Warnings) -> Self {
-        let mut config = Self::default();
-        let mut configured = Vec::new();
+        let mut config = Self {
+            mirrors: settings.mirrors.clone(),
+            servers: settings.servers.clone(),
+            properties: settings.properties.clone(),
+            ..Self::default()
+        };
         for repository in &settings.repositories {
-            if let Some(name) = repository.property_name() {
-                config
-                    .properties
-                    .insert(name.to_string(), repository.url.clone());
-            } else if let Some((pattern, id)) = repository.mirror_parts() {
-                config.mirrors.push(Mirror {
-                    id: id.to_string(),
-                    url: repository.url.clone(),
-                    pattern: pattern.to_string(),
-                    credential: repository.credential.clone(),
-                });
-            } else if repository.url.is_empty() {
-                if let Some(credential) = &repository.credential {
-                    config
-                        .servers
-                        .insert(repository.id.clone(), credential.clone());
-                }
-            } else {
-                configured.push(repository);
-            }
-        }
-        for repository in configured {
             let is_central = repository.id == "central"
                 && url_host(&repository.url).is_some_and(|host| {
                     ephor_core::dependencies::Ecosystem::Maven
@@ -241,14 +215,14 @@ impl RepoConfig {
         }
     }
 
-    fn mirror_for(&self, id: &str, url: &Url) -> Option<&Mirror> {
+    fn mirror_for(&self, id: &str, url: &Url) -> Option<&MavenMirror> {
         self.mirrors
             .iter()
-            .find(|mirror| mirror.pattern == id)
+            .find(|mirror| mirror.mirror_of == id)
             .or_else(|| {
                 self.mirrors
                     .iter()
-                    .find(|mirror| mirror_matches(&mirror.pattern, id, url))
+                    .find(|mirror| mirror_matches(&mirror.mirror_of, id, url))
             })
     }
 

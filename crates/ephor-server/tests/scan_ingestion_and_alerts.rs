@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use ephor_core::dependencies::{
-    DependencyGraphBuilder, DependencyPackage, Ecosystem, PackageOrigin,
+    DependencyGraphBuilder, DependencyPackage, Ecosystem, GraphCompleteness, PackageOrigin,
+    REGISTRY_RESOLUTION_KEY,
 };
 use ephor_core::model::{
     EngineOutcome, EngineStatus, Finding, Location, Pillar, Remediation, ScanReport, ScanSummary,
@@ -3330,7 +3331,7 @@ async fn project_dependencies_keep_the_latest_full_sca_graph_of_each_tracked_bra
     )
     .await;
     wait_for_scan_terminal(&client, base, &token, &scan_id).await;
-    let updated = get("?git_ref=refs/heads/main").await;
+    let updated = get("?ref=refs/heads/main").await;
     assert_eq!(updated["commit_sha"], "dep-005");
     assert_eq!(updated["graphs"][0]["packages"][2]["version"], "5.0.0");
 
@@ -3339,6 +3340,134 @@ async fn project_dependencies_keep_the_latest_full_sca_graph_of_each_tracked_bra
 
     let anonymous = client.get(&url).send().await.expect("anonymous request");
     assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+    // Members of another organization never see the graphs.
+    for (path, body) in [
+        (
+            "organizations",
+            json!({ "slug": "other-org", "name": "Other Org" }),
+        ),
+        (
+            "organizations/other-org/users",
+            json!({
+                "email": "outsider@acme.test",
+                "display_name": "Outsider",
+                "password": "Outsider-Passw0rd!",
+                "role": "admin",
+            }),
+        ),
+    ] {
+        let created = client
+            .post(format!("{base}/api/v1/{path}"))
+            .header(COOKIE, &admin.cookie)
+            .header(ORIGIN, base)
+            .header("X-CSRF-Token", &admin.csrf)
+            .json(&body)
+            .send()
+            .await
+            .expect("create");
+        assert_eq!(created.status(), StatusCode::CREATED, "{path}");
+    }
+    let outsider = login_as(&client, base, "outsider@acme.test", "Outsider-Passw0rd!").await;
+    let refused = client
+        .get(&url)
+        .header(COOKIE, &outsider.cookie)
+        .send()
+        .await
+        .expect("outsider request");
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+    server.shutdown().await;
+}
+
+/// Maven report where `log4j` is only visible through registry resolution.
+fn maven_report(completeness: GraphCompleteness, with_log4j: bool) -> ScanReport {
+    let log4j = "org.apache.logging.log4j:log4j-core";
+    let mut builder = DependencyGraphBuilder::new("pom.xml", Ecosystem::Maven);
+    let root = builder.add_package(DependencyPackage::new("com.example:app", "1.0.0"));
+    let direct = builder.add_package(DependencyPackage::new("com.example:web", "1.0.0"));
+    builder.add_root(root);
+    builder.add_edge(root, direct);
+    let mut report = dependency_report("1.0.0", EngineStatus::Succeeded);
+    report.findings.clear();
+    if with_log4j {
+        let transitive = builder.add_package(DependencyPackage::new(log4j, "2.14.1"));
+        builder.add_edge(direct, transitive);
+        let mut finding = make_finding(
+            Pillar::Sca,
+            "GHSA-jfh8-c2jp-5v3q",
+            "pom.xml",
+            1,
+            Severity::Critical,
+            &"e".repeat(64),
+            "osv-scanner",
+            Some("2.17.1"),
+        );
+        finding.metadata = BTreeMap::from([
+            ("ecosystem".to_string(), "Maven".to_string()),
+            ("package".to_string(), log4j.to_string()),
+            ("version".to_string(), "2.14.1".to_string()),
+            (REGISTRY_RESOLUTION_KEY.to_string(), "true".to_string()),
+        ]);
+        report.findings.push(finding);
+    }
+    builder.degrade(completeness);
+    report.dependency_graphs = Some(vec![builder.finish()]);
+    report
+}
+
+#[tokio::test]
+async fn registry_resolved_alerts_are_only_fixed_when_their_absence_is_proven() {
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        run_worker: true,
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login_as(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+    create_project(&client, base, &admin, "mvn-app", "Maven App").await;
+    let token = create_token(&client, base, &admin, "ci-mvn", Some("mvn-app")).await;
+
+    let mut without_graphs = maven_report(GraphCompleteness::Flat, false);
+    without_graphs.dependency_graphs = None;
+    let uploads = [
+        (
+            "mvn-001",
+            maven_report(GraphCompleteness::Complete, true),
+            "open",
+        ),
+        (
+            "mvn-002",
+            maven_report(GraphCompleteness::Flat, false),
+            "open",
+        ),
+        ("mvn-003", without_graphs, "open"),
+        (
+            "mvn-004",
+            maven_report(GraphCompleteness::Complete, false),
+            "fixed",
+        ),
+    ];
+    for (commit, report, expected) in uploads {
+        let report = serde_json::to_value(report).expect("json");
+        let scan_id = upload_json_scan(
+            &client, base, "mvn-app", &token, commit, "main", "full", None, None, commit, &report,
+        )
+        .await;
+        wait_for_scan_terminal(&client, base, &token, &scan_id).await;
+        let presence: String = sqlx::query_scalar("SELECT presence FROM alerts")
+            .fetch_one(server.pool())
+            .await
+            .expect("alert");
+        assert_eq!(presence, expected, "{commit}");
+    }
 
     server.shutdown().await;
 }

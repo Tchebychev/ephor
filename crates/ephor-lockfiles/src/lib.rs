@@ -30,8 +30,9 @@ use crate::files::{ParseError, Result, Sandbox};
 pub struct Collected {
     pub graphs: Vec<DependencyGraph>,
     pub warnings: Vec<String>,
-    /// Manifests read although `.gitignore` lists them: the SCA engine skips those.
-    pub ignored: BTreeSet<String>,
+    /// Manifests the SCA engine does not read: `.gitignore` lists them, or it does not know
+    /// their name.
+    pub unread: BTreeSet<String>,
 }
 
 /// Reads every supported lockfile and manifest under `target`, honoring `.gitignore` and
@@ -64,8 +65,12 @@ pub fn collect(target: &Path, excludes: &ExcludeMatcher) -> Collected {
         // A parser panicking on hostile input must not take the whole scan down.
         match catch_unwind(AssertUnwindSafe(|| parse(&file, &mut manifest))) {
             Ok(Ok(graph)) => {
-                if file.ignored {
-                    collected.ignored.insert(graph.manifest.clone());
+                // Only the default NuGet lockfile name is known to the SCA engine.
+                if file.ignored
+                    || (file.format == Format::NuGet
+                        && !file.relative.ends_with("packages.lock.json"))
+                {
+                    collected.unread.insert(graph.manifest.clone());
                 }
                 collected.graphs.push(graph);
             }

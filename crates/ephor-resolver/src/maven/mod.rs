@@ -4,6 +4,8 @@ mod activation;
 mod artifact;
 mod collect;
 mod conflict;
+#[cfg(test)]
+mod effective_tests;
 mod host;
 mod model;
 pub(crate) mod repository;
@@ -452,6 +454,7 @@ pub(crate) fn resolve(
         version: model.version.clone(),
         extension: handler.extension(&model.packaging).to_string(),
         classifier: handler.classifier.to_string(),
+        type_: model.packaging.clone(),
         includes_dependencies: handler.includes_dependencies,
         system_path: false,
     };
@@ -500,6 +503,8 @@ fn build_graph(manifest: &str, tree: &Tree) -> DependencyGraph {
                 );
         package.classifier = Some(node.artifact.classifier.clone())
             .filter(|c| !c.is_empty() && node.dependency.is_some());
+        package.package_type =
+            Some(node.artifact.type_.clone()).filter(|t| !t.is_empty() && t != "jar");
         package.problem.clone_from(&node.provenance.problem);
         if package.problem.is_some() {
             builder.degrade(GraphCompleteness::Partial);

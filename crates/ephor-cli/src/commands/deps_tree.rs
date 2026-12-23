@@ -1,5 +1,6 @@
 //! Text rendering of dependency graphs, in the style of `cargo tree`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -8,6 +9,19 @@ use ephor_core::dependencies::{
 };
 
 use crate::commands::deps::Vulnerability;
+
+/// Names and messages come from the analyzed files: control characters and bidirectional
+/// overrides could forge terminal output.
+pub fn printable(text: &str) -> Cow<'_, str> {
+    let unsafe_char = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    if !text.contains(unsafe_char) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(text.replace(unsafe_char, "\u{fffd}"))
+}
 
 /// Vulnerabilities of the packages of one graph.
 pub struct PackageNotes<'a>(BTreeMap<usize, Vec<&'a Vulnerability>>);
@@ -94,7 +108,7 @@ fn header(out: &mut String, graph: &DependencyGraph) {
     let _ = write!(
         out,
         "{} ({}, {} packages)",
-        graph.manifest,
+        printable(&graph.manifest),
         graph.ecosystem.osv_name(),
         graph.packages.len()
     );
@@ -187,7 +201,7 @@ impl<'a> Printer<'a> {
             } else {
                 ""
             };
-            let _ = writeln!(out, "{line}{}{mark}", self.label(node));
+            let _ = writeln!(out, "{line}{}{mark}", printable(&self.label(node)));
             if !mark.is_empty() || next.is_empty() || self.depth.is_some_and(|max| level >= max) {
                 continue;
             }
@@ -209,8 +223,12 @@ impl<'a> Printer<'a> {
     fn label(&self, index: usize) -> String {
         let package = &self.graph.packages[index];
         let mut label = package.label();
-        if let Some(classifier) = &package.classifier {
-            let _ = write!(label, " ({classifier})");
+        let qualifiers: Vec<&str> = [&package.package_type, &package.classifier]
+            .into_iter()
+            .filter_map(Option::as_deref)
+            .collect();
+        if !qualifiers.is_empty() {
+            let _ = write!(label, " ({})", qualifiers.join(", "));
         }
         let host = package.registry_host.as_deref().unwrap_or("unknown host");
         match package.origin {

@@ -174,7 +174,7 @@ pub(crate) fn parse(manifest: &mut Manifest<'_>) -> Result<Draft> {
         } else {
             PackageOrigin::Unknown
         };
-        let (group, artifact, _, _) = key;
+        let (group, artifact, type_, _) = key;
         let mut package = DependencyPackage::new(
             format!("{group}:{artifact}"),
             version.clone().unwrap_or_default(),
@@ -183,6 +183,7 @@ pub(crate) fn parse(manifest: &mut Manifest<'_>) -> Result<Draft> {
         package.classifier = dependency
             .effective_classifier()
             .map(|c| model.expand_or_keep(c));
+        package.package_type = Some(type_).filter(|t| t != "jar");
         package.problem = version.is_none().then(|| UNRESOLVED.to_owned());
         let index = draft.add(package);
         draft.link(root, index, scope);

@@ -71,24 +71,6 @@ fn usage(configuration: &str) -> Usage {
     }
 }
 
-/// Where a configuration puts a module, when the offline parser did not tell.
-fn scope(configurations: &BTreeSet<String>) -> DependencyScope {
-    let is_test = |c: &str| c.starts_with("test") || c.contains("Test");
-    let main: Vec<&String> = configurations
-        .iter()
-        .filter(|c| c.ends_with("lasspath") && !is_test(c))
-        .collect();
-    let compile = main.iter().any(|c| usage(c) == Usage::Api);
-    let runtime = main.iter().any(|c| usage(c) == Usage::Runtime);
-    match (compile, runtime) {
-        (true, true) => DependencyScope::Compile,
-        (false, true) => DependencyScope::Runtime,
-        (true, false) => DependencyScope::Provided,
-        _ if configurations.iter().any(|c| is_test(c)) => DependencyScope::Test,
-        _ => DependencyScope::Build,
-    }
-}
-
 /// A dependency a module's metadata declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Declared {
@@ -427,31 +409,6 @@ fn configuration_edges(
         .collect()
 }
 
-/// `rootProject.name`, else the directory name.
-fn project_name(directory: &Path, boundary: &Path) -> String {
-    for file in ["settings.gradle", "settings.gradle.kts"] {
-        if let Document::Found(bytes) =
-            local::read_within(&directory.join(file), boundary, MAX_DOCUMENT_BYTES)
-        {
-            let text = String::from_utf8_lossy(&bytes);
-            let name = text.lines().find_map(|line| {
-                let value = line.trim().strip_prefix("rootProject.name")?.trim_start();
-                let value = value.strip_prefix('=')?.trim();
-                let quote = value.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
-                value[1..].split(quote).next().map(str::to_string)
-            });
-            if let Some(name) = name.filter(|n| !n.is_empty()) {
-                return name;
-            }
-        }
-    }
-    directory
-        .canonicalize()
-        .ok()
-        .and_then(|path| path.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| "project".to_string())
-}
-
 /// Android builds download from Google's repository, which the lockfile does not name.
 fn uses_google(directory: &Path, boundary: &Path) -> bool {
     directory
@@ -505,10 +462,14 @@ pub(crate) fn resolve(
     let edges = edges(&locked, &metadata);
 
     let mut builder = DependencyGraphBuilder::new(&graph.manifest, Ecosystem::Maven);
-    let root = builder.add_package(
-        DependencyPackage::new(project_name(&directory, &context.workspace.boundary), "")
-            .with_origin(PackageOrigin::Workspace, None),
-    );
+    // The offline parser named the project after `rootProject.name` or its directory.
+    let name = graph
+        .roots
+        .first()
+        .and_then(|&root| graph.packages.get(root))
+        .map_or_else(|| "project".to_string(), |package| package.name.clone());
+    let root = builder
+        .add_package(DependencyPackage::new(name, "").with_origin(PackageOrigin::Workspace, None));
     builder.add_root(root);
     let packages: Vec<usize> = locked
         .iter()
@@ -522,7 +483,11 @@ pub(crate) fn resolve(
                 .map(|p| p.scope);
             let mut package = DependencyPackage::new(name, &locked.version)
                 .with_origin(metadata.origin, metadata.registry_host.clone())
-                .with_scope(offline.unwrap_or_else(|| scope(&locked.configurations)));
+                .with_scope(offline.unwrap_or_else(|| {
+                    DependencyScope::of_gradle_configurations(
+                        locked.configurations.iter().map(String::as_str),
+                    )
+                }));
             package.problem.clone_from(&metadata.problem);
             if package.problem.is_some() {
                 builder.degrade(GraphCompleteness::Partial);
@@ -532,6 +497,13 @@ pub(crate) fn resolve(
         .collect();
     for module in without_parent(locked.len(), &edges) {
         builder.add_edge(root, packages[module]);
+    }
+    if !edges.is_empty() {
+        context.warnings.push(format!(
+            "{}: gradle.lockfile does not name the direct dependencies; a module another one \
+             requires is shown only below it",
+            graph.manifest
+        ));
     }
     for (parent, child) in edges {
         builder.add_edge(packages[parent], packages[child]);
@@ -616,9 +588,6 @@ mod tests {
         );
         assert_eq!(locked.len(), 1);
         assert_eq!(locked[0].configurations.len(), 2);
-        assert_eq!(scope(&locked[0].configurations), DependencyScope::Compile);
-        let test_only = BTreeSet::from(["testRuntimeClasspath".to_string()]);
-        assert_eq!(scope(&test_only), DependencyScope::Test);
     }
 
     #[test]

@@ -846,7 +846,7 @@ export const api = {
     project: string,
     gitRef: string | null,
   ): Promise<ProjectDependenciesResponse> {
-    const query = buildQuery({ git_ref: gitRef });
+    const query = buildQuery({ ref: gitRef });
     return apiRequest<ProjectDependenciesResponse>(
       `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/dependencies${query}`,
     );

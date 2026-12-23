@@ -3,19 +3,11 @@
 pub(crate) mod poetry;
 pub(crate) mod uv;
 
+use ephor_core::dependencies::Ecosystem;
+
 /// PEP 503 normalized project name.
 pub(crate) fn normalize(name: &str) -> String {
-    let mut normalized = String::with_capacity(name.len());
-    for c in name.trim().chars() {
-        if matches!(c, '-' | '_' | '.') {
-            if !normalized.ends_with('-') {
-                normalized.push('-');
-            }
-        } else {
-            normalized.push(c.to_ascii_lowercase());
-        }
-    }
-    normalized
+    Ecosystem::PyPi.normalized_name(name.trim())
 }
 
 /// Project name of a PEP 508 requirement such as `requests[socks]>=2`.

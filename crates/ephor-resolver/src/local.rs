@@ -28,7 +28,7 @@ pub(crate) fn within(path: &Path, boundary: &Path) -> bool {
 }
 
 /// `path` without `.` and `..` components, for paths that may not exist.
-fn lexical(path: &Path) -> PathBuf {
+pub(crate) fn lexical(path: &Path) -> PathBuf {
     let mut normal = PathBuf::new();
     for component in path.components() {
         match component {

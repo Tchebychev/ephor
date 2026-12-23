@@ -455,7 +455,7 @@ async fn check_connection(
     row: &RegistryRow,
 ) -> RegistryTestResponse {
     let failed = |message: String| RegistryTestResponse { ok: false, message };
-    let probe = if row.ecosystem == "go" {
+    let probe = if row.ecosystem == RegistryEcosystem::Go {
         "golang.org/x/text/@v/list"
     } else {
         "org/apache/maven/apache-maven/maven-metadata.xml"

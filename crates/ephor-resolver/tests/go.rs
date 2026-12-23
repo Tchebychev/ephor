@@ -59,7 +59,7 @@ fn edges(graph: &DependencyGraph) -> Edges {
 }
 
 /// `go mod graph` restricted to the selected versions, with replacements applied and the main
-/// module linked to its direct requirements and to the indirect ones no other module requires.
+/// module linked to its direct requirements only.
 fn expected_edges() -> Edges {
     let text = std::fs::read_to_string(fixtures("go/go-mod-graph.txt")).expect("golden");
     let lines: Vec<(&str, &str)> = text
@@ -81,7 +81,6 @@ fn expected_edges() -> Edges {
         }
     };
     let mut edges = Edges::new();
-    let mut required = BTreeSet::new();
     for (from, to) in &lines {
         if *from == main {
             continue;
@@ -90,7 +89,6 @@ fn expected_edges() -> Edges {
         let (to, _) = to.split_once('@').expect("versioned");
         if selected.get(from) == Some(&version) {
             edges.insert((name(from), name(to)));
-            required.insert(to.to_string());
         }
     }
     let direct = [
@@ -100,10 +98,8 @@ fn expected_edges() -> Edges {
         "example.test/e",
         "example.test/f",
     ];
-    for module in selected.keys() {
-        if direct.contains(module) || !required.contains(*module) {
-            edges.insert((format!("{main}@"), name(module)));
-        }
+    for module in direct {
+        edges.insert((format!("{main}@"), name(module)));
     }
     edges
 }
@@ -236,8 +232,8 @@ fn an_unreachable_proxy_leaves_problems_not_omissions() {
         .iter()
         .filter(|p| p.origin == PackageOrigin::Unknown)
         .all(|p| p.problem.is_some()));
-    // The direct ones, plus Upper/Case, c and g, which nothing reachable requires.
-    assert_eq!(graph.direct_dependencies().len(), 8);
+    // Indirect modules nothing reachable requires (Upper/Case, c, g) are not direct.
+    assert_eq!(graph.direct_dependencies().len(), 5);
 }
 
 #[test]

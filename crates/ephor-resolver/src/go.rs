@@ -1,7 +1,7 @@
 //! Go module graphs: the versions the main `go.mod` selects, linked through each module's
 //! `.mod` file fetched from a module proxy.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ephor_core::dependencies::{
@@ -413,71 +413,21 @@ pub(crate) fn resolve(
         );
     }
 
-    let mut children: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     for (index, requires, _) in selected.values() {
         for required in requires {
             if let Some(&(child, _, _)) = selected.get(required.as_str()) {
                 builder.add_edge(*index, child);
-                children.entry(*index).or_default().insert(child);
             }
         }
     }
-    let direct: Vec<usize> = selected
-        .values()
-        .filter(|(_, _, indirect)| !indirect)
-        .map(|(index, _, _)| *index)
-        .collect();
-    let all: Vec<usize> = selected.values().map(|(index, _, _)| *index).collect();
-    for child in link_orphans(&direct, &all, &children) {
-        builder.add_edge(root, child);
+    // Only direct modules hang from the main module: an `// indirect` one that no other module
+    // requires has an unknown parent, linking it would present it as a direct dependency.
+    for (index, _, indirect) in selected.values() {
+        if !indirect {
+            builder.add_edge(root, *index);
+        }
     }
     Ok(builder.finish())
-}
-
-/// The direct modules plus the fewest others needed to reach every module from the root.
-fn link_orphans(
-    direct: &[usize],
-    all: &[usize],
-    children: &BTreeMap<usize, BTreeSet<usize>>,
-) -> Vec<usize> {
-    let mut linked = direct.to_vec();
-    let mut reached = BTreeSet::new();
-    let reach = |start: usize, reached: &mut BTreeSet<usize>| {
-        let mut queue = VecDeque::from([start]);
-        reached.insert(start);
-        while let Some(node) = queue.pop_front() {
-            for &child in children.get(&node).into_iter().flatten() {
-                if reached.insert(child) {
-                    queue.push_back(child);
-                }
-            }
-        }
-    };
-    for &module in direct {
-        reach(module, &mut reached);
-    }
-    let orphans: Vec<usize> = all
-        .iter()
-        .copied()
-        .filter(|module| !reached.contains(module))
-        .collect();
-    let has_orphan_parent = |module: usize| {
-        orphans
-            .iter()
-            .any(|parent| children.get(parent).is_some_and(|c| c.contains(&module)))
-    };
-    let (tops, rest): (Vec<usize>, Vec<usize>) = orphans
-        .iter()
-        .copied()
-        .partition(|&module| !has_orphan_parent(module));
-    // Tops first; the rest only when a cycle keeps them unreachable.
-    for module in tops.into_iter().chain(rest) {
-        if !reached.contains(&module) {
-            linked.push(module);
-            reach(module, &mut reached);
-        }
-    }
-    linked
 }
 
 #[cfg(test)]
@@ -535,16 +485,5 @@ mod tests {
         ] {
             assert_eq!(matches_patterns(&patterns, module), private, "{module}");
         }
-    }
-
-    #[test]
-    fn orphans_are_linked_from_the_top() {
-        // 1 is direct; 2 -> 3 is unreachable; 4 <-> 5 is an unreachable cycle.
-        let children = BTreeMap::from([
-            (2, BTreeSet::from([3])),
-            (4, BTreeSet::from([5])),
-            (5, BTreeSet::from([4])),
-        ]);
-        assert_eq!(link_orphans(&[1], &[1, 2, 3, 4, 5], &children), [1, 2, 4]);
     }
 }

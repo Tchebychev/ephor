@@ -101,7 +101,11 @@ export function RegistriesTab({ organization }: AdminTabProps) {
   const testMutation = useMutation({
     mutationFn: (registry: RegistryResponse) => api.testRegistry(organization.slug, registry.id),
     onSuccess: (result, registry) =>
-      setFeedback({ kind: result.ok ? "ok" : "err", text: `${registry.name} : ${result.message}` }),
+      setFeedback(
+        result.ok
+          ? { kind: "ok", text: `${registry.name} : connexion réussie.` }
+          : { kind: "err", text: `${registry.name} : échec de la connexion (${result.message}).` },
+      ),
     onError: (error) =>
       setFeedback({ kind: "err", text: errorMessage(error, "Échec du test de connexion.") }),
   });

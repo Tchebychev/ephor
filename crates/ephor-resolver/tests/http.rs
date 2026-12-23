@@ -32,7 +32,7 @@ fn settings(url: &str, password: &str) -> ResolverSettings {
                     password: password.to_string(),
                 }),
             }],
-            profiles: Vec::new(),
+            ..MavenSettings::default()
         }),
         go: None,
     }

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ephor_core::config::Config;
-use ephor_core::dependencies::{mark_unanalyzed, DependencyGraph, Ecosystem};
+use ephor_core::dependencies::{locate_packages, mark_unanalyzed, DependencyGraph, Ecosystem};
 use ephor_core::model::Severity;
 use ephor_core::policy::ExitCode;
 use ephor_engines::sca::osv::{missing_databases, OsvAdapter};
@@ -11,7 +11,7 @@ use ephor_toolchain::resolver::ToolchainResolver;
 use serde::Serialize;
 
 use crate::args::{DepsArgs, DepsFormatArg};
-use crate::commands::deps_tree::{render_tree, render_why, PackageNotes};
+use crate::commands::deps_tree::{printable, render_tree, render_why, PackageNotes};
 use crate::commands::{collect_dependency_graphs, resolve_config_path, resolve_engine_paths};
 
 /// A vulnerability reported by the SCA engine for a package of a manifest.
@@ -116,7 +116,7 @@ pub fn run(args: &DepsArgs) -> ExitCode {
     }
 
     for warning in &warnings {
-        eprintln!("warning: {warning}");
+        eprintln!("warning: {}", printable(warning));
     }
     match args.format {
         DepsFormatArg::Json => {
@@ -195,9 +195,24 @@ fn scan_vulnerabilities(
     config: &Config,
     graphs: &mut [DependencyGraph],
 ) -> (Vec<Vulnerability>, VulnerabilityScan) {
-    let engine_paths = resolve_engine_paths(&ToolchainResolver::from_env());
-    let missing = missing_databases(engine_paths.osv_db_dir.as_deref(), graphs);
-    mark_unanalyzed(graphs, &BTreeSet::new(), &missing);
+    let resolver = ToolchainResolver::from_env();
+    let missing = missing_databases(Some(&resolver.osv_db_dir()), graphs);
+    let (vulnerabilities, scan) = match_vulnerabilities(config, &resolver, graphs, &missing);
+    let unchecked = if matches!(scan, VulnerabilityScan::Unavailable { .. }) {
+        graphs.iter().map(|graph| graph.ecosystem).collect()
+    } else {
+        missing
+    };
+    mark_unanalyzed(graphs, &BTreeSet::new(), &unchecked);
+    (vulnerabilities, scan)
+}
+
+fn match_vulnerabilities(
+    config: &Config,
+    resolver: &ToolchainResolver,
+    graphs: &[DependencyGraph],
+    missing: &BTreeSet<Ecosystem>,
+) -> (Vec<Vulnerability>, VulnerabilityScan) {
     if config.engines.sca.provider != "osv" {
         let reason = "the SCA engine is disabled in ephor.toml".to_string();
         return (Vec::new(), VulnerabilityScan::Unavailable { reason });
@@ -208,6 +223,7 @@ fn scan_vulnerabilities(
         .filter(|graph| !missing.contains(&graph.ecosystem))
         .cloned()
         .collect();
+    let engine_paths = resolve_engine_paths(resolver);
     let adapter = OsvAdapter::new(engine_paths.osv_scanner, engine_paths.osv_db_dir);
     let findings = match adapter.match_packages(&checkable) {
         Ok(findings) => findings,
@@ -254,14 +270,15 @@ fn locate(graphs: &[DependencyGraph], vulnerabilities: &mut Vec<Vulnerability>) 
     let mut unlocated = 0;
     let mut seen = BTreeSet::new();
     vulnerabilities.retain_mut(|vulnerability| {
-        let ecosystem = Ecosystem::from_osv_name(&vulnerability.ecosystem);
-        let graph = graphs.iter().position(|graph| {
-            graph.manifest == vulnerability.manifest && Some(graph.ecosystem) == ecosystem
-        });
-        if let Some(index) = graph {
-            vulnerability.graph = index;
-            vulnerability.packages =
-                graphs[index].find_packages(&vulnerability.package, Some(&vulnerability.version));
+        if let Some((graph, packages)) = locate_packages(
+            graphs,
+            &vulnerability.manifest,
+            &vulnerability.ecosystem,
+            &vulnerability.package,
+            &vulnerability.version,
+        ) {
+            vulnerability.graph = graph;
+            vulnerability.packages = packages;
         }
         if vulnerability.packages.is_empty() {
             unlocated += 1;

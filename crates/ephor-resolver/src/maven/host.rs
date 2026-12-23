@@ -25,7 +25,6 @@ pub(crate) struct Host {
     java_vendor: Option<String>,
     openj9: bool,
     os_version: Option<String>,
-    pub user_home: Option<PathBuf>,
     /// The `os-maven-plugin` extension sets `os.detected.*`.
     pub os_maven_plugin: bool,
 }
@@ -40,7 +39,6 @@ impl Host {
             java_vendor: release.implementor.filter(|v| v != "N/A"),
             openj9: release.openj9,
             os_version: os_version(),
-            user_home: crate::config::home_dir(),
             os_maven_plugin: false,
         }
     }

@@ -147,14 +147,15 @@ impl Registries {
         })
     }
 
-    /// Origin of a registry package: the configured registry, else the public one.
+    /// Origin of a registry package: the configured registry, else unknown, as these lockfiles
+    /// do not record where it came from.
     pub(crate) fn origin(&self, name: &str) -> (PackageOrigin, Option<String>) {
         let scoped = name
             .split_once('/')
             .and_then(|(scope, _)| self.scopes.get(scope));
         match scoped.or(self.default.as_ref()) {
             Some(url) => registry_origin(Ecosystem::Npm, url),
-            None => (PackageOrigin::Public, None),
+            None => (PackageOrigin::Unknown, None),
         }
     }
 }

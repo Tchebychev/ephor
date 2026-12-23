@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use url::Url;
 
-use crate::{Credential, GoProxy, GoSettings, MavenRepository, MavenSettings, ResolverSettings};
+use crate::{
+    Credential, GoProxy, GoSettings, MavenMirror, MavenRepository, MavenSettings, ResolverSettings,
+};
 
 const CENTRAL_URL: &str = "https://repo.maven.apache.org/maven2";
 const DEFAULT_GOPROXY: &str = "https://proxy.golang.org,direct";
@@ -163,7 +165,7 @@ impl Environment<'_> {
             .collect()
     }
 
-    fn netrc(&self) -> Vec<(Option<String>, Credential)> {
+    fn netrc(&self) -> Vec<(String, Credential)> {
         let path = self.var("NETRC").map(PathBuf::from).or_else(|| {
             let home = self.home.as_ref()?;
             let names: &[&str] = if cfg!(windows) {
@@ -182,29 +184,29 @@ impl Environment<'_> {
     }
 }
 
-/// `(machine, credential)` entries; `None` for `default`.
-fn parse_netrc(text: &str) -> Vec<(Option<String>, Credential)> {
+/// `(machine, credential)` entries. Like Go, `default` is ignored: it would send its
+/// credentials to public proxies.
+fn parse_netrc(text: &str) -> Vec<(String, Credential)> {
     let mut entries = Vec::new();
-    let mut machine: Option<Option<String>> = None;
+    let mut machine: Option<String> = None;
     let mut login = String::new();
     let mut password = String::new();
     let mut in_macro = false;
-    let mut flush =
-        |machine: &mut Option<Option<String>>, login: &mut String, password: &mut String| {
-            if let Some(machine) = machine.take() {
-                if !login.is_empty() || !password.is_empty() {
-                    entries.push((
-                        machine,
-                        Credential {
-                            username: std::mem::take(login),
-                            password: std::mem::take(password),
-                        },
-                    ));
-                }
+    let mut flush = |machine: &mut Option<String>, login: &mut String, password: &mut String| {
+        if let Some(machine) = machine.take() {
+            if !login.is_empty() || !password.is_empty() {
+                entries.push((
+                    machine,
+                    Credential {
+                        username: std::mem::take(login),
+                        password: std::mem::take(password),
+                    },
+                ));
             }
-            login.clear();
-            password.clear();
-        };
+        }
+        login.clear();
+        password.clear();
+    };
     for line in text.lines() {
         if in_macro {
             in_macro = !line.trim().is_empty();
@@ -215,12 +217,9 @@ fn parse_netrc(text: &str) -> Vec<(Option<String>, Credential)> {
             match token {
                 "machine" => {
                     flush(&mut machine, &mut login, &mut password);
-                    machine = tokens.next().map(|host| Some(host.to_string()));
+                    machine = tokens.next().map(str::to_string);
                 }
-                "default" => {
-                    flush(&mut machine, &mut login, &mut password);
-                    machine = Some(None);
-                }
+                "default" => flush(&mut machine, &mut login, &mut password),
                 "login" => login = tokens.next().unwrap_or_default().to_string(),
                 "password" => password = tokens.next().unwrap_or_default().to_string(),
                 "account" => {
@@ -241,7 +240,7 @@ fn parse_netrc(text: &str) -> Vec<(Option<String>, Credential)> {
 /// The proxies of a `GOPROXY` list, up to the first `direct` or `off`.
 fn parse_goproxy(
     list: &str,
-    netrc: &[(Option<String>, Credential)],
+    netrc: &[(String, Credential)],
     warnings: &mut Vec<String>,
 ) -> Vec<GoProxy> {
     let mut proxies = Vec::new();
@@ -284,11 +283,8 @@ fn parse_goproxy(
             netrc
                 .iter()
                 .find(|(machine, _)| {
-                    machine
-                        .as_deref()
-                        .is_some_and(|m| Some(m) == with_port.as_deref() || m == host)
+                    Some(machine.as_str()) == with_port.as_deref() || machine == host
                 })
-                .or_else(|| netrc.iter().find(|(machine, _)| machine.is_none()))
                 .map(|(_, credential)| credential.clone())
         });
         proxies.push(GoProxy {
@@ -330,6 +326,8 @@ struct Mirror {
 struct SettingsProfile {
     id: String,
     active_by_default: bool,
+    /// Activated by the JDK, OS, a property or a file, which are not evaluated.
+    conditional: bool,
     repositories: Vec<(String, String)>,
     properties: Vec<(String, String)>,
 }
@@ -399,6 +397,11 @@ impl Settings {
                 },
                 active_by_default: activation
                     .is_some_and(|a| text_of(a, "activeByDefault") == "true"),
+                conditional: activation.is_some_and(|a| {
+                    ["jdk", "os", "property", "file"]
+                        .iter()
+                        .any(|condition| child(a, condition).is_some())
+                }),
                 repositories,
                 properties,
             });
@@ -467,6 +470,20 @@ impl Settings {
                 explicit(&p.id) || (p.active_by_default && !any_explicit && !deactivated(&p.id))
             })
             .collect();
+        for profile in &self.profiles {
+            let affects = !profile.repositories.is_empty() || !profile.properties.is_empty();
+            if profile.conditional
+                && affects
+                && !active.iter().any(|a| a.id == profile.id)
+                && !deactivated(&profile.id)
+            {
+                warnings.push(format!(
+                    "settings.xml profile `{}` is not active: its JDK, OS, property or file \
+                     activation is not evaluated; list it in <activeProfiles> to use it",
+                    profile.id
+                ));
+            }
+        }
 
         let credentials = self.credentials(warnings);
         let mut repositories = Vec::new();
@@ -488,29 +505,33 @@ impl Settings {
                 credential: credentials.get("central").cloned(),
             });
         }
-        for mirror in &self.mirrors {
-            let url = if mirror.blocked {
-                "blocked:"
-            } else {
-                &mirror.url
-            };
-            repositories.push(MavenRepository::mirror(
-                &mirror.id,
-                url,
-                &mirror.pattern,
-                credentials.get(mirror.id.as_str()).cloned(),
-            ));
-        }
-        for (id, credential) in &credentials {
-            repositories.push(MavenRepository::server(*id, credential.clone()));
-        }
-        for profile in &active {
-            for (name, value) in &profile.properties {
-                repositories.push(MavenRepository::property(name, value.clone()));
-            }
-        }
+        let mirrors = self
+            .mirrors
+            .iter()
+            .map(|mirror| MavenMirror {
+                id: mirror.id.clone(),
+                url: if mirror.blocked {
+                    "blocked:".to_string()
+                } else {
+                    mirror.url.clone()
+                },
+                mirror_of: mirror.pattern.clone(),
+                credential: credentials.get(mirror.id.as_str()).cloned(),
+            })
+            .collect();
+        let servers = credentials
+            .into_iter()
+            .map(|(id, credential)| (id.to_string(), credential))
+            .collect();
+        let properties = active
+            .iter()
+            .flat_map(|profile| profile.properties.iter().cloned())
+            .collect();
         MavenSettings {
             repositories,
+            mirrors,
+            servers,
+            properties,
             profiles: profiles.to_vec(),
         }
     }
@@ -605,10 +626,28 @@ mod tests {
                 expect("corp", "https://repo.corp.test/maven", Some("from-env")),
                 expect("extras", "https://extras.corp.test/maven", None),
                 expect("central", CENTRAL_URL, None),
-                expect("|mirror|external:http:*|http-mirror", "blocked:", None),
-                expect("corp", "", Some("from-env")),
-                expect("|property|corp.version", "7.1", None),
             ]
+        );
+        assert_eq!(
+            maven.mirrors,
+            [MavenMirror {
+                id: "http-mirror".to_string(),
+                url: "blocked:".to_string(),
+                mirror_of: "external:http:*".to_string(),
+                credential: None,
+            }]
+        );
+        assert_eq!(
+            maven
+                .servers
+                .iter()
+                .map(|(id, c)| (id.as_str(), c.password.as_str()))
+                .collect::<Vec<_>>(),
+            [("corp", "from-env")]
+        );
+        assert_eq!(
+            maven.properties,
+            BTreeMap::from([("corp.version".to_string(), "7.1".to_string())])
         );
         assert_eq!(maven.profiles, ["extra", "!off"]);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -644,6 +683,26 @@ mod tests {
         );
         // From the `go env -w` file.
         assert_eq!(go.no_proxy, ["*.corp.test", "github.com/acme/*"]);
+    }
+
+    #[test]
+    fn conditional_settings_profiles_are_never_dropped_silently() {
+        let settings = Settings::parse(
+            "<settings><profiles><profile><id>jdk</id><activation><jdk>17</jdk></activation>\
+             <properties><a>1</a></properties></profile></profiles></settings>",
+            str::to_string,
+        )
+        .expect("settings");
+        let mut warnings = Vec::new();
+        settings.into_maven(&[], &mut warnings);
+        assert!(warnings[0].contains("`jdk` is not active"), "{warnings:?}");
+    }
+
+    #[test]
+    fn netrc_default_entry_never_reaches_a_proxy() {
+        let netrc = parse_netrc("default login anyone password anything");
+        let proxies = parse_goproxy("https://proxy.golang.org", &netrc, &mut Vec::new());
+        assert!(proxies[0].credential.is_none());
     }
 
     #[test]

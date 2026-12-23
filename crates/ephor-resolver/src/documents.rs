@@ -98,11 +98,19 @@ struct WarningState {
 
 impl Warnings {
     pub fn new(settings: &ResolverSettings) -> Self {
-        let maven = settings
-            .maven
-            .iter()
-            .flat_map(|maven| &maven.repositories)
-            .filter_map(|repository| repository.credential.as_ref());
+        let maven = settings.maven.iter().flat_map(|maven| {
+            maven
+                .repositories
+                .iter()
+                .filter_map(|repository| repository.credential.as_ref())
+                .chain(
+                    maven
+                        .mirrors
+                        .iter()
+                        .filter_map(|mirror| mirror.credential.as_ref()),
+                )
+                .chain(maven.servers.values())
+        });
         let go = settings
             .go
             .iter()

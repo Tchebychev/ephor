@@ -3,6 +3,7 @@
 //! Every network access goes through [`Fetcher`], so callers decide the transport and its
 //! SSRF policy.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
@@ -59,63 +60,31 @@ pub struct MavenRepository {
     pub credential: Option<Credential>,
 }
 
-// Repository ids cannot contain `|`, so these prefixes cannot collide with real ids.
-const MIRROR_PREFIX: &str = "|mirror|";
-const PROPERTY_PREFIX: &str = "|property|";
-
-impl MavenRepository {
-    /// A `settings.xml` `<server>`: credentials for repositories declared with this id by the
-    /// project's own POMs. It is never queried itself.
-    pub fn server(id: impl Into<String>, credential: Credential) -> Self {
-        Self {
-            id: id.into(),
-            url: String::new(),
-            credential: Some(credential),
-        }
-    }
-
-    /// A `settings.xml` `<mirror>` replacing every repository matched by `mirror_of`.
-    pub fn mirror(
-        id: &str,
-        url: impl Into<String>,
-        mirror_of: &str,
-        credential: Option<Credential>,
-    ) -> Self {
-        Self {
-            id: format!("{MIRROR_PREFIX}{mirror_of}|{id}"),
-            url: url.into(),
-            credential,
-        }
-    }
-
-    /// A property of an active `settings.xml` profile, used to interpolate project POMs.
-    pub fn property(name: &str, value: impl Into<String>) -> Self {
-        Self {
-            id: format!("{PROPERTY_PREFIX}{name}"),
-            url: value.into(),
-            credential: None,
-        }
-    }
-
-    fn mirror_parts(&self) -> Option<(&str, &str)> {
-        self.id.strip_prefix(MIRROR_PREFIX)?.rsplit_once('|')
-    }
-
-    fn property_name(&self) -> Option<&str> {
-        self.id.strip_prefix(PROPERTY_PREFIX)
+impl fmt::Debug for MavenRepository {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MavenRepository")
+            .field("id", &self.id)
+            .field("url", &redact_userinfo(&self.url))
+            .field("credential", &self.credential)
+            .finish()
     }
 }
 
-impl fmt::Debug for MavenRepository {
+/// A `settings.xml` `<mirror>` replacing every repository matched by `mirror_of`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MavenMirror {
+    pub id: String,
+    pub url: String,
+    pub mirror_of: String,
+    pub credential: Option<Credential>,
+}
+
+impl fmt::Debug for MavenMirror {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let url = if self.property_name().is_some() {
-            "<property value>".to_string()
-        } else {
-            redact_userinfo(&self.url)
-        };
-        f.debug_struct("MavenRepository")
+        f.debug_struct("MavenMirror")
             .field("id", &self.id)
-            .field("url", &url)
+            .field("url", &redact_userinfo(&self.url))
+            .field("mirror_of", &self.mirror_of)
             .field("credential", &self.credential)
             .finish()
     }
@@ -135,11 +104,29 @@ fn redact_userinfo(url: &str) -> String {
 }
 
 /// Maven resolution inputs, also used for Gradle edges. Repositories are searched in order.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct MavenSettings {
     pub repositories: Vec<MavenRepository>,
+    pub mirrors: Vec<MavenMirror>,
+    /// `<server>` credentials of the repositories the project's POMs declare with this id.
+    pub servers: BTreeMap<String, Credential>,
+    /// Properties of the active `settings.xml` profiles, used to interpolate project POMs.
+    pub properties: BTreeMap<String, String>,
     /// Explicitly activated profile identifiers, as `mvn -P`.
     pub profiles: Vec<String>,
+}
+
+impl fmt::Debug for MavenSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MavenSettings")
+            .field("repositories", &self.repositories)
+            .field("mirrors", &self.mirrors)
+            .field("servers", &self.servers)
+            // Property values may be secrets.
+            .field("properties", &self.properties.keys().collect::<Vec<_>>())
+            .field("profiles", &self.profiles)
+            .finish()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]

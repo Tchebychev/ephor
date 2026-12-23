@@ -5,7 +5,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ephor_core::dependencies::{DependencyGraph, Ecosystem};
+use ephor_core::dependencies::{DependencyGraph, Ecosystem, REGISTRY_RESOLUTION_KEY};
 use ephor_core::fingerprint::{compute_fingerprint, normalize_path};
 use ephor_core::git::read_file_at_ref;
 use ephor_core::model::{Finding, Location, Pillar, Remediation, Severity};
@@ -56,8 +56,9 @@ impl Drop for TempBaseDir {
 pub struct OsvAdapter {
     binary: PathBuf,
     offline_db_dir: Option<PathBuf>,
-    /// Dependency graphs whose packages are also matched through a `CycloneDX` document.
-    listed: Vec<DependencyGraph>,
+    /// Dependency graphs resolved from registries, whose packages are also matched through a
+    /// `CycloneDX` document.
+    resolved: Vec<DependencyGraph>,
 }
 
 impl OsvAdapter {
@@ -65,7 +66,7 @@ impl OsvAdapter {
         Self {
             binary,
             offline_db_dir,
-            listed: Vec::new(),
+            resolved: Vec::new(),
         }
     }
 
@@ -73,7 +74,7 @@ impl OsvAdapter {
     /// lockfile readers of OSV-Scanner do not see the transitive ones.
     #[must_use]
     pub fn with_dependency_graphs(mut self, graphs: &[DependencyGraph]) -> Self {
-        self.listed = graphs
+        self.resolved = graphs
             .iter()
             .filter(|graph| graph.is_resolved())
             .cloned()
@@ -259,9 +260,15 @@ impl Scanner for OsvAdapter {
             let mut findings = current_findings;
             let known: BTreeSet<String> = findings.iter().map(|f| f.fingerprint.clone()).collect();
             findings.extend(
-                self.match_graphs(&self.listed, request.offline, cancel)?
+                self.match_graphs(&self.resolved, request.offline, cancel)?
                     .into_iter()
-                    .filter(|finding| !known.contains(&finding.fingerprint)),
+                    .filter(|finding| !known.contains(&finding.fingerprint))
+                    .map(|mut finding| {
+                        finding
+                            .metadata
+                            .insert(REGISTRY_RESOLUTION_KEY.to_string(), "true".to_string());
+                        finding
+                    }),
             );
             return Ok(findings);
         };
@@ -365,18 +372,22 @@ fn has_offline_db(dir: Option<&Path>) -> bool {
     fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some())
 }
 
-/// Ecosystems of `graphs` without a local database. OSV-Scanner silently skips their packages
-/// when other ecosystems have one. Empty when the database layout is unknown.
+/// Ecosystems of `graphs` without a local database: OSV-Scanner silently skips their packages
+/// when other ecosystems have one. All of them when `db_dir` holds no database; none when the
+/// database directory is unknown (`None`) or has an unknown layout.
 pub fn missing_databases(db_dir: Option<&Path>, graphs: &[DependencyGraph]) -> BTreeSet<Ecosystem> {
-    let Some(root) = db_dir
-        .map(|dir| dir.join("osv-scalibr"))
-        .filter(|root| root.is_dir())
-    else {
+    let Some(dir) = db_dir else {
         return BTreeSet::new();
     };
-    graphs
-        .iter()
-        .map(|graph| graph.ecosystem)
+    let ecosystems = graphs.iter().map(|graph| graph.ecosystem);
+    if !has_offline_db(Some(dir)) {
+        return ecosystems.collect();
+    }
+    let root = dir.join("osv-scalibr");
+    if !root.is_dir() {
+        return BTreeSet::new();
+    }
+    ecosystems
         .filter(|ecosystem| !root.join(ecosystem.osv_name()).join("all.zip").is_file())
         .collect()
 }

@@ -3,7 +3,7 @@
 use axum::extract::{Path, Query, State};
 use axum::Json;
 use chrono::{DateTime, Utc};
-use ephor_core::dependencies::DependencyGraph;
+use ephor_core::dependencies::{locate_packages, DependencyGraph};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
@@ -25,7 +25,7 @@ pub struct ProjectDependenciesQuery {
     #[serde(default)]
     pub branch: Option<String>,
     /// Full reference (`refs/heads/...` or `refs/tags/...`).
-    #[serde(default)]
+    #[serde(default, rename = "ref")]
     pub git_ref: Option<String>,
 }
 
@@ -35,6 +35,9 @@ pub struct DependencyPackageSchema {
     pub name: String,
     pub version: String,
     pub classifier: Option<String>,
+    /// Maven artifact type when it is not `jar`.
+    #[serde(rename = "type")]
+    pub package_type: Option<String>,
     /// `compile` when omitted.
     pub scope: Option<String>,
     /// `public`, `private_registry`, `git`, `path`, `workspace` or `unknown`.
@@ -132,7 +135,7 @@ pub async fn get_project_dependencies(
 
     let reference = match (&query.git_ref, &query.branch) {
         (Some(_), Some(_)) => {
-            return Err(ApiError::bad_request("use either 'branch' or 'git_ref'"));
+            return Err(ApiError::bad_request("use either 'branch' or 'ref'"));
         }
         (Some(git_ref), None) => GitReference::parse_qualified(git_ref)?,
         (None, Some(branch)) => GitReference::new(GitRefKind::Branch, branch)?,
@@ -199,24 +202,18 @@ pub async fn get_project_dependencies(
     .bind(tracked_id)
     .fetch_all(&state.pool)
     .await?;
-    locate_packages(&response.graphs, &mut response.vulnerabilities);
-
-    Ok(Json(response))
-}
-
-fn locate_packages(
-    graphs: &[DependencyGraph],
-    vulnerabilities: &mut [DependencyVulnerabilityResponse],
-) {
-    for vulnerability in vulnerabilities {
-        let graph = graphs.iter().enumerate().find(|(_, graph)| {
-            graph.manifest == vulnerability.manifest
-                && graph.ecosystem.osv_name() == vulnerability.ecosystem
-        });
-        if let Some((index, graph)) = graph {
-            vulnerability.graph = Some(index);
-            vulnerability.packages =
-                graph.find_packages(&vulnerability.package, Some(&vulnerability.version));
+    for vulnerability in &mut response.vulnerabilities {
+        if let Some((graph, packages)) = locate_packages(
+            &response.graphs,
+            &vulnerability.manifest,
+            &vulnerability.ecosystem,
+            &vulnerability.package,
+            &vulnerability.version,
+        ) {
+            vulnerability.graph = Some(graph);
+            vulnerability.packages = packages;
         }
     }
+
+    Ok(Json(response))
 }

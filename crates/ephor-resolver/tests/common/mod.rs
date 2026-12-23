@@ -182,21 +182,19 @@ pub fn flat(manifest: &str, ecosystem: Ecosystem) -> DependencyGraph {
 pub type Nodes = BTreeSet<String>;
 pub type Edges = BTreeSet<(String, String)>;
 
-/// Nodes and links of a graph as `name[:classifier]:version:scope`.
+/// Nodes and links of a graph as `name[:type][:classifier]:version:scope`; `jar` is not named.
 pub fn shape(graph: &DependencyGraph) -> (Nodes, Edges) {
     let key = |index: usize| {
         let package = &graph.packages[index];
-        let classifier = package
-            .classifier
-            .as_ref()
-            .map(|c| format!(":{c}"))
-            .unwrap_or_default();
-        format!(
-            "{}{classifier}:{}:{}",
-            package.name,
-            package.version,
-            package.scope.as_str()
-        )
+        let mut name = package.name.clone();
+        for qualifier in [&package.package_type, &package.classifier]
+            .into_iter()
+            .flatten()
+        {
+            name.push(':');
+            name.push_str(qualifier);
+        }
+        format!("{name}:{}:{}", package.version, package.scope.as_str())
     };
     let nodes = (0..graph.packages.len()).map(key).collect();
     let edges = graph.edges.iter().map(|&(a, b)| (key(a), key(b))).collect();
@@ -222,14 +220,26 @@ pub fn tgf(text: &str) -> (Nodes, Edges) {
             continue;
         }
         let fields: Vec<&str> = second.split(':').collect();
+        let named = |type_: &str| {
+            if type_ == "jar" {
+                String::new()
+            } else {
+                format!(":{type_}")
+            }
+        };
         let key = match fields.as_slice() {
             // The root: group:artifact:packaging:version.
-            [group, artifact, _, version] => format!("{group}:{artifact}:{version}:compile"),
-            [group, artifact, _, version, scope] => {
-                format!("{group}:{artifact}:{version}:{scope}")
+            [group, artifact, type_, version] => {
+                format!("{group}:{artifact}{}:{version}:compile", named(type_))
             }
-            [group, artifact, _, classifier, version, scope] => {
-                format!("{group}:{artifact}:{classifier}:{version}:{scope}")
+            [group, artifact, type_, version, scope] => {
+                format!("{group}:{artifact}{}:{version}:{scope}", named(type_))
+            }
+            [group, artifact, type_, classifier, version, scope] => {
+                format!(
+                    "{group}:{artifact}{}:{classifier}:{version}:{scope}",
+                    named(type_)
+                )
             }
             _ => panic!("unexpected label {second}"),
         };

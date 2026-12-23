@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs;
+use std::path::Path;
 
 use ephor_core::baseline::{Baseline, BaselineError};
 use ephor_core::config::Config;
@@ -9,7 +10,7 @@ use ephor_core::model::Pillar;
 use ephor_core::policy::{evaluate_exit_code, ExitCode};
 use ephor_core::runner::{RunOptions, Runner};
 use ephor_core::scanner::{ScanMode, ScanRequest};
-use ephor_engines::registry::{build_scanners_with_dependencies, EnginePaths};
+use ephor_engines::registry::build_scanners_with_dependencies;
 use ephor_engines::sca::osv::missing_databases;
 use ephor_lockfiles::Collected;
 use ephor_reporters::create_reporter;
@@ -64,10 +65,11 @@ pub fn run(args: &ScanArgs) -> ExitCode {
         |only| only.iter().copied().map(Pillar::from).collect(),
     );
 
-    let engine_paths = resolve_engine_paths(&ToolchainResolver::from_env());
+    let resolver = ToolchainResolver::from_env();
+    let engine_paths = resolve_engine_paths(&resolver);
     let offline = args.offline || !args.online;
 
-    let dependencies = scan_dependencies(args, &config, &engine_paths, &pillars, &mode, offline);
+    let dependencies = scan_dependencies(args, &config, &resolver, &pillars, offline);
     let graphs = dependencies
         .as_ref()
         .map_or(&[][..], |collected| &collected.graphs);
@@ -105,16 +107,9 @@ pub fn run(args: &ScanArgs) -> ExitCode {
         }
     };
 
-    if let Some(output_path) = &args.output {
-        if let Err(err) = fs::write(output_path, &rendered) {
-            eprintln!(
-                "error: failed to write report to {}: {err}",
-                output_path.display()
-            );
-            return ExitCode::Error;
-        }
-    } else {
-        print!("{rendered}");
+    if let Err(err) = write_report(args.output.as_deref(), &rendered) {
+        eprintln!("error: {err}");
+        return ExitCode::Error;
     }
 
     let fail_on = args.fail_on.map_or(config.scan.fail_on, Into::into);
@@ -135,24 +130,35 @@ pub fn run(args: &ScanArgs) -> ExitCode {
     )
 }
 
-/// Dependency graphs of a full SCA scan: only those describe the whole target.
+/// Writes the report to `output`, else to standard output.
+fn write_report(output: Option<&Path>, rendered: &str) -> Result<(), String> {
+    let Some(path) = output else {
+        print!("{rendered}");
+        return Ok(());
+    };
+    fs::write(path, rendered)
+        .map_err(|err| format!("failed to write report to {}: {err}", path.display()))
+}
+
+/// Dependency graphs of the whole target when the SCA pillar runs.
 fn scan_dependencies(
     args: &ScanArgs,
     config: &Config,
-    engine_paths: &EnginePaths,
+    resolver: &ToolchainResolver,
     pillars: &[Pillar],
-    mode: &ScanMode,
     offline: bool,
 ) -> Option<Collected> {
-    (pillars.contains(&Pillar::Sca) && *mode == ScanMode::Full).then(|| {
+    pillars.contains(&Pillar::Sca).then(|| {
         let mut collected =
             collect_dependency_graphs(&args.target, &config.scan.exclude, !offline, &[]);
-        let missing = if offline {
-            missing_databases(engine_paths.osv_db_dir.as_deref(), &collected.graphs)
+        let missing = if config.engines.sca.provider != "osv" {
+            collected.graphs.iter().map(|g| g.ecosystem).collect()
+        } else if offline {
+            missing_databases(Some(&resolver.osv_db_dir()), &collected.graphs)
         } else {
             BTreeSet::new()
         };
-        mark_unanalyzed(&mut collected.graphs, &collected.ignored, &missing);
+        mark_unanalyzed(&mut collected.graphs, &collected.unread, &missing);
         collected
     })
 }

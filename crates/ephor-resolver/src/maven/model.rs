@@ -57,6 +57,7 @@ pub(crate) fn build(context: &Context<'_>, request: Request<'_>) -> Result<Effec
         &mut pom,
         request.activation,
         &context.host,
+        &context.workspace.boundary,
         &label,
         context.warnings,
     );
@@ -181,6 +182,7 @@ impl Source<'_, '_> {
             &mut pom,
             self.activation,
             &self.context.host,
+            &self.context.workspace.boundary,
             &label,
             self.context.warnings,
         );

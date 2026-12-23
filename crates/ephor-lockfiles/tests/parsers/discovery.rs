@@ -68,8 +68,22 @@ fn walk_skips_dependency_directories_and_honours_ignores_and_excludes() {
         manifests(&dir, &["excluded/**"]),
         [".github/actions/x/go.mod", "app/go.mod", "lib/Cargo.lock"]
     );
-    let ignored: Vec<String> = collect_all(&dir).ignored.into_iter().collect();
-    assert_eq!(ignored, ["lib/Cargo.lock"]);
+    let unread: Vec<String> = collect_all(&dir).unread.into_iter().collect();
+    assert_eq!(unread, ["lib/Cargo.lock"]);
+}
+
+#[test]
+fn nuget_lockfiles_with_another_name_are_unread() {
+    let dir = scratch("nuget-names");
+    let lockfile = "{\"version\": 1, \"dependencies\": {}}";
+    write(&dir, "a/packages.lock.json", lockfile);
+    write(&dir, "b/packages.web.lock.json", lockfile);
+    let collected = collect_all(&dir);
+    assert_eq!(collected.graphs.len(), 2);
+    assert_eq!(
+        collected.unread.into_iter().collect::<Vec<_>>(),
+        ["b/packages.web.lock.json"]
+    );
 }
 
 #[test]

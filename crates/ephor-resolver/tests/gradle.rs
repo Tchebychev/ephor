@@ -24,7 +24,7 @@ fn settings() -> ResolverSettings {
                 url: REPOSITORY.to_string(),
                 credential: None,
             }],
-            profiles: Vec::new(),
+            ..MavenSettings::default()
         }),
         go: None,
     }
@@ -108,7 +108,12 @@ fn label(graph: &DependencyGraph, index: usize) -> String {
 
 #[test]
 fn links_match_the_gradle_report() {
-    let (graph, warnings) = resolve_lockfile(&fetcher(), flat("gradle.lockfile", Ecosystem::Maven));
+    let mut input = flat("gradle.lockfile", Ecosystem::Maven);
+    input.packages.push(
+        DependencyPackage::new("ephor-fixture", "").with_origin(PackageOrigin::Workspace, None),
+    );
+    input.roots.push(0);
+    let (graph, warnings) = resolve_lockfile(&fetcher(), input);
     assert_eq!(
         graph.completeness,
         GraphCompleteness::Complete,

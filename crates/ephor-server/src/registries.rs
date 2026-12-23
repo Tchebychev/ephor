@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::crypto::{self, KeyRing};
 use crate::error::ServerResult;
 use crate::net::{OutboundHttpClient, OutboundHttpConfig, OutboundHttpError, RedirectMode};
+use crate::routes::registries::RegistryEcosystem;
 
 /// `encrypted_secrets.purpose` of registry passwords and tokens.
 pub(crate) const REGISTRY_SECRET_PURPOSE: &str = "package_registry_password";
@@ -25,7 +26,7 @@ const MAX_REDIRECTS: usize = 5;
 
 #[derive(Debug, sqlx::FromRow)]
 pub(crate) struct RegistryRow {
-    pub ecosystem: String,
+    pub ecosystem: RegistryEcosystem,
     pub name: String,
     pub url: String,
     pub username: Option<String>,
@@ -112,7 +113,7 @@ pub(crate) async fn load_registry_access(
                 continue;
             }
         };
-        if row.ecosystem == "go" {
+        if row.ecosystem == RegistryEcosystem::Go {
             proxies.push(GoProxy {
                 url: row.url,
                 credential: None,
@@ -134,7 +135,7 @@ pub(crate) async fn load_registry_access(
     let settings = ResolverSettings {
         maven: (!maven.is_empty()).then(|| MavenSettings {
             repositories: maven,
-            profiles: Vec::new(),
+            ..MavenSettings::default()
         }),
         go: (!proxies.is_empty()).then(|| GoSettings {
             proxies,

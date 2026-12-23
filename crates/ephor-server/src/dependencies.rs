@@ -58,6 +58,9 @@ pub(crate) fn sanitize_graphs(graphs: Vec<DependencyGraph>) -> (Vec<DependencyGr
             if let Some(classifier) = &mut package.classifier {
                 truncate(classifier, MAX_VERSION_BYTES);
             }
+            if let Some(package_type) = &mut package.package_type {
+                truncate(package_type, MAX_VERSION_BYTES);
+            }
             if let Some(problem) = &mut package.problem {
                 truncate(problem, MAX_PROBLEM_BYTES);
             }

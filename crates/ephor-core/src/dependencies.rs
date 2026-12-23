@@ -5,6 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
+/// `Finding` metadata key of vulnerabilities only visible through registry resolution.
+pub const REGISTRY_RESOLUTION_KEY: &str = "registry_resolution";
+
 /// Package ecosystem, serialized with the OSV ecosystem names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Ecosystem {
@@ -158,6 +161,33 @@ impl DependencyScope {
             Self::Test => "test",
         }
     }
+
+    /// Scope of a module locked for Gradle `configurations`: only compile classpaths is
+    /// `provided`, only runtime classpaths is `runtime`.
+    pub fn of_gradle_configurations<'a>(configurations: impl IntoIterator<Item = &'a str>) -> Self {
+        let (mut compile, mut runtime, mut test) = (false, false, false);
+        for configuration in configurations {
+            if configuration.starts_with("test") || configuration.contains("Test") {
+                test = true;
+            } else if configuration.ends_with("lasspath") {
+                if configuration
+                    .to_ascii_lowercase()
+                    .ends_with("compileclasspath")
+                {
+                    compile = true;
+                } else {
+                    runtime = true;
+                }
+            }
+        }
+        match (compile, runtime) {
+            (true, true) => Self::Compile,
+            (false, true) => Self::Runtime,
+            (true, false) => Self::Provided,
+            (false, false) if test => Self::Test,
+            (false, false) => Self::Build,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +199,9 @@ pub struct DependencyPackage {
     /// Maven classifier, when any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub classifier: Option<String>,
+    /// Maven artifact type when it is not `jar`, as `mvn dependency:tree` shows it.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub package_type: Option<String>,
     #[serde(default, skip_serializing_if = "DependencyScope::is_default")]
     pub scope: DependencyScope,
     #[serde(default)]
@@ -190,6 +223,7 @@ impl DependencyPackage {
             name: name.into(),
             version: version.into(),
             classifier: None,
+            package_type: None,
             scope: DependencyScope::Compile,
             origin: PackageOrigin::Unknown,
             registry_host: None,
@@ -349,6 +383,13 @@ impl DependencyGraph {
         (subgraph, indices)
     }
 
+    /// Whether this graph can tell that package `name` is gone or changed: every package is
+    /// known, or `name` is still listed.
+    pub fn can_observe(&self, name: &str) -> bool {
+        self.completeness == GraphCompleteness::Complete
+            || !self.find_packages(name, None).is_empty()
+    }
+
     /// Maven and Go graphs completed from registries: their transitive packages are not in the
     /// manifest the SCA engine reads.
     pub fn is_resolved(&self) -> bool {
@@ -396,6 +437,7 @@ type PackageKey = (
     String,
     String,
     Option<String>,
+    Option<String>,
     PackageOrigin,
     Option<String>,
 );
@@ -436,6 +478,7 @@ impl DependencyGraphBuilder {
             package.name.clone(),
             package.version.clone(),
             package.classifier.clone(),
+            package.package_type.clone(),
             package.origin,
             package.registry_host.clone(),
         );
@@ -481,6 +524,20 @@ impl DependencyGraphBuilder {
     }
 }
 
+/// The graph of `manifest` for the OSV `ecosystem`, and the indices of `name@version` in it.
+pub fn locate_packages(
+    graphs: &[DependencyGraph],
+    manifest: &str,
+    ecosystem: &str,
+    name: &str,
+    version: &str,
+) -> Option<(usize, Vec<usize>)> {
+    let index = graphs
+        .iter()
+        .position(|graph| graph.manifest == manifest && graph.ecosystem.osv_name() == ecosystem)?;
+    Some((index, graphs[index].find_packages(name, Some(version))))
+}
+
 /// Flags the third-party packages that cannot be checked for vulnerabilities: their version is
 /// unknown, the SCA engine does not read their manifest (listed in `unread`, as when
 /// `.gitignore` lists it), or it has no database for their ecosystem.
@@ -518,11 +575,23 @@ pub fn url_host(raw: &str) -> Option<String> {
         if scheme.eq_ignore_ascii_case("file") {
             return None;
         }
-        after.split(['/', '?', '#']).next().unwrap_or_default()
+        let (authority, tail) = after.split_at(after.find(['/', '?', '#']).unwrap_or(after.len()));
+        // An unencoded `?` or `#` in a password would cut the authority before its `@`.
+        if tail.starts_with(['?', '#']) && tail.contains('@') {
+            return None;
+        }
+        authority
     } else {
         // scp-like Git syntax: `[user@]host:path`
         let (authority, path) = rest.split_once(':')?;
-        if authority.contains('/') || path.starts_with("//") || authority.len() < 2 {
+        if authority.contains('/')
+            || path.starts_with("//")
+            || authority.len() < 2
+            || path
+                .split('/')
+                .next()
+                .is_some_and(|part| part.contains('@'))
+        {
             return None;
         }
         authority
@@ -532,11 +601,33 @@ pub fn url_host(raw: &str) -> Option<String> {
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
     let host = host.to_ascii_lowercase();
-    let valid = !host.is_empty()
-        && host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'));
-    valid.then_some(host)
+    is_host_and_port(&host).then_some(host)
+}
+
+/// `name[:port]` or `[IPv6][:port]`, with a numeric port: anything else may be a credential.
+fn is_host_and_port(authority: &str) -> bool {
+    let (name, port, ipv6) = if let Some(rest) = authority.strip_prefix('[') {
+        let Some((address, port)) = rest.split_once(']') else {
+            return false;
+        };
+        (address, port, true)
+    } else {
+        let (name, port) = authority.split_at(authority.find(':').unwrap_or(authority.len()));
+        (name, port, false)
+    };
+    let valid_name = !name.is_empty()
+        && name.chars().all(|c| {
+            if ipv6 {
+                c.is_ascii_hexdigit() || matches!(c, ':' | '.')
+            } else {
+                c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')
+            }
+        });
+    let valid_port = port.is_empty()
+        || port
+            .strip_prefix(':')
+            .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
+    valid_name && valid_port
 }
 
 /// Classifies a registry URL as the public registry of `ecosystem` or a private one.
@@ -588,8 +679,36 @@ mod tests {
             ("../local/path", None),
             ("C:\\packages", None),
             ("", None),
+            ("https://[2001:DB8::1]:8443/x", Some("[2001:db8::1]:8443")),
+            // Malformed credentials must never be taken for a host.
+            (concat!("https://user:", "pa#ss@nexus.corp/repo"), None),
+            (concat!("https://user:", "token-without-host"), None),
+            (concat!("user:", "pw@git.corp:org/repo"), None),
         ] {
             assert_eq!(url_host(url).as_deref(), expected, "url: {url}");
+        }
+    }
+
+    #[test]
+    fn gradle_configurations_give_the_scope() {
+        for (configurations, expected) in [
+            (
+                vec!["compileClasspath", "runtimeClasspath"],
+                DependencyScope::Compile,
+            ),
+            (vec!["releaseRuntimeClasspath"], DependencyScope::Runtime),
+            (
+                vec!["annotationProcessor", "compileClasspath"],
+                DependencyScope::Provided,
+            ),
+            (
+                vec!["integrationTestRuntimeClasspath"],
+                DependencyScope::Test,
+            ),
+            (vec!["annotationProcessor"], DependencyScope::Build),
+        ] {
+            let scope = DependencyScope::of_gradle_configurations(configurations.clone());
+            assert_eq!(scope, expected, "{configurations:?}");
         }
     }
 
