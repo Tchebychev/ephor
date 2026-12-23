@@ -2,7 +2,7 @@
 
 Source spec: [SPEC-provider-core-auth.md](../spec/SPEC-provider-core-auth.md)
 
-Status: Approved — Task 5 complete; Task 6 is in progress.
+Status: Complete — all planned core-auth tasks are implemented and locally verified.
 
 ## Overview
 
@@ -39,14 +39,14 @@ Detailed acceptance criteria, verification commands, dependencies, and files are
 
 - [x] Task 4: Wire provider configuration to the authenticated client.
 - [x] Task 5: Document provider usage and repository development commands.
-- [ ] Task 6: Add conditional Go validation to GitHub Actions and the CI Gate.
+- [x] Task 6: Add conditional Go validation to GitHub Actions and the CI Gate.
 
 ### Checkpoint: Complete
 
-- [ ] All spec success criteria are met.
-- [ ] Go checks pass locally or via the approved CI job.
-- [ ] CI Gate requires the Go job only when provider files change.
-- [ ] No Terraform configuration, state, real credentials, or apply was created.
+- [x] All spec success criteria are met.
+- [x] Go checks pass locally with Go 1.25.14.
+- [x] CI Gate requires the Go job only when provider files change.
+- [x] No Terraform configuration, state, real credentials, or apply was created.
 
 ## Risks and Mitigations
 

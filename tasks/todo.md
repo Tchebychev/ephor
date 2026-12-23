@@ -3,7 +3,7 @@
 Source spec: [SPEC-provider-core-auth.md](../spec/SPEC-provider-core-auth.md)
 Implementation plan: [plan.md](./plan.md)
 
-Status: Implementation active — Task 5 complete; Task 6 is in progress.
+Status: Implementation complete — local checks passed; GitHub Actions is configured for the next PR.
 
 ## Task 1: Scaffolding the isolated Go provider module
 
@@ -144,18 +144,18 @@ Status: Implementation active — Task 5 complete; Task 6 is in progress.
 
 ## Task 6: Gating provider checks in GitHub Actions
 
-**Status:** In progress
+**Status:** Complete
 
 **Description:** Extend the CI change detector and CI Gate with a Go job that validates the provider module only when its files change.
 
 **Acceptance criteria:**
-- [ ] The change detector computes both code and provider changes over the full changed-file list.
-- [ ] The Go 1.25 job runs formatting checks, `go vet ./...`, and `go test ./...` for `terraform-provider/` changes.
-- [ ] The CI Gate requires Go success when provider files change, while Rust-only changes do not require the Go job.
+- [x] The change detector computes both code and provider changes over the full changed-file list.
+- [x] The Go 1.25 job runs formatting checks, `go build ./...`, `go vet ./...`, and `go test ./...` for `terraform-provider/` changes.
+- [x] The CI Gate requires Go success when provider files change, while Rust-only changes do not require the Go job.
 
 **Verification:**
-- [ ] `git diff --check`
-- [ ] The workflow runs on a provider-only change and a Rust-only change; the CI Gate succeeds/fails according to the required jobs.
+- [x] `git diff --check`
+- [x] The extracted classifier and gate scripts were tested with provider-only, Rust-only, provider-README-only, mixed, and Go-job-failure cases in a temporary Git repository. The actual GitHub Actions runner will validate the workflow on a PR.
 
 **Dependencies:** Task 4
 
@@ -166,8 +166,8 @@ Status: Implementation active — Task 5 complete; Task 6 is in progress.
 
 ## Checkpoint: After Tasks 4–6
 
-- [ ] All core-auth spec success criteria are met.
-- [ ] Go unit tests and static checks pass.
-- [ ] Documentation matches the implemented provider contract.
-- [ ] GitHub CI confirms provider and Rust-only path behavior.
-- [ ] No local Terraform configuration, state, credentials, or apply was created.
+- [x] All core-auth spec success criteria are met.
+- [x] Go unit tests and static checks pass.
+- [x] Documentation matches the implemented provider contract.
+- [x] Local CI classifier/gate simulations confirm provider and Rust-only path behavior.
+- [x] No local Terraform configuration, state, credentials, or apply was created.

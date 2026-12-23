@@ -18,11 +18,12 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       code_changed: ${{ steps.filter.outputs.code_changed }}
+      go_changed: ${{ steps.filter.outputs.go_changed }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Classify changed files (docs-only vs code)
+      - name: Classify changed files
         id: filter
         shell: bash
         env:
@@ -48,20 +49,27 @@ jobs:
           fi
 
           CODE_CHANGED="true"
+          GO_CHANGED="true"
           if [[ ${#DIFF_ARGS[@]} -gt 0 ]]; then
             FILE_COUNT=0
             CODE_CHANGED="false"
+            GO_CHANGED="false"
             while IFS= read -r -d '' file; do
               FILE_COUNT=$((FILE_COUNT + 1))
+              if [[ "${file}" == terraform-provider/* ]]; then
+                GO_CHANGED="true"
+              fi
               if [[ "${file}" != docs/* && "${file}" != *.md && "${file}" != "LICENSE" ]]; then
                 CODE_CHANGED="true"
-                REASON="non-doc file changed: ${file}"
-                break
+                if [[ -z "${REASON}" ]]; then
+                  REASON="non-doc file changed: ${file}"
+                fi
               fi
             done < <(git diff --no-renames --name-only -z "${DIFF_ARGS[@]}")
 
             if [[ ${FILE_COUNT} -eq 0 ]]; then
               CODE_CHANGED="true"
+              GO_CHANGED="true"
               REASON="empty diff fallback"
             elif [[ "${CODE_CHANGED}" == "false" ]]; then
               REASON="all ${FILE_COUNT} changed file(s) are docs-only"
@@ -69,7 +77,8 @@ jobs:
           fi
 
           echo "code_changed=${CODE_CHANGED}" >> "${GITHUB_OUTPUT}"
-          echo "Classified code_changed=${CODE_CHANGED} (${REASON})"
+          echo "go_changed=${GO_CHANGED}" >> "${GITHUB_OUTPUT}"
+          echo "Classified code_changed=${CODE_CHANGED}, go_changed=${GO_CHANGED} (${REASON})"
 
   rust:
     name: Format, Clippy & Tests
@@ -105,9 +114,35 @@ jobs:
           key: cross-${{ matrix.os }}-${{ hashFiles('Cargo.toml') }}
       - run: cargo test --workspace
 
+  go-provider:
+    name: Go Provider
+    needs: detect-changes
+    if: needs.detect-changes.outputs.go_changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: terraform-provider/go.sum
+      - name: Format Go files
+        working-directory: terraform-provider
+        run: go fmt ./...
+      - name: Verify formatting is clean
+        run: git diff --exit-code -- terraform-provider
+      - name: Build provider
+        working-directory: terraform-provider
+        run: go build ./...
+      - name: Vet provider
+        working-directory: terraform-provider
+        run: go vet ./...
+      - name: Test provider
+        working-directory: terraform-provider
+        run: go test ./...
+
   ci-gate:
     name: CI Gate
-    needs: [detect-changes, rust, cross-check]
+    needs: [detect-changes, rust, cross-check, go-provider]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
@@ -117,21 +152,27 @@ jobs:
         env:
           DETECT_RESULT: ${{ needs.detect-changes.result }}
           CODE_CHANGED: ${{ needs.detect-changes.outputs.code_changed }}
+          GO_CHANGED: ${{ needs.detect-changes.outputs.go_changed }}
           RUST_RESULT: ${{ needs.rust.result }}
           CROSS_RESULT: ${{ needs.cross-check.result }}
+          GO_RESULT: ${{ needs.go-provider.result }}
         run: |
           set -euo pipefail
-          echo "detect-changes=${DETECT_RESULT}, code_changed=${CODE_CHANGED}, rust=${RUST_RESULT}, cross-check=${CROSS_RESULT}"
+          echo "detect-changes=${DETECT_RESULT}, code_changed=${CODE_CHANGED}, go_changed=${GO_CHANGED}, rust=${RUST_RESULT}, cross-check=${CROSS_RESULT}, go-provider=${GO_RESULT}"
           if [[ "${DETECT_RESULT}" != "success" ]]; then
             echo "ERROR: detect-changes did not succeed (${DETECT_RESULT})." >&2
             exit 1
           fi
-          if [[ "${CODE_CHANGED}" == "false" ]]; then
+          if [[ "${CODE_CHANGED}" == "true" ]]; then
+            if [[ "${RUST_RESULT}" != "success" || "${CROSS_RESULT}" != "success" ]]; then
+              echo "ERROR: Required Rust CI job failed or was cancelled." >&2
+              exit 1
+            fi
+          else
             echo "Docs-only change detected: skipping Rust & cross-OS checks."
-            exit 0
           fi
-          if [[ "${RUST_RESULT}" != "success" || "${CROSS_RESULT}" != "success" ]]; then
-            echo "ERROR: Required CI job failed or was cancelled." >&2
+          if [[ "${GO_CHANGED}" == "true" && "${GO_RESULT}" != "success" ]]; then
+            echo "ERROR: Required Go Provider job failed or was cancelled." >&2
             exit 1
           fi
           echo "All required CI checks passed."
