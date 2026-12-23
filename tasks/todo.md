@@ -3,24 +3,24 @@
 Source spec: [SPEC-provider-core-auth.md](../spec/SPEC-provider-core-auth.md)
 Implementation plan: [plan.md](./plan.md)
 
-Status: Implementation active — Task 1 is in progress.
+Status: Implementation active — Task 1 complete; Task 2 pending.
 
 ## Task 1: Scaffolding the isolated Go provider module
 
-**Status:** In progress
+**Status:** Complete
 
 **Description:** Create the standalone Go module, provider server entry point, and minimal provider identity/schema. Pin Terraform Plugin Framework v1.19.0 and set the server address to `registry.terraform.io/tchebychev/ephor`.
 
 **Acceptance criteria:**
-- [ ] The provider builds as a Go 1.25+ module under `terraform-provider/`, independent of the Rust workspace.
-- [ ] The provider type name is `ephor`; the server uses protocol version 6 and the confirmed provider address.
-- [ ] The initial provider registers no resources or data sources and makes no network requests.
+- [x] The provider builds as a Go 1.25+ module under `terraform-provider/`, independent of the Rust workspace.
+- [x] The provider type name is `ephor`; the server uses protocol version 6 and the confirmed provider address.
+- [x] The initial provider registers no resources or data sources and makes no network requests.
 
 **Verification:**
-- [ ] `go mod tidy`
-- [ ] `go fmt ./...`
-- [ ] `go vet ./...`
-- [ ] `go test ./...`
+- [x] `go mod tidy`
+- [x] `go fmt ./...`
+- [x] `go vet ./...`
+- [x] `go test ./...`
 
 **Dependencies:** None
 
