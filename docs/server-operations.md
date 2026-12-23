@@ -51,6 +51,16 @@ By default, `ephor-server` runs in **Push CI** mode with zero repository read pe
 2. Under `--role all` (local development only), server-side scanning remains disabled by default; pass `--enable-scanner` explicitly if `git`, `opengrep`, and `osv-scanner` are installed locally.
 3. Enable **Activer l’analyse côté serveur** (`server_scan_enabled`) on each approved GitLab connection or GitHub installation. Every **ScanJob** performs an ephemeral hardened full-history Git fetch (`refs/heads/...` or `refs/tags/...`, hooks/symlinks/submodules disabled, HTTPS-only, in-memory credentials, private CA via `GIT_SSL_CAINFO`, guaranteed workspace purge), honors only the safe `ephor.toml` subset (`exclude`, confined `baseline`, `suppressions` — ignoring `[[plugins]]`, external rule paths, `[server]`, and `scan.pillars`), and feeds results through standard **ScanRun** correlation and outbound webhooks.
 
+### Dependency graphs and private registries
+
+A project's **Dépendances** view shows the dependency tree of the selected reference, with vulnerable packages linked to their Alerts (`Viewer+`, API: `GET /api/v1/organizations/{org}/projects/{project}/dependencies?git_ref=refs/heads/main`). The graphs come from the latest `full` scan whose SCA engine succeeded: upload with `ephor scan . --upload` or run a **ScanJob**. Migrations `0027` and `0028` add the storage.
+
+`ScanJob`s read lockfiles offline. To also complete Maven, Gradle and Go graphs from registries, an **Organization** `Admin` opens **Administration → Registres de paquets**, adds the registries (Maven repository URL with its `settings.xml` id, or a `GOPROXY` URL) with their credentials, tests the connection and enables resolution (disabled by default). Only the listed registries are contacted; add public ones (Maven Central, `proxy.golang.org`) there if needed.
+
+- Passwords are encrypted with `EPHOR_ENCRYPTION_KEY` and never returned; every change is in the `AuditLog`.
+- Requests follow the SSRF policy, proxies and `EPHOR_EXTRA_CA_CERTS`. Internal registries on private addresses must be allowed with `EPHOR_OUTBOUND_ALLOWED_HOSTS` or `EPHOR_OUTBOUND_ALLOWED_CIDRS` on the scanner (and API, for the connection test); plain HTTP additionally requires `EPHOR_OUTBOUND_ALLOW_HTTP=true`.
+- Vulnerabilities of packages found by resolution require the offline OSV database; `ephor update` now syncs Packagist and NuGet too.
+
 ### Scoped and personal API tokens
 
 API tokens support three scopes in the current organization: **Organisation** (`ephor_org_`, Admin only), **Projet** (`ephor_proj_`, single project selected through a searchable virtualized list), and **Personnel** (`ephor_user_`, created for oneself by any organization member). Each token carries an explicit non-empty subset of `scans:write`, `scans:read`, and `alerts:read`.
