@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use ephor_core::dependencies::DependencyGraph;
 use ephor_core::model::Pillar;
 use ephor_core::scanner::Scanner as CoreScanner;
 use ephor_engines::sast::opengrep::OpenGrepAdapter;
@@ -320,6 +321,22 @@ impl ScannerRuntimeConfig {
 pub trait EngineProvider: fmt::Debug + Send + Sync + 'static {
     /// Instantiates the engines corresponding to `pillars`.
     fn build_scanners(&self, pillars: &[Pillar]) -> Vec<Box<dyn CoreScanner>>;
+
+    /// Like [`EngineProvider::build_scanners`]; SCA engines may also match the packages of
+    /// resolved `graphs`.
+    fn build_scanners_with_dependencies(
+        &self,
+        pillars: &[Pillar],
+        graphs: &[DependencyGraph],
+    ) -> Vec<Box<dyn CoreScanner>> {
+        let _ = graphs;
+        self.build_scanners(pillars)
+    }
+
+    /// Local vulnerability database of the SCA engine, used to flag unchecked ecosystems.
+    fn offline_database_dir(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Production [`EngineProvider`] wiring `OpenGrepAdapter`, offline `OsvAdapter`, and
@@ -365,6 +382,18 @@ impl DefaultEngineProvider {
 
 impl EngineProvider for DefaultEngineProvider {
     fn build_scanners(&self, pillars: &[Pillar]) -> Vec<Box<dyn CoreScanner>> {
+        self.build_scanners_with_dependencies(pillars, &[])
+    }
+
+    fn offline_database_dir(&self) -> Option<PathBuf> {
+        Some(self.resolver().osv_db_dir())
+    }
+
+    fn build_scanners_with_dependencies(
+        &self,
+        pillars: &[Pillar],
+        graphs: &[DependencyGraph],
+    ) -> Vec<Box<dyn CoreScanner>> {
         let resolver = self.resolver();
         let mut out: Vec<Box<dyn CoreScanner>> = Vec::with_capacity(pillars.len());
         for &pillar in pillars {
@@ -376,7 +405,9 @@ impl EngineProvider for DefaultEngineProvider {
                 Pillar::Sca => {
                     let bin = resolver.resolve_binary_or_name(ToolId::OsvScanner);
                     let db_dir = resolver.osv_db_dir();
-                    out.push(Box::new(OsvAdapter::new(bin, Some(db_dir))));
+                    out.push(Box::new(
+                        OsvAdapter::new(bin, Some(db_dir)).with_dependency_graphs(graphs),
+                    ));
                 }
                 Pillar::Secrets => {
                     out.push(Box::new(NativeSecretsScanner::new(None)));

@@ -30,6 +30,8 @@ chrono-tz = "0.10"
 clap = { workspace = true, features = ["env"] }
 ephor-core.workspace = true
 ephor-engines.workspace = true
+ephor-lockfiles.workspace = true
+ephor-resolver.workspace = true
 ephor-toolchain.workspace = true
 flate2.workspace = true
 globset.workspace = true

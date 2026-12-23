@@ -21,6 +21,7 @@ pub mod net;
 pub mod observability;
 pub mod openapi;
 pub mod rbac;
+pub(crate) mod registries;
 pub mod retention;
 pub mod routes;
 pub mod runtime;

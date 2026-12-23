@@ -191,10 +191,27 @@ fn api_v1_router() -> Router<AppState> {
 }
 
 fn dependencies_router() -> Router<AppState> {
-    Router::new().route(
-        "/api/v1/organizations/{org}/projects/{project}/dependencies",
-        get(routes::dependencies::get_project_dependencies),
-    )
+    Router::new()
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/dependencies",
+            get(routes::dependencies::get_project_dependencies),
+        )
+        .route(
+            "/api/v1/organizations/{org}/registries",
+            get(routes::registries::list_registries).post(routes::registries::create_registry),
+        )
+        .route(
+            "/api/v1/organizations/{org}/registries/resolution",
+            put(routes::registries::update_resolution),
+        )
+        .route(
+            "/api/v1/organizations/{org}/registries/{id}",
+            put(routes::registries::update_registry).delete(routes::registries::delete_registry),
+        )
+        .route(
+            "/api/v1/organizations/{org}/registries/{id}/test",
+            post(routes::registries::test_registry),
+        )
 }
 
 fn security_gates_router() -> Router<AppState> {

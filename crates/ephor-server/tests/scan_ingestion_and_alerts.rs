@@ -3320,6 +3320,8 @@ async fn project_dependencies_keep_the_latest_full_sca_graph_of_each_tracked_bra
     assert_eq!(vulnerability["version"], "1.0.0");
     assert_eq!(vulnerability["manifest"], "Cargo.lock");
     assert_eq!(vulnerability["triaged"], false);
+    assert_eq!(vulnerability["graph"], 0);
+    assert_eq!(vulnerability["packages"], json!([2]));
 
     let report =
         serde_json::to_value(dependency_report("5.0.0", EngineStatus::Succeeded)).expect("json");

@@ -1,14 +1,20 @@
 //! Isolated `--role scanner` PostgreSQL `SKIP LOCKED` execution loop and `ScanJob` runner.
 
+use std::path::Path;
 use std::str::FromStr;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Instant;
 
+use ephor_core::dependencies::{mark_unanalyzed, DependencyGraph};
+use ephor_core::exclude::ExcludeMatcher;
 use ephor_core::model::Pillar;
 use ephor_core::runner::{RunOptions, Runner};
 use ephor_core::scanner::{ScanMode, ScanRequest};
+use ephor_engines::sca::osv::missing_databases;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -19,7 +25,9 @@ use crate::ingestion::redaction::{
     sanitize_finding_for_persistence, sanitize_suppressed_for_persistence,
 };
 use crate::ingestion::{ScanFormat, ScanRunMode, INGEST_SCAN_MAX_ATTEMPTS, JOB_TYPE_INGEST_SCAN};
+use crate::net::OutboundHttpClient;
 use crate::observability::record_scan_job_finished;
+use crate::registries::{load_registry_access, registry_client, RegistryAccess};
 use crate::scanner::git_fetch::{fetch_repo_reference, resolve_scm_git_target, GitFetchError};
 use crate::scanner::osv_sync::{record_existing_osv_db_freshness, run_periodic_osv_sync};
 use crate::scanner::safe_config::load_safe_repo_config;
@@ -389,6 +397,60 @@ async fn execute_scan_job(
     }
 }
 
+/// Registries and HTTP client resolving the dependency graph of a `ScanJob` of
+/// `organization_id`, with the reasons why resolution is partly or fully unavailable.
+async fn registry_resolution(
+    pool: &PgPool,
+    ctx: &ScannerContext,
+    organization_id: Uuid,
+) -> (Option<(RegistryAccess, OutboundHttpClient)>, Vec<String>) {
+    let unavailable = |reason: String| format!("registry resolution unavailable: {reason}");
+    match load_registry_access(pool, ctx.keyring.as_deref(), organization_id).await {
+        Ok((Some(access), mut warnings)) => match registry_client(&ctx.outbound_http_base) {
+            Ok(client) => (Some((access, client)), warnings),
+            Err(err) => {
+                warnings.push(unavailable(err.to_string()));
+                (None, warnings)
+            }
+        },
+        Ok((None, warnings)) => (None, warnings),
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to load the package registries");
+            (
+                None,
+                vec![unavailable("registries cannot be loaded".to_string())],
+            )
+        }
+    }
+}
+
+/// Dependency graphs of the cloned target, completed from the `Organization` registries.
+fn collect_dependencies(
+    target: &Path,
+    excludes: &[String],
+    database: Option<&Path>,
+    registries: Option<(RegistryAccess, OutboundHttpClient)>,
+    runtime: &Handle,
+    cancel: Arc<AtomicBool>,
+) -> (Vec<DependencyGraph>, Vec<String>) {
+    let (matcher, mut warnings) = ExcludeMatcher::from_patterns(excludes);
+    let collected = ephor_lockfiles::collect(target, &matcher);
+    let mut graphs = collected.graphs;
+    warnings.extend(collected.warnings);
+    if let Some((access, client)) = registries {
+        let fetcher = access.fetcher(client, runtime.clone(), cancel);
+        warnings.extend(ephor_resolver::resolve(
+            target,
+            &mut graphs,
+            &access.settings,
+            &fetcher,
+        ));
+    }
+    let missing = missing_databases(database, &graphs);
+    mark_unanalyzed(&mut graphs, &collected.ignored, &missing);
+    (graphs, warnings)
+}
+
 #[allow(clippy::too_many_lines)]
 async fn run_scan_pipeline(
     pool: &PgPool,
@@ -460,12 +522,29 @@ async fn run_scan_pipeline(
     let run_pillars = pillars.clone();
     let engine_cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let engine_cancel_for_blocking = Arc::clone(&engine_cancel_flag);
+    let (registries, registry_warnings) = if pillars.contains(&Pillar::Sca) {
+        registry_resolution(pool, ctx, scan_job.organization_id).await
+    } else {
+        (None, Vec::new())
+    };
+    let runtime = Handle::current();
 
     let mut blocking_handle = tokio::task::spawn_blocking(move || {
         let ws_guard = ws_for_blocking;
         let repo_root = ws_guard.repo_dir().to_path_buf();
         let safe_cfg = load_safe_repo_config(&repo_root, &scan_target, &run_pillars);
-        let scanners = engine_provider.build_scanners(&run_pillars);
+        let dependencies = run_pillars.contains(&Pillar::Sca).then(|| {
+            collect_dependencies(
+                &scan_target,
+                &safe_cfg.excludes,
+                engine_provider.offline_database_dir().as_deref(),
+                registries,
+                &runtime,
+                Arc::clone(&engine_cancel_for_blocking),
+            )
+        });
+        let graphs = dependencies.as_ref().map_or(&[][..], |(graphs, _)| graphs);
+        let scanners = engine_provider.build_scanners_with_dependencies(&run_pillars, graphs);
         let request = ScanRequest {
             target: scan_target,
             mode: ScanMode::Full,
@@ -485,6 +564,11 @@ async fn run_scan_pipeline(
             &options,
             Some(engine_cancel_for_blocking.as_ref()),
         );
+        if let Some((graphs, warnings)) = dependencies {
+            out.dependency_graphs = Some(graphs);
+            out.warnings.extend(warnings);
+            out.warnings.extend(registry_warnings);
+        }
         out.warnings.extend(safe_cfg.warnings);
         out.warnings.sort();
         out.warnings.dedup();

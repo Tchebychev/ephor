@@ -73,6 +73,12 @@ pub struct DependencyVulnerabilityResponse {
     pub fixed_version: Option<String>,
     /// An active triage decision exists for this alert.
     pub triaged: bool,
+    /// Index of the graph of `manifest`, when the snapshot has one.
+    #[sqlx(skip)]
+    pub graph: Option<usize>,
+    /// Indices of the affected packages in that graph.
+    #[sqlx(skip)]
+    pub packages: Vec<usize>,
 }
 
 /// Latest dependency graphs of a tracked reference.
@@ -193,6 +199,24 @@ pub async fn get_project_dependencies(
     .bind(tracked_id)
     .fetch_all(&state.pool)
     .await?;
+    locate_packages(&response.graphs, &mut response.vulnerabilities);
 
     Ok(Json(response))
+}
+
+fn locate_packages(
+    graphs: &[DependencyGraph],
+    vulnerabilities: &mut [DependencyVulnerabilityResponse],
+) {
+    for vulnerability in vulnerabilities {
+        let graph = graphs.iter().enumerate().find(|(_, graph)| {
+            graph.manifest == vulnerability.manifest
+                && graph.ecosystem.osv_name() == vulnerability.ecosystem
+        });
+        if let Some((index, graph)) = graph {
+            vulnerability.graph = Some(index);
+            vulnerability.packages =
+                graph.find_packages(&vulnerability.package, Some(&vulnerability.version));
+        }
+    }
 }

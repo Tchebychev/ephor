@@ -11,6 +11,7 @@ pub mod ldap;
 pub mod oidc;
 pub mod organizations;
 pub mod projects;
+pub mod registries;
 pub mod retention;
 pub mod scan_jobs;
 pub mod scan_schedules;
