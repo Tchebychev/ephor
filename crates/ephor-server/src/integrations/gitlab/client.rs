@@ -4,18 +4,23 @@ use std::fmt;
 use std::time::Duration;
 
 use base64::Engine as _;
+use chrono::{DateTime, Utc};
 use reqwest::header::{HeaderValue, ACCEPT, CONTENT_TYPE};
 use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+use crate::git_refs::{GitRefKind, GitReference};
 use crate::integrations::gitlab::models::GitLabAuthKind;
 use crate::integrations::gitlab::DEFAULT_GITLAB_BASE_URL;
 use crate::net::{OutboundHttpClient, OutboundHttpConfig, OutboundHttpError};
 
 /// Maximum number of retries after HTTP `409 Conflict` (or `429`) when posting a Commit Status.
 pub const COMMIT_STATUS_MAX_CONFLICT_RETRIES: usize = 4;
+
+const GITLAB_REFERENCE_PAGE_SIZE: u32 = 100;
+const MAX_GITLAB_REFERENCE_PAGES: u32 = 50;
 
 /// Default base backoff delay before retrying a `409 Conflict` Commit Status update.
 pub const DEFAULT_CONFLICT_RETRY_BASE_DELAY: Duration = Duration::from_millis(100);
@@ -97,6 +102,35 @@ pub struct GitLabRemoteProject {
     /// Optional owning namespace metadata.
     #[serde(default)]
     pub namespace: Option<GitLabRemoteNamespace>,
+}
+
+/// GitLab branch or tag returned for a repository's remote reference inventory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitLabRemoteReference {
+    /// Short branch or tag name.
+    pub name: String,
+    /// Branch or tag.
+    pub kind: GitRefKind,
+    /// Head commit time for branches; tags do not expose branch activity.
+    pub last_activity_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabRepositoryBranch {
+    name: String,
+    #[serde(default)]
+    commit: Option<GitLabBranchCommit>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabBranchCommit {
+    #[serde(default)]
+    committed_date: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabRepositoryTag {
+    name: String,
 }
 
 /// Namespace metadata embedded inside a GitLab project response.
@@ -445,6 +479,84 @@ impl GitLabClient {
         let url = format!("{}/api/v4/projects/{gitlab_project_id}", self.base_url);
         let resp = self.send_authenticated(Method::GET, &url, None).await?;
         parse_json_response(resp).await
+    }
+
+    /// Lists repository branches and tags, including each branch head commit's activity time.
+    pub async fn list_project_references(
+        &self,
+        gitlab_project_id: i64,
+    ) -> Result<Vec<GitLabRemoteReference>, GitLabClientError> {
+        let mut references = Vec::new();
+
+        for page in 1..=MAX_GITLAB_REFERENCE_PAGES + 1 {
+            let url = format!(
+                "{}/api/v4/projects/{gitlab_project_id}/repository/branches?per_page={GITLAB_REFERENCE_PAGE_SIZE}&page={page}",
+                self.base_url
+            );
+            let response = self.send_authenticated(Method::GET, &url, None).await?;
+            let branches: Vec<GitLabRepositoryBranch> = parse_json_response(response).await?;
+            if page > MAX_GITLAB_REFERENCE_PAGES {
+                if branches.is_empty() {
+                    break;
+                }
+                return Err(GitLabClientError::Decode(
+                    "GitLab branch listing exceeded the maximum page count".to_string(),
+                ));
+            }
+
+            let batch_len = branches.len();
+            for branch in branches {
+                GitReference::new(GitRefKind::Branch, &branch.name).map_err(|_| {
+                    GitLabClientError::Decode(
+                        "GitLab returned an invalid branch reference".to_string(),
+                    )
+                })?;
+                references.push(GitLabRemoteReference {
+                    name: branch.name,
+                    kind: GitRefKind::Branch,
+                    last_activity_at: branch.commit.and_then(|commit| commit.committed_date),
+                });
+            }
+            if batch_len < GITLAB_REFERENCE_PAGE_SIZE as usize {
+                break;
+            }
+        }
+
+        for page in 1..=MAX_GITLAB_REFERENCE_PAGES + 1 {
+            let url = format!(
+                "{}/api/v4/projects/{gitlab_project_id}/repository/tags?per_page={GITLAB_REFERENCE_PAGE_SIZE}&page={page}",
+                self.base_url
+            );
+            let response = self.send_authenticated(Method::GET, &url, None).await?;
+            let tags: Vec<GitLabRepositoryTag> = parse_json_response(response).await?;
+            if page > MAX_GITLAB_REFERENCE_PAGES {
+                if tags.is_empty() {
+                    break;
+                }
+                return Err(GitLabClientError::Decode(
+                    "GitLab tag listing exceeded the maximum page count".to_string(),
+                ));
+            }
+
+            let batch_len = tags.len();
+            for tag in tags {
+                GitReference::new(GitRefKind::Tag, &tag.name).map_err(|_| {
+                    GitLabClientError::Decode(
+                        "GitLab returned an invalid tag reference".to_string(),
+                    )
+                })?;
+                references.push(GitLabRemoteReference {
+                    name: tag.name,
+                    kind: GitRefKind::Tag,
+                    last_activity_at: None,
+                });
+            }
+            if batch_len < GITLAB_REFERENCE_PAGE_SIZE as usize {
+                break;
+            }
+        }
+
+        Ok(references)
     }
 
     /// Publishes a GitLab Commit Status (`POST /api/v4/projects/:id/statuses/:sha`) with automatic

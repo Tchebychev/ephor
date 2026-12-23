@@ -11,10 +11,12 @@ use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::RwLock;
+use url::Url;
 use utoipa::ToSchema;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::git_refs::{GitRefKind, GitReference};
 use crate::net::{OutboundHttpClient, OutboundHttpError};
 
 /// Canonical REST API base URL for `github.com`.
@@ -222,6 +224,17 @@ pub struct GitHubRepository {
     pub html_url: Option<String>,
 }
 
+/// GitHub branch or tag returned for a repository's remote reference inventory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitHubRemoteReference {
+    /// Short branch or tag name.
+    pub name: String,
+    /// Branch or tag.
+    pub kind: GitRefKind,
+    /// Head commit time for branches; tags do not expose branch activity.
+    pub last_activity_at: Option<DateTime<Utc>>,
+}
+
 fn default_branch_name() -> String {
     "main".to_string()
 }
@@ -334,11 +347,98 @@ struct InstallationReposPage {
 }
 
 #[derive(Debug, Serialize)]
+struct GitHubRefsQuery<'a> {
+    query: &'static str,
+    variables: GitHubRefsVariables<'a>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GitHubRefsVariables<'a> {
+    owner: &'a str,
+    name: &'a str,
+    ref_prefix: &'a str,
+    first: usize,
+    after: Option<&'a str>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubRefsQueryResponse {
+    data: Option<GitHubRefsQueryData>,
+    #[serde(default)]
+    errors: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubRefsQueryData {
+    repository: Option<GitHubRefsRepository>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubRefsRepository {
+    refs: GitHubRefsPage,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GitHubRefsPage {
+    nodes: Vec<GitHubRefNode>,
+    page_info: GitHubPageInfo,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubRefNode {
+    name: String,
+    #[serde(default)]
+    target: Option<GitHubRefTarget>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GitHubRefTarget {
+    #[serde(default)]
+    committed_date: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GitHubPageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
 struct IssueCommentPayload<'a> {
     body: &'a str,
 }
 
-/// REST API client for `github.com`, GHE.com, and GHES backed by [`OutboundHttpClient`].
+const GITHUB_REFS_PER_PAGE: usize = 100;
+const GITHUB_REFS_QUERY: &str = r"
+query($owner: String!, $name: String!, $refPrefix: String!, $first: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    refs(
+      refPrefix: $refPrefix,
+      first: $first,
+      after: $after,
+      orderBy: { field: ALPHABETICAL, direction: ASC }
+    ) {
+      nodes {
+        name
+        target {
+          ... on Commit {
+            committedDate
+          }
+        }
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+}";
+
+/// REST and GraphQL API client for `github.com`, GHE.com, and GHES backed by [`OutboundHttpClient`].
 #[derive(Debug, Clone)]
 pub struct GitHubApiClient {
     api_base_url: String,
@@ -541,6 +641,134 @@ impl GitHubApiClient {
             }
         }
         Ok(all)
+    }
+
+    /// Lists repository branches and tags, including each branch head commit's activity time.
+    pub async fn list_repository_references(
+        &self,
+        iat: &str,
+        owner: &str,
+        repository: &str,
+    ) -> Result<Vec<GitHubRemoteReference>, GitHubClientError> {
+        let endpoint = self.graphql_endpoint()?;
+        let mut references = self
+            .list_references_by_prefix(
+                &endpoint,
+                iat,
+                owner,
+                repository,
+                "refs/heads/",
+                GitRefKind::Branch,
+            )
+            .await?;
+        references.extend(
+            self.list_references_by_prefix(
+                &endpoint,
+                iat,
+                owner,
+                repository,
+                "refs/tags/",
+                GitRefKind::Tag,
+            )
+            .await?,
+        );
+        Ok(references)
+    }
+
+    async fn list_references_by_prefix(
+        &self,
+        endpoint: &str,
+        iat: &str,
+        owner: &str,
+        repository: &str,
+        ref_prefix: &str,
+        kind: GitRefKind,
+    ) -> Result<Vec<GitHubRemoteReference>, GitHubClientError> {
+        let mut references = Vec::new();
+        let mut after = None;
+
+        for _ in 0..MAX_REPO_LIST_PAGES {
+            let request = GitHubRefsQuery {
+                query: GITHUB_REFS_QUERY,
+                variables: GitHubRefsVariables {
+                    owner,
+                    name: repository,
+                    ref_prefix,
+                    first: GITHUB_REFS_PER_PAGE,
+                    after: after.as_deref(),
+                },
+            };
+            let builder = self
+                .http
+                .request(Method::POST, endpoint)?
+                .header(ACCEPT, "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+                .header(AUTHORIZATION, format!("Bearer {iat}"))
+                .json(&request);
+            let response: GitHubRefsQueryResponse = self.send_json(builder).await?;
+            if !response.errors.is_empty() {
+                return Err(GitHubClientError::InvalidResponse(
+                    "GitHub GraphQL reference query returned errors".to_string(),
+                ));
+            }
+
+            let page = response
+                .data
+                .and_then(|data| data.repository)
+                .map(|repository| repository.refs)
+                .ok_or_else(|| {
+                    GitHubClientError::InvalidResponse(
+                        "GitHub GraphQL response omitted repository references".to_string(),
+                    )
+                })?;
+            let has_next_page = page.page_info.has_next_page;
+            let end_cursor = page.page_info.end_cursor;
+
+            for node in page.nodes {
+                GitReference::new(kind, &node.name).map_err(|_| {
+                    GitHubClientError::InvalidResponse(
+                        "GitHub returned an invalid repository reference".to_string(),
+                    )
+                })?;
+                references.push(GitHubRemoteReference {
+                    name: node.name,
+                    kind,
+                    last_activity_at: if kind == GitRefKind::Branch {
+                        node.target.and_then(|target| target.committed_date)
+                    } else {
+                        None
+                    },
+                });
+            }
+
+            if !has_next_page {
+                return Ok(references);
+            }
+            after = Some(end_cursor.ok_or_else(|| {
+                GitHubClientError::InvalidResponse(
+                    "GitHub GraphQL pagination omitted its cursor".to_string(),
+                )
+            })?);
+        }
+
+        Err(GitHubClientError::InvalidResponse(
+            "GitHub reference listing exceeded the maximum page count".to_string(),
+        ))
+    }
+
+    fn graphql_endpoint(&self) -> Result<String, GitHubClientError> {
+        let mut endpoint = Url::parse(&self.api_base_url).map_err(|err| {
+            GitHubClientError::InvalidResponse(format!("invalid GitHub API base URL: {err}"))
+        })?;
+        let path = endpoint.path().trim_end_matches('/');
+        let graphql_path = path.strip_suffix("/api/v3").map_or_else(
+            || format!("{path}/graphql"),
+            |prefix| format!("{prefix}/api/graphql"),
+        );
+        endpoint.set_path(&graphql_path);
+        endpoint.set_query(None);
+        endpoint.set_fragment(None);
+        Ok(endpoint.to_string())
     }
 
     /// Creates a new GitHub Check Run (`POST /repos/{owner}/{repo}/check-runs`).
