@@ -21,6 +21,7 @@ import type { AppView, ProjectRiskSummary } from "../components/LeftRail";
 import { LeftRail } from "../components/LeftRail";
 import { ProjectDependenciesPanel } from "../components/ProjectDependenciesPanel";
 import { ProjectScanJobsPanel } from "../components/ProjectScanJobsPanel";
+import { ProjectViewNavigation } from "../components/ProjectViewNavigation";
 
 export interface WorkbenchPageProps {
   me: AuthMeResponse;
@@ -72,12 +73,7 @@ const SEVERITIES: { id: QualityGateSeverity | "all"; label: string }[] = [
   { id: "low", label: "LOW" },
 ];
 
-type ProjectView = "alerts" | "dependencies";
-
-const PROJECT_VIEWS: { id: ProjectView; label: string }[] = [
-  { id: "alerts", label: "Alertes" },
-  { id: "dependencies", label: "Dépendances" },
-];
+type ProjectView = "alerts" | "dependencies" | "server-scans";
 
 const EMPTY_COUNTS: AlertBucketCounts = {
   open: 0,
@@ -212,9 +208,11 @@ export function WorkbenchPage({
   // and keep an open inspector anchored on a visible row during normal filtering.
   const showDependencies =
     projectView === "dependencies" && selectedProject !== null && scopeMode === "global";
+  const showServerScans =
+    projectView === "server-scans" && selectedProject !== null && scopeMode === "global";
   useEffect(() => {
     // The dependency tree may open an alert that the current list filters hide.
-    if (showDependencies) return;
+    if (showDependencies || showServerScans) return;
     if (selectedAlertId === null) {
       expandedDeepLinkRef.current = null;
       return;
@@ -241,6 +239,7 @@ export function WorkbenchPage({
     onSelectBucket,
     onSelectAlert,
     showDependencies,
+    showServerScans,
   ]);
 
   useEffect(() => {
@@ -314,8 +313,8 @@ export function WorkbenchPage({
           display: "flex",
           flexDirection: "column",
           minWidth: 0,
-          // The dependency view keeps a minimum height, so narrow screens scroll the page.
-          overflow: showDependencies ? "auto" : "hidden",
+          // Project data views may exceed the viewport on narrow screens.
+          overflow: showDependencies || showServerScans ? "auto" : "hidden",
         }}
       >
         {/* Global Top Header: Title + Searchbar + Security Gate */}
@@ -363,23 +362,6 @@ export function WorkbenchPage({
             </div>
           </div>
 
-          {activeProjectObj && scopeMode === "global" && (
-            <div role="group" aria-label="Vue du projet" style={{ display: "flex", gap: 4 }}>
-              {PROJECT_VIEWS.map((view) => (
-                <button
-                  key={view.id}
-                  type="button"
-                  data-testid={`project-view-${view.id}`}
-                  className={`cc-chip ${projectView === view.id ? "cc-chip-active" : ""}`}
-                  aria-pressed={projectView === view.id}
-                  onClick={() => setProjectView(view.id)}
-                >
-                  {view.label}
-                </button>
-              ))}
-            </div>
-          )}
-
           <HeaderSearch
             value={search}
             onChange={setSearch}
@@ -425,250 +407,264 @@ export function WorkbenchPage({
           </div>
         </header>
 
-        {projectForRefs && (
-          <div className="cc-ref-bar">
-            {refsQuery.isError && (
-              <span role="alert">Impossible de charger les références Git.</span>
-            )}
-            {refsPage ? (
-              <GitReferenceSelector
-                references={refs}
-                availableBranches={
-                  referenceProject?.tracked_branches.map((branch) => branch.name) ?? []
-                }
-                defaultBranch={referenceProject?.default_branch}
-                value={effectiveGitRef ?? ALL_GIT_REFERENCES}
-                onChange={onSelectGitRef}
-                hasMore={refsQuery.hasNextPage}
-                isLoadingMore={refsQuery.isFetchingNextPage}
-                onLoadMore={() => void refsQuery.fetchNextPage()}
-              />
-            ) : refsQuery.isPending ? (
-              <span role="status">Chargement des références Git…</span>
-            ) : null}
-          </div>
-        )}
-
-        {activeProjectObj && scopeMode === "global" && (
-          <ProjectScanJobsPanel
-            key={activeProjectObj.id}
-            me={me}
-            organization={selectedOrg}
-            project={activeProjectObj}
-            onSelectGitRef={onSelectGitRef}
-          />
-        )}
-
-        {showDependencies && activeProjectObj ? (
-          <ProjectDependenciesPanel
-            key={`${activeProjectObj.id}:${scopedRef ?? ""}`}
-            organization={selectedOrg}
-            project={activeProjectObj}
-            gitRef={scopedRef}
-            onOpenAlert={onSelectAlert}
-          />
-        ) : (
-          <>
-        {/* Dedicated Collapsible "Filtres" Section: Status + Pillar + Severity + Project */}
-        <section
-          data-testid="workbench-filters-section"
-          style={{
-            borderBottom: "1px solid var(--border-subtle)",
-            background: "var(--bg-canvas)",
-            padding: "8px 16px",
-          }}
+        <div
+          className={`cc-project-content ${
+            activeProjectObj && scopeMode === "global" ? "cc-project-content-with-nav" : ""
+          }`}
         >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 8,
-            }}
-          >
-            <button
-              type="button"
-              data-testid="toggle-filters-btn"
-              onClick={() => setFiltersOpen((v) => !v)}
-              style={{
-                background: "transparent",
-                border: "none",
-                color: "var(--text-secondary)",
-                fontSize: 11.5,
-                fontWeight: 700,
-                textTransform: "uppercase",
-                letterSpacing: "0.06em",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 6,
-                padding: "2px 0",
-              }}
-            >
-              <Filter size={12} />
-              Filtres
-              {activeFilterCount > 0 && (
-                <span
+          {activeProjectObj && scopeMode === "global" && (
+            <ProjectViewNavigation
+              current={projectView}
+              openAlerts={bucketCounts.open}
+              onChange={setProjectView}
+              referenceControl={
+                projectForRefs ? (
+                  <>
+                    {refsQuery.isError && (
+                      <span role="alert">Impossible de charger les références Git.</span>
+                    )}
+                    {refsPage ? (
+                      <GitReferenceSelector
+                        references={refs}
+                        availableBranches={
+                          referenceProject?.tracked_branches.map((branch) => branch.name) ?? []
+                        }
+                        defaultBranch={referenceProject?.default_branch}
+                        value={effectiveGitRef ?? ALL_GIT_REFERENCES}
+                        onChange={onSelectGitRef}
+                        hasMore={refsQuery.hasNextPage}
+                        isLoadingMore={refsQuery.isFetchingNextPage}
+                        onLoadMore={() => void refsQuery.fetchNextPage()}
+                      />
+                    ) : refsQuery.isPending ? (
+                      <span role="status">Chargement des références Git…</span>
+                    ) : null}
+                  </>
+                ) : null
+              }
+            />
+          )}
+          <div className="cc-project-content-main">
+            {showServerScans && activeProjectObj ? (
+              <ProjectScanJobsPanel
+                key={activeProjectObj.id}
+                me={me}
+                organization={selectedOrg}
+                project={activeProjectObj}
+                onSelectGitRef={onSelectGitRef}
+              />
+            ) : showDependencies && activeProjectObj ? (
+              <ProjectDependenciesPanel
+                key={`${activeProjectObj.id}:${scopedRef ?? ""}`}
+                organization={selectedOrg}
+                project={activeProjectObj}
+                gitRef={scopedRef}
+                onOpenAlert={onSelectAlert}
+              />
+            ) : (
+              <>
+                {/* Dedicated Collapsible "Filtres" Section: Status + Pillar + Severity + Project */}
+                <section
+                  data-testid="workbench-filters-section"
                   style={{
-                    fontSize: 10.5,
-                    background: "var(--accent)",
-                    color: "#fff",
-                    padding: "0 6px",
-                    borderRadius: 999,
+                    borderBottom: "1px solid var(--border-subtle)",
+                    background: "var(--bg-canvas)",
+                    padding: "8px 16px",
                   }}
                 >
-                  {activeFilterCount}
-                </span>
-              )}
-              {filtersOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-            </button>
-
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              {activeProjectObj && (
-                <span
-                  className="cc-badge"
-                  style={{
-                    background: "var(--bg-surface)",
-                    color: "var(--text-secondary)",
-                    borderColor: "var(--border-strong)",
-                    gap: 5,
-                  }}
-                >
-                  Projet : {activeProjectObj.name}
-                  <button
-                    type="button"
-                    aria-label="Retirer le filtre projet"
-                    onClick={() => onSelectProject(null)}
+                  <div
                     style={{
-                      background: "transparent",
-                      border: "none",
-                      color: "var(--text-dim)",
-                      padding: 0,
-                      display: "inline-flex",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
                     }}
                   >
-                    <X size={11} />
-                  </button>
-                </span>
-              )}
-
-              {hasActiveFilters && (
-                <button
-                  type="button"
-                  className="cc-btn"
-                  data-testid="reset-filters-btn"
-                  onClick={() => {
-                    setPillar("all");
-                    setSeverity("all");
-                    onSelectBucket("open");
-                    setSearch("");
-                  }}
-                  style={{ padding: "3px 8px", fontSize: 11.5 }}
-                >
-                  <RotateCcw size={11} /> Réinitialiser
-                </button>
-              )}
-            </div>
-          </div>
-
-          {filtersOpen && (
-            <div
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: 7,
-                marginTop: 8,
-                paddingTop: 8,
-                borderTop: "1px solid var(--border-row)",
-              }}
-            >
-              {/* Row 1: Statut */}
-              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-                <FilterGroupLabel>Statut</FilterGroupLabel>
-                {BUCKET_FILTERS.map((item) => {
-                  const count = bucketCounts[item.id];
-                  const isActive = bucket === item.id;
-                  return (
                     <button
-                      key={item.id}
                       type="button"
-                      data-testid={`bucket-nav-${item.id}`}
-                      className={`cc-chip ${isActive ? "cc-chip-active" : ""}`}
-                      onClick={() => onSelectBucket(item.id)}
-                      style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                      data-testid="toggle-filters-btn"
+                      onClick={() => setFiltersOpen((v) => !v)}
+                      style={{
+                        background: "transparent",
+                        border: "none",
+                        color: "var(--text-secondary)",
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        textTransform: "uppercase",
+                        letterSpacing: "0.06em",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 6,
+                        padding: "2px 0",
+                      }}
                     >
-                      <span>{item.label}</span>
-                      <span
-                        data-testid={`bucket-count-${item.id}`}
-                        style={{
-                          fontSize: 10.5,
-                          opacity: isActive ? 0.95 : 0.75,
-                          fontVariantNumeric: "tabular-nums",
-                        }}
-                      >
-                        {count}
-                      </span>
+                      <Filter size={12} />
+                      Filtres
+                      {activeFilterCount > 0 && (
+                        <span
+                          style={{
+                            fontSize: 10.5,
+                            background: "var(--accent)",
+                            color: "#fff",
+                            padding: "0 6px",
+                            borderRadius: 999,
+                          }}
+                        >
+                          {activeFilterCount}
+                        </span>
+                      )}
+                      {filtersOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
                     </button>
-                  );
-                })}
-              </div>
 
-              {/* Row 2: Pilier + Sévérité */}
-              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-                <FilterGroupLabel>Pilier</FilterGroupLabel>
-                {PILLARS.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    data-testid={`filter-pillar-${p.id}`}
-                    className={`cc-chip ${pillar === p.id ? "cc-chip-active" : ""}`}
-                    onClick={() => setPillar(p.id)}
-                  >
-                    {p.label}
-                  </button>
-                ))}
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      {activeProjectObj && (
+                        <span
+                          className="cc-badge"
+                          style={{
+                            background: "var(--bg-surface)",
+                            color: "var(--text-secondary)",
+                            borderColor: "var(--border-strong)",
+                            gap: 5,
+                          }}
+                        >
+                          Projet : {activeProjectObj.name}
+                          <button
+                            type="button"
+                            aria-label="Retirer le filtre projet"
+                            onClick={() => onSelectProject(null)}
+                            style={{
+                              background: "transparent",
+                              border: "none",
+                              color: "var(--text-dim)",
+                              padding: 0,
+                              display: "inline-flex",
+                            }}
+                          >
+                            <X size={11} />
+                          </button>
+                        </span>
+                      )}
 
-                <span
-                  aria-hidden="true"
-                  style={{
-                    width: 1,
-                    height: 18,
-                    background: "var(--border-subtle)",
-                    margin: "0 6px",
-                  }}
-                />
+                      {hasActiveFilters && (
+                        <button
+                          type="button"
+                          className="cc-btn"
+                          data-testid="reset-filters-btn"
+                          onClick={() => {
+                            setPillar("all");
+                            setSeverity("all");
+                            onSelectBucket("open");
+                            setSearch("");
+                          }}
+                          style={{ padding: "3px 8px", fontSize: 11.5 }}
+                        >
+                          <RotateCcw size={11} /> Réinitialiser
+                        </button>
+                      )}
+                    </div>
+                  </div>
 
-                <FilterGroupLabel>Sévérité</FilterGroupLabel>
-                {SEVERITIES.map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    data-testid={`filter-severity-${s.id}`}
-                    className={`cc-chip ${severity === s.id ? "cc-chip-active" : ""}`}
-                    onClick={() => setSeverity(s.id)}
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </section>
+                  {filtersOpen && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 7,
+                        marginTop: 8,
+                        paddingTop: 8,
+                        borderTop: "1px solid var(--border-row)",
+                      }}
+                    >
+                      {/* Row 1: Statut */}
+                      <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                        <FilterGroupLabel>Statut</FilterGroupLabel>
+                        {BUCKET_FILTERS.map((item) => {
+                          const count = bucketCounts[item.id];
+                          const isActive = bucket === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              data-testid={`bucket-nav-${item.id}`}
+                              className={`cc-chip ${isActive ? "cc-chip-active" : ""}`}
+                              onClick={() => onSelectBucket(item.id)}
+                              style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                            >
+                              <span>{item.label}</span>
+                              <span
+                                data-testid={`bucket-count-${item.id}`}
+                                style={{
+                                  fontSize: 10.5,
+                                  opacity: isActive ? 0.95 : 0.75,
+                                  fontVariantNumeric: "tabular-nums",
+                                }}
+                              >
+                                {count}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
 
-        {/* Virtualized Dense Table */}
-        {canLoadAlerts && alertsQuery.isError ? (
-          <div className="cc-ref-bar" role="alert">Impossible de charger les alertes de ce périmètre.</div>
-        ) : !awaitingRef || !refsQuery.isError ? (
-          <AlertsTable
-            alerts={items}
-            selectedAlertId={selectedAlertId}
-            selectedRowRef={selectedRowRef}
-            onSelectAlert={onSelectAlert}
-            isLoading={alertsQuery.isLoading || awaitingRef}
-            showGitRef={scopedRef === null && scopeMode !== "pr"}
-          />
-        ) : null}
-          </>
-        )}
+                      {/* Row 2: Pilier + Sévérité */}
+                      <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                        <FilterGroupLabel>Pilier</FilterGroupLabel>
+                        {PILLARS.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            data-testid={`filter-pillar-${p.id}`}
+                            className={`cc-chip ${pillar === p.id ? "cc-chip-active" : ""}`}
+                            onClick={() => setPillar(p.id)}
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            width: 1,
+                            height: 18,
+                            background: "var(--border-subtle)",
+                            margin: "0 6px",
+                          }}
+                        />
+
+                        <FilterGroupLabel>Sévérité</FilterGroupLabel>
+                        {SEVERITIES.map((s) => (
+                          <button
+                            key={s.id}
+                            type="button"
+                            data-testid={`filter-severity-${s.id}`}
+                            className={`cc-chip ${severity === s.id ? "cc-chip-active" : ""}`}
+                            onClick={() => setSeverity(s.id)}
+                          >
+                            {s.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </section>
+
+                {/* Virtualized Dense Table */}
+                {canLoadAlerts && alertsQuery.isError ? (
+                  <div className="cc-ref-bar" role="alert">Impossible de charger les alertes de ce périmètre.</div>
+                ) : !awaitingRef || !refsQuery.isError ? (
+                  <AlertsTable
+                    alerts={items}
+                    selectedAlertId={selectedAlertId}
+                    selectedRowRef={selectedRowRef}
+                    onSelectAlert={onSelectAlert}
+                    isLoading={alertsQuery.isLoading || awaitingRef}
+                    showGitRef={scopedRef === null && scopeMode !== "pr"}
+                  />
+                ) : null}
+              </>
+            )}
+          </div>
+        </div>
       </main>
 
       {selectedAlertId && (

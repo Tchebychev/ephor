@@ -122,7 +122,21 @@ test("the dependency tree expands, searches, filters vulnerabilities and opens a
   await login(page);
   await uploadGraph(page);
   await page.goto(`${server.baseUrl}/?org=${server.orgSlug}&project=${server.projectSlug}`);
-  await page.getByTestId("project-view-dependencies").click();
+  const projectHeader = page.getByTestId("command-center-workbench").locator("main > header");
+  await expect(projectHeader.getByTestId("project-view-dependencies")).toHaveCount(0);
+  const projectNavigation = page.getByRole("navigation", { name: "Sections du projet" });
+  await expect(projectNavigation).toBeVisible();
+  await projectNavigation.getByTestId("project-view-alerts").click();
+  await expect(projectNavigation.getByTestId("project-view-alerts")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.getByTestId("workbench-filters-section")).toBeVisible();
+  await projectNavigation.getByTestId("project-view-dependencies").click();
+  await expect(projectNavigation.getByTestId("project-view-dependencies")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
 
   const tree = page.getByRole("tree", { name: "Arbre des dépendances" });
   const rows = tree.getByRole("treeitem");
@@ -159,6 +173,9 @@ test("the dependency tree expands, searches, filters vulnerabilities and opens a
 
   await page.getByRole("button", { name: "Fermer le détail de l'alerte" }).click();
   await page.setViewportSize({ width: 320, height: 640 });
+  await expect(projectNavigation).toBeVisible();
+  await expect(projectNavigation.getByTestId("project-view-dependencies")).toBeVisible();
+  await expect(projectNavigation.getByTestId("project-view-server-scans")).toBeVisible();
   await expect(row("urllib3@2.2.3")).toBeVisible();
 });
 
