@@ -1513,6 +1513,136 @@ label.cc-wizard-field > span:first-child,
   font-size: 12.5px;
 }
 
+.cc-project-content {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.cc-project-content-with-nav {
+  display: grid;
+  grid-template-columns: 208px minmax(0, 1fr);
+}
+
+.cc-project-content-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.cc-project-view-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 10px;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.cc-project-view-nav-title {
+  margin: 0;
+  padding: 0 8px 8px;
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.cc-project-view-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cc-project-view-option:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-strong);
+}
+
+.cc-project-view-option:focus-visible {
+  outline: 2px solid var(--accent-border);
+  outline-offset: 1px;
+}
+
+.cc-project-view-option-active {
+  border-color: var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-strong);
+}
+
+.cc-project-view-option-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cc-project-view-option-title {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.cc-project-view-option-description {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.cc-project-view-count {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+  .cc-project-content-with-nav {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .cc-project-view-nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    padding: 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .cc-project-view-nav-title {
+    grid-column: 1 / -1;
+    padding: 0 4px 4px;
+  }
+
+  .cc-project-view-option {
+    gap: 6px;
+    padding: 7px 6px;
+  }
+
+  .cc-project-view-option-description {
+    display: none;
+  }
+}
+
 .cc-dep-state {
   padding: 16px;
   color: var(--text-muted);
