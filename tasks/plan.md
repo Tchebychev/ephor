@@ -2,7 +2,7 @@
 
 Source spec: [SPEC-provider-core-auth.md](../spec/SPEC-provider-core-auth.md)
 
-Status: Approved — paused at the authentication checkpoint for review.
+Status: Approved — Task 4 complete; Task 5 is in progress.
 
 ## Overview
 
@@ -33,11 +33,11 @@ Detailed acceptance criteria, verification commands, dependencies, and files are
 - [x] Formatting, `go vet`, and all Go unit tests pass.
 - [x] The module builds under the declared Go 1.25 baseline.
 - [x] Mocked tests cover session cookies, CSRF/Origin headers, and secret-safe errors.
-- [ ] Review the client/auth boundary before wiring it into provider configuration.
+- [x] Review the client/auth boundary before wiring it into provider configuration.
 
 ### Phase 2: Integration and Delivery
 
-- [ ] Task 4: Wire provider configuration to the authenticated client.
+- [x] Task 4: Wire provider configuration to the authenticated client.
 - [ ] Task 5: Document provider usage and repository development commands.
 - [ ] Task 6: Add conditional Go validation to GitHub Actions and the CI Gate.
 

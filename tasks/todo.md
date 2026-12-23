@@ -3,7 +3,7 @@
 Source spec: [SPEC-provider-core-auth.md](../spec/SPEC-provider-core-auth.md)
 Implementation plan: [plan.md](./plan.md)
 
-Status: Checkpoint after Task 3 — awaiting review before Task 4.
+Status: Implementation active — Task 4 complete; Task 5 is in progress.
 
 ## Task 1: Scaffolding the isolated Go provider module
 
@@ -89,23 +89,25 @@ Status: Checkpoint after Task 3 — awaiting review before Task 4.
 - [x] `go fmt ./...`, `go vet ./...`, and `go test ./...` pass.
 - [x] `go build ./...` passes with Go 1.25.14.
 - [x] The session and CSRF tests demonstrate that secrets are not exposed.
-- [ ] Review the auth/client boundary before provider configuration is wired to it.
+- [x] Review the auth/client boundary before provider configuration is wired to it.
 
 ## Task 4: Wiring provider configuration to the authenticated client
+
+**Status:** Complete
 
 **Description:** Resolve the endpoint from the provider attribute or `EPHOR_ENDPOINT`, read credentials only from `EPHOR_EMAIL` and `EPHOR_PASSWORD`, and configure the reusable client for later resources.
 
 **Acceptance criteria:**
-- [ ] Explicit `endpoint` configuration takes precedence over `EPHOR_ENDPOINT`.
-- [ ] Credentials are absent from the provider schema and required only when provider configuration runs.
-- [ ] Provider configuration exposes the authenticated client to resources and returns sanitized diagnostics for missing or invalid values.
-- [ ] Static provider schema validation performs no network request.
+- [x] Explicit `endpoint` configuration takes precedence over `EPHOR_ENDPOINT`.
+- [x] Credentials are absent from the provider schema and required only when provider configuration runs.
+- [x] Provider configuration exposes the authenticated client to resources and returns sanitized diagnostics for missing or invalid values.
+- [x] Static provider schema validation performs no network request.
 
 **Verification:**
-- [ ] `go test ./internal/provider`
-- [ ] `go test ./...`
-- [ ] `go vet ./...`
-- [ ] `httptest.Server` verifies the provider configuration-to-login flow and sanitized failures.
+- [x] `go test ./internal/provider`
+- [x] `go test ./...`
+- [x] `go vet ./...`
+- [x] `httptest.Server` verifies the provider configuration-to-login flow and sanitized failures.
 
 **Dependencies:** Tasks 1, 2, and 3
 
@@ -116,6 +118,8 @@ Status: Checkpoint after Task 3 — awaiting review before Task 4.
 **Estimated scope:** Small
 
 ## Task 5: Documenting provider usage and development
+
+**Status:** In progress
 
 **Description:** Add provider-specific setup guidance and update the repository's contributor and architecture docs to include the new Go module.
 
