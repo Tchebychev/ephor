@@ -1,0 +1,6 @@
+2006112337 test.ephor.reactor:core:jar:1.0-SNAPSHOT
+1557752641 test.ephor:leaf-c:jar:1.0:compile
+94500728 test.ephor:leaf:jar:core-test:1.0:test
+#
+2006112337 1557752641 compile
+2006112337 94500728 test

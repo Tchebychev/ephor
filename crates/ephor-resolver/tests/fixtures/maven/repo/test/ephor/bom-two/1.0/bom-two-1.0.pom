@@ -1,0 +1,13 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor</groupId>
+  <artifactId>bom-two</artifactId>
+  <version>1.0</version>
+  <packaging>pom</packaging>
+  <dependencyManagement>
+    <dependencies>
+      <dependency><groupId>test.ephor</groupId><artifactId>leaf-a</artifactId><version>2.0</version></dependency>
+      <dependency><groupId>test.ephor</groupId><artifactId>leaf-c</artifactId><version>1.0</version><scope>runtime</scope></dependency>
+    </dependencies>
+  </dependencyManagement>
+</project>

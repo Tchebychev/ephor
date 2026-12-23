@@ -1,5 +1,6 @@
 pub mod baseline;
 pub mod config;
+pub mod dependencies;
 pub mod exclude;
 pub mod fingerprint;
 pub mod git;

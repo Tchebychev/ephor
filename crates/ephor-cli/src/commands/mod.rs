@@ -1,4 +1,6 @@
 pub mod baseline;
+pub mod deps;
+mod deps_tree;
 pub mod doctor;
 pub mod push;
 pub mod scan;
@@ -8,9 +10,36 @@ pub mod update;
 use std::env;
 use std::path::{Path, PathBuf};
 
+use ephor_core::exclude::ExcludeMatcher;
 use ephor_engines::registry::EnginePaths;
+use ephor_lockfiles::Collected;
 use ephor_toolchain::manifest::ToolId;
 use ephor_toolchain::resolver::ToolchainResolver;
+
+/// Dependency graphs of `target`; when `online`, missing links are read from the registries.
+pub fn collect_dependency_graphs(
+    target: &Path,
+    excludes: &[String],
+    online: bool,
+    maven_profiles: &[String],
+) -> Collected {
+    let (matcher, mut warnings) = ExcludeMatcher::from_patterns(excludes);
+    let mut collected = ephor_lockfiles::collect(target, &matcher);
+    warnings.append(&mut collected.warnings);
+    if online {
+        let (settings, settings_warnings) =
+            ephor_resolver::settings_from_environment(maven_profiles);
+        warnings.extend(settings_warnings);
+        warnings.extend(ephor_resolver::resolve(
+            target,
+            &mut collected.graphs,
+            &settings,
+            &ephor_resolver::HttpFetcher::default(),
+        ));
+    }
+    collected.warnings = warnings;
+    collected
+}
 
 /// Resolves built-in curated rule directory strictly offline.
 pub fn locate_builtin_rules_dir(resolver: &ToolchainResolver) -> Option<PathBuf> {

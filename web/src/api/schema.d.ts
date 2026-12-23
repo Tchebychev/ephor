@@ -771,6 +771,23 @@ export interface paths {
         patch: operations["update_project"];
         trace?: never;
     };
+    "/api/v1/organizations/{org}/projects/{project}/dependencies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Returns the dependency graphs of a `Project` reference (`Viewer+`). */
+        get: operations["get_project_dependencies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{org}/projects/{project}/integrations/github": {
         parameters: {
             query?: never;
@@ -910,6 +927,76 @@ export interface paths {
         post?: never;
         /** Deletes a `ScanSchedule` (`SecurityLead+`, audited). */
         delete: operations["delete_scan_schedule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/registries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the registries of an `Organization` (`Admin` only). */
+        get: operations["list_registries"];
+        put?: never;
+        /** Adds a private registry, encrypting its password (`Admin` only). */
+        post: operations["create_registry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/registries/resolution": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Turns registry resolution of server `ScanJob`s on or off (`Admin` only). */
+        put: operations["update_resolution"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/registries/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Updates a private registry (`Admin` only). */
+        put: operations["update_registry"];
+        post?: never;
+        /** Removes a private registry and its password (`Admin` only). */
+        delete: operations["delete_registry"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/registries/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Checks that a registry answers with its credential (`Admin` only). */
+        post: operations["test_registry"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2158,6 +2245,14 @@ export interface components {
                 [key: string]: string;
             } | null;
         };
+        CreateRegistryRequest: {
+            ecosystem: components["schemas"]["RegistryEcosystem"];
+            /** @description Maven repository id (as in `settings.xml`), or a label for a Go proxy. */
+            name: string;
+            password?: string | null;
+            url: string;
+            username?: string | null;
+        };
         /** @description Request payload for `POST /api/v1/organizations/{org}/projects/{project}/scan-jobs`. */
         CreateScanJobRequest: {
             /** @description Optional subset of pillars (`sast`, `sca`, `secrets`). Defaults to all three pillars. */
@@ -2214,6 +2309,52 @@ export interface components {
             signing_secret: string;
             /** @description Persisted outbound webhook metadata. */
             webhook: components["schemas"]["OutboundWebhookResponse"];
+        };
+        /** @description Dependency graph of one manifest; `edges` link `packages` indices from parent to child. */
+        DependencyGraphSchema: {
+            /** @description `complete`, `partial` or `flat`. */
+            completeness: string;
+            /** @description OSV ecosystem name (`npm`, `crates.io`, `PyPI`, `Packagist`, `NuGet`, `Maven`, `Go`). */
+            ecosystem: string;
+            edges: number[][];
+            manifest: string;
+            packages: components["schemas"]["DependencyPackageSchema"][];
+            roots: number[];
+        };
+        /** @description One package of a dependency graph. */
+        DependencyPackageSchema: {
+            classifier?: string | null;
+            name: string;
+            /** @description `public`, `private_registry`, `git`, `path`, `workspace` or `unknown`. */
+            origin: string;
+            problem?: string | null;
+            registry_host?: string | null;
+            /** @description `compile` when omitted. */
+            scope?: string | null;
+            /** @description Maven artifact type when it is not `jar`. */
+            type?: string | null;
+            /** @description Present and `true` when the package was never checked for vulnerabilities. */
+            unanalyzed?: boolean | null;
+            version: string;
+        };
+        /** @description Open SCA `Alert` matching a package of the graphs. */
+        DependencyVulnerabilityResponse: {
+            /** Format: uuid */
+            alert_id: string;
+            ecosystem: string;
+            fixed_version?: string | null;
+            /** @description Index of the graph of `manifest`, when the snapshot has one. */
+            graph?: number | null;
+            manifest: string;
+            package: string;
+            /** @description Indices of the affected packages in that graph. */
+            packages: number[];
+            rule_id: string;
+            severity: string;
+            title: string;
+            /** @description An active triage decision exists for this alert. */
+            triaged: boolean;
+            version: string;
         };
         /**
          * @description Effective classification bucket shared by the Command Center UI and Security Gate evaluation.
@@ -2983,6 +3124,21 @@ export interface components {
             /** @description Canonical IANA timezone identifier. */
             timezone: string;
         };
+        /** @description Latest dependency graphs of a tracked reference. */
+        ProjectDependenciesResponse: {
+            /**
+             * Format: date-time
+             * @description `null` when no successful full SCA scan has stored a graph for this reference.
+             */
+            collected_at?: string | null;
+            commit_sha?: string | null;
+            graphs: components["schemas"]["DependencyGraphSchema"][];
+            ref_kind: components["schemas"]["GitRefKind"];
+            ref_name: string;
+            /** Format: uuid */
+            scan_run_id?: string | null;
+            vulnerabilities: components["schemas"]["DependencyVulnerabilityResponse"][];
+        };
         /** @description API representation of a `Project` with its `TrackedBranch`es and effective Security Gate threshold. */
         ProjectResponse: {
             /**
@@ -3137,6 +3293,34 @@ export interface components {
             database: string;
             /** @description Overall readiness (`"ready"` or `"not_ready"`). */
             status: string;
+        };
+        RegistriesResponse: {
+            registries: components["schemas"]["RegistryResponse"][];
+            /** @description Server `ScanJob`s only query these registries when enabled. */
+            resolution_enabled: boolean;
+        };
+        /**
+         * @description Registry protocol: Maven repository layout or `GOPROXY`.
+         * @enum {string}
+         */
+        RegistryEcosystem: "maven" | "go";
+        RegistryResponse: {
+            /** Format: date-time */
+            created_at: string;
+            ecosystem: components["schemas"]["RegistryEcosystem"];
+            /** @description The password itself is never returned. */
+            has_password: boolean;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: date-time */
+            updated_at: string;
+            url: string;
+            username?: string | null;
+        };
+        RegistryTestResponse: {
+            message: string;
+            ok: boolean;
         };
         /** @description Optional request body for `POST /api/v1/alerts/{id}/reopen`. */
         ReopenAlertRequest: {
@@ -3871,6 +4055,17 @@ export interface components {
             tags?: {
                 [key: string]: string;
             } | null;
+        };
+        UpdateRegistryRequest: {
+            clear_password?: boolean;
+            name: string;
+            /** @description Keeps the stored password when omitted. */
+            password?: string | null;
+            url: string;
+            username?: string | null;
+        };
+        UpdateResolutionRequest: {
+            enabled: boolean;
         };
         /** @description Request body for `PUT /api/v1/organizations/{org}/retention`. */
         UpdateRetentionPolicyRequest: {
@@ -6833,6 +7028,72 @@ export interface operations {
             };
         };
     };
+    get_project_dependencies: {
+        parameters: {
+            query?: {
+                /** @description Branch short name. */
+                branch?: string;
+                /** @description Full reference (`refs/heads/...` or `refs/tags/...`). */
+                ref?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Project slug or UUID */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Latest graphs and matching SCA alerts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectDependenciesResponse"];
+                };
+            };
+            /** @description Invalid Git reference */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Not authorized for project */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
     update_github_project_link: {
         parameters: {
             query?: never;
@@ -7438,6 +7699,367 @@ export interface operations {
                 };
             };
             /** @description Organization, project, or schedule not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    list_registries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Registries and resolution switch */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegistriesResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires organization Admin role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    create_registry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRegistryRequest"];
+            };
+        };
+        responses: {
+            /** @description Registry created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegistryResponse"];
+                };
+            };
+            /** @description Invalid fields or URL blocked by the SSRF guard */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires organization Admin role or CSRF failure */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description A registry of this ecosystem already has this name */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description AEAD encryption keyring is not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    update_resolution: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateResolutionRequest"];
+            };
+        };
+        responses: {
+            /** @description Resolution updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegistriesResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires organization Admin role or CSRF failure */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    update_registry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Registry UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateRegistryRequest"];
+            };
+        };
+        responses: {
+            /** @description Registry updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegistryResponse"];
+                };
+            };
+            /** @description Invalid fields, or password required for a new host */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires organization Admin role or CSRF failure */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Registry not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description A registry of this ecosystem already has this name */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description AEAD encryption keyring is not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    delete_registry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Registry UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Registry deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires organization Admin role or CSRF failure */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Registry not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    test_registry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Registry UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Connection result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegistryTestResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires organization Admin role or CSRF failure */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Registry not found */
             404: {
                 headers: {
                     [name: string]: unknown;

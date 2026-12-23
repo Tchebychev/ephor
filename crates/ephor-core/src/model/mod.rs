@@ -4,6 +4,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::dependencies::DependencyGraph;
+
 /// Security analysis pillar covered by ephor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -188,6 +190,10 @@ pub struct ScanReport {
     #[serde(default)]
     pub warnings: Vec<String>,
     pub summary: ScanSummary,
+    /// Graphs collected with the SCA pillar. `None` when not collected (older reports,
+    /// pillar not selected); `Some` but empty when the target has no supported manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency_graphs: Option<Vec<DependencyGraph>>,
 }
 
 impl ScanReport {

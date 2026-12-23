@@ -3,6 +3,10 @@ use std::io::Write;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use ephor_core::dependencies::{
+    DependencyGraphBuilder, DependencyPackage, Ecosystem, GraphCompleteness, PackageOrigin,
+    REGISTRY_RESOLUTION_KEY,
+};
 use ephor_core::model::{
     EngineOutcome, EngineStatus, Finding, Location, Pillar, Remediation, ScanReport, ScanSummary,
     Severity, SuppressedFinding, SuppressionSource,
@@ -167,6 +171,7 @@ fn sample_sast_report(rule_id: &str, file: &str, severity: Severity, fp: &str) -
             duration_ms: 120,
         }],
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary {
             total_active: 1,
             total_suppressed: 0,
@@ -927,6 +932,7 @@ async fn worker_correlates_tracked_branch_alert_lifecycle_fixed_rules_suppressio
             },
         ],
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
 
@@ -1069,6 +1075,7 @@ async fn worker_correlates_tracked_branch_alert_lifecycle_fixed_rules_suppressio
             duration_ms: 45,
         }],
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let scan_3_id = upload_json_scan(
@@ -1126,6 +1133,7 @@ async fn worker_correlates_tracked_branch_alert_lifecycle_fixed_rules_suppressio
             duration_ms: 10,
         }],
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let scan_4_id = upload_json_scan(
@@ -1168,6 +1176,7 @@ async fn worker_correlates_tracked_branch_alert_lifecycle_fixed_rules_suppressio
             duration_ms: 12,
         }],
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     for (commit, mode, key) in [
@@ -1227,6 +1236,7 @@ async fn worker_correlates_tracked_branch_alert_lifecycle_fixed_rules_suppressio
             duration_ms: 48,
         }],
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let scan_7_id = upload_json_scan(
@@ -1653,6 +1663,7 @@ async fn sarif_2_1_0_ingestion_computes_fingerprints_and_redacts_all_raw_secrets
             duration_ms: 5,
         }],
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let scan_3_id = upload_json_scan(
@@ -1880,6 +1891,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
         suppressed: Vec::new(),
         outcomes: sast_ok.clone(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let main_scan_id = upload_json_scan(
@@ -1929,6 +1941,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
         suppressed: Vec::new(),
         outcomes: sast_ok.clone(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let pr101_id = upload_json_scan(
@@ -2000,6 +2013,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
         suppressed: Vec::new(),
         outcomes: sast_ok.clone(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let pr102_run1_id = upload_json_scan(
@@ -2036,6 +2050,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
         suppressed: Vec::new(),
         outcomes: sast_ok.clone(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let pr102_run2_id = upload_json_scan(
@@ -2076,6 +2091,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
         }],
         outcomes: sast_ok.clone(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let pr103_id = upload_json_scan(
@@ -2122,6 +2138,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
         suppressed: Vec::new(),
         outcomes: sast_ok.clone(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let pr104_id = upload_json_scan(
@@ -2172,6 +2189,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
         suppressed: Vec::new(),
         outcomes: sast_ok.clone(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let pr105_id = upload_json_scan(
@@ -2224,6 +2242,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
         suppressed: Vec::new(),
         outcomes: sast_ok.clone(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let pr106_id = upload_json_scan(
@@ -2287,6 +2306,7 @@ async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
         suppressed: Vec::new(),
         outcomes: sast_ok,
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let pr107_id = upload_json_scan(
@@ -2800,6 +2820,7 @@ async fn custom_security_gate_evaluates_per_pillar_thresholds_and_alert_limits()
             suppressed: Vec::new(),
             outcomes: outcomes.clone(),
             warnings: Vec::new(),
+            dependency_graphs: None,
             summary: ScanSummary::default(),
         };
         let key = format!("custom-gate-pr-{pr_number}");
@@ -2850,6 +2871,7 @@ async fn custom_security_gate_evaluates_per_pillar_thresholds_and_alert_limits()
         suppressed: Vec::new(),
         outcomes: outcomes.clone(),
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     let combined_scan_id = upload_json_scan(
@@ -3110,6 +3132,7 @@ async fn mixed_security_gate_expression_evaluates_nested_and_or_groups() {
             suppressed: Vec::new(),
             outcomes: outcomes.clone(),
             warnings: Vec::new(),
+            dependency_graphs: None,
             summary: ScanSummary::default(),
         };
         let key = format!("mixed-gate-pr-{pr_number}");
@@ -3138,6 +3161,312 @@ async fn mixed_security_gate_expression_evaluates_nested_and_or_groups() {
             "unexpected blocking alert count for PR #{pr_number}"
         );
         assert_eq!(scan["summary"]["security_gate_expression"], expression);
+    }
+
+    server.shutdown().await;
+}
+
+fn dependency_report(transitive_version: &str, sca_status: EngineStatus) -> ScanReport {
+    let mut builder = DependencyGraphBuilder::new("Cargo.lock", Ecosystem::CratesIo);
+    let root = builder.add_package(DependencyPackage::new("app", "0.1.0"));
+    let direct = builder.add_package(DependencyPackage::new("hyper", "1.0.0"));
+    let transitive = builder.add_package(
+        DependencyPackage::new("itoa", transitive_version).with_origin(
+            PackageOrigin::PrivateRegistry,
+            Some("crates.acme.example".to_string()),
+        ),
+    );
+    builder.add_root(root);
+    builder.add_edge(root, direct);
+    builder.add_edge(direct, transitive);
+
+    let fingerprint = "d".repeat(64);
+    let mut finding = make_finding(
+        Pillar::Sca,
+        "CVE-2026-0042",
+        "Cargo.lock",
+        3,
+        Severity::High,
+        &fingerprint,
+        "osv-scanner",
+        Some("1.0.1"),
+    );
+    finding.metadata = BTreeMap::from([
+        ("ecosystem".to_string(), "crates.io".to_string()),
+        ("package".to_string(), "itoa".to_string()),
+        ("version".to_string(), "1.0.0".to_string()),
+    ]);
+
+    ScanReport {
+        schema_version: 1,
+        target: ".".to_string(),
+        findings: vec![finding],
+        suppressed: Vec::new(),
+        outcomes: vec![EngineOutcome {
+            engine: "osv-scanner".to_string(),
+            pillar: Pillar::Sca,
+            status: sca_status,
+            findings_count: 1,
+            duration_ms: 1,
+        }],
+        warnings: Vec::new(),
+        dependency_graphs: Some(vec![builder.finish()]),
+        summary: ScanSummary::default(),
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn project_dependencies_keep_the_latest_full_sca_graph_of_each_tracked_branch() {
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        run_worker: true,
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login_as(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+    create_project(&client, base, &admin, "dep-app", "Dependency App").await;
+    let token = create_token(&client, base, &admin, "ci-dep", Some("dep-app")).await;
+    let url = format!("{base}/api/v1/organizations/default/projects/dep-app/dependencies");
+    let get = |query: &'static str| {
+        let request = client
+            .get(format!("{url}{query}"))
+            .header(COOKIE, &admin.cookie);
+        async move {
+            let response = request.send().await.expect("get dependencies");
+            assert_eq!(response.status(), StatusCode::OK);
+            response.json::<Value>().await.expect("dependencies json")
+        }
+    };
+
+    let empty = get("").await;
+    assert_eq!(empty["ref_name"], "main");
+    assert!(empty["collected_at"].is_null());
+    assert_eq!(empty["graphs"], json!([]));
+
+    // Only the successful full SCA scans of the branch itself replace its graph.
+    let uploads = [
+        (
+            "dep-001",
+            "main",
+            "full",
+            None,
+            EngineStatus::Succeeded,
+            "1.0.0",
+        ),
+        (
+            "dep-002",
+            "feat/x",
+            "full",
+            Some(5),
+            EngineStatus::Succeeded,
+            "2.0.0",
+        ),
+        (
+            "dep-003",
+            "main",
+            "diff",
+            None,
+            EngineStatus::Succeeded,
+            "3.0.0",
+        ),
+        (
+            "dep-004",
+            "main",
+            "full",
+            None,
+            EngineStatus::Failed {
+                reason: "OSV unavailable".to_string(),
+            },
+            "4.0.0",
+        ),
+    ];
+    for (commit, ref_name, mode, pr_number, status, version) in uploads {
+        let report = serde_json::to_value(dependency_report(version, status)).expect("json");
+        let scan_id = upload_json_scan(
+            &client,
+            base,
+            "dep-app",
+            &token,
+            commit,
+            ref_name,
+            mode,
+            pr_number,
+            pr_number.map(|_| "main"),
+            commit,
+            &report,
+        )
+        .await;
+        let scan = wait_for_scan_terminal(&client, base, &token, &scan_id).await;
+        assert_eq!(scan["status"], "completed", "{commit}");
+    }
+
+    let response = get("?branch=main").await;
+    assert_eq!(response["commit_sha"], "dep-001");
+    let graph = &response["graphs"][0];
+    assert_eq!(graph["ecosystem"], "crates.io");
+    assert_eq!(graph["completeness"], "complete");
+    assert_eq!(graph["edges"], json!([[0, 1], [1, 2]]));
+    assert_eq!(graph["packages"][2]["origin"], "private_registry");
+    assert_eq!(graph["packages"][2]["registry_host"], "crates.acme.example");
+    let vulnerability = &response["vulnerabilities"][0];
+    assert_eq!(vulnerability["package"], "itoa");
+    assert_eq!(vulnerability["version"], "1.0.0");
+    assert_eq!(vulnerability["manifest"], "Cargo.lock");
+    assert_eq!(vulnerability["triaged"], false);
+    assert_eq!(vulnerability["graph"], 0);
+    assert_eq!(vulnerability["packages"], json!([2]));
+
+    let report =
+        serde_json::to_value(dependency_report("5.0.0", EngineStatus::Succeeded)).expect("json");
+    let scan_id = upload_json_scan(
+        &client, base, "dep-app", &token, "dep-005", "main", "full", None, None, "dep-005", &report,
+    )
+    .await;
+    wait_for_scan_terminal(&client, base, &token, &scan_id).await;
+    let updated = get("?ref=refs/heads/main").await;
+    assert_eq!(updated["commit_sha"], "dep-005");
+    assert_eq!(updated["graphs"][0]["packages"][2]["version"], "5.0.0");
+
+    let unknown = get("?branch=never-scanned").await;
+    assert!(unknown["collected_at"].is_null());
+
+    let anonymous = client.get(&url).send().await.expect("anonymous request");
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+    // Members of another organization never see the graphs.
+    for (path, body) in [
+        (
+            "organizations",
+            json!({ "slug": "other-org", "name": "Other Org" }),
+        ),
+        (
+            "organizations/other-org/users",
+            json!({
+                "email": "outsider@acme.test",
+                "display_name": "Outsider",
+                "password": "Outsider-Passw0rd!",
+                "role": "admin",
+            }),
+        ),
+    ] {
+        let created = client
+            .post(format!("{base}/api/v1/{path}"))
+            .header(COOKIE, &admin.cookie)
+            .header(ORIGIN, base)
+            .header("X-CSRF-Token", &admin.csrf)
+            .json(&body)
+            .send()
+            .await
+            .expect("create");
+        assert_eq!(created.status(), StatusCode::CREATED, "{path}");
+    }
+    let outsider = login_as(&client, base, "outsider@acme.test", "Outsider-Passw0rd!").await;
+    let refused = client
+        .get(&url)
+        .header(COOKIE, &outsider.cookie)
+        .send()
+        .await
+        .expect("outsider request");
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+    server.shutdown().await;
+}
+
+/// Maven report where `log4j` is only visible through registry resolution.
+fn maven_report(completeness: GraphCompleteness, with_log4j: bool) -> ScanReport {
+    let log4j = "org.apache.logging.log4j:log4j-core";
+    let mut builder = DependencyGraphBuilder::new("pom.xml", Ecosystem::Maven);
+    let root = builder.add_package(DependencyPackage::new("com.example:app", "1.0.0"));
+    let direct = builder.add_package(DependencyPackage::new("com.example:web", "1.0.0"));
+    builder.add_root(root);
+    builder.add_edge(root, direct);
+    let mut report = dependency_report("1.0.0", EngineStatus::Succeeded);
+    report.findings.clear();
+    if with_log4j {
+        let transitive = builder.add_package(DependencyPackage::new(log4j, "2.14.1"));
+        builder.add_edge(direct, transitive);
+        let mut finding = make_finding(
+            Pillar::Sca,
+            "GHSA-jfh8-c2jp-5v3q",
+            "pom.xml",
+            1,
+            Severity::Critical,
+            &"e".repeat(64),
+            "osv-scanner",
+            Some("2.17.1"),
+        );
+        finding.metadata = BTreeMap::from([
+            ("ecosystem".to_string(), "Maven".to_string()),
+            ("package".to_string(), log4j.to_string()),
+            ("version".to_string(), "2.14.1".to_string()),
+            (REGISTRY_RESOLUTION_KEY.to_string(), "true".to_string()),
+        ]);
+        report.findings.push(finding);
+    }
+    builder.degrade(completeness);
+    report.dependency_graphs = Some(vec![builder.finish()]);
+    report
+}
+
+#[tokio::test]
+async fn registry_resolved_alerts_are_only_fixed_when_their_absence_is_proven() {
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        run_worker: true,
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login_as(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+    create_project(&client, base, &admin, "mvn-app", "Maven App").await;
+    let token = create_token(&client, base, &admin, "ci-mvn", Some("mvn-app")).await;
+
+    let mut without_graphs = maven_report(GraphCompleteness::Flat, false);
+    without_graphs.dependency_graphs = None;
+    let uploads = [
+        (
+            "mvn-001",
+            maven_report(GraphCompleteness::Complete, true),
+            "open",
+        ),
+        (
+            "mvn-002",
+            maven_report(GraphCompleteness::Flat, false),
+            "open",
+        ),
+        ("mvn-003", without_graphs, "open"),
+        (
+            "mvn-004",
+            maven_report(GraphCompleteness::Complete, false),
+            "fixed",
+        ),
+    ];
+    for (commit, report, expected) in uploads {
+        let report = serde_json::to_value(report).expect("json");
+        let scan_id = upload_json_scan(
+            &client, base, "mvn-app", &token, commit, "main", "full", None, None, commit, &report,
+        )
+        .await;
+        wait_for_scan_terminal(&client, base, &token, &scan_id).await;
+        let presence: String = sqlx::query_scalar("SELECT presence FROM alerts")
+            .fetch_one(server.pool())
+            .await
+            .expect("alert");
+        assert_eq!(presence, expected, "{commit}");
     }
 
     server.shutdown().await;

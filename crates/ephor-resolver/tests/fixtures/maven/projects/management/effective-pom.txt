@@ -1,0 +1,13 @@
+test.ephor.project:management:1.0
+dependency test.ephor:leaf-a:jar::1.0:compile
+dependency test.ephor:leaf-c:jar::1.0:runtime
+dependency test.ephor:managed-lib:jar::1.0:compile
+dependency test.ephor:leaf:jar:versioned:2.0:provided
+dependency test.ephor:leaf:jar:grand:1.0:compile
+managed test.ephor:leaf:jar:scope-managed:1.0:runtime
+managed test.ephor:leaf:jar:optional-managed:1.0:- optional
+managed test.ephor:leaf:jar:managed-test:1.0:compile
+managed test.ephor:excl-mid:jar::1.0:- -test.ephor:leaf
+managed test.ephor:leaf-c:jar::1.0:runtime
+managed test.ephor:leaf-b:jar::2.0:-
+managed test.ephor:leaf-a:jar::1.0:-

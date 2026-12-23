@@ -1,0 +1,21 @@
+# This is a Gradle generated file for dependency locking.
+# Manual edits can break the build and are not advised.
+# This file is expected to be part of source control.
+# To regenerate this file, run: ./gradlew :dependencies --write-locks
+test.ephor.gradle:compile-only:1.0=compileClasspath
+test.ephor.gradle:gm-api:1.0=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
+test.ephor.gradle:gm-kmp-jvm:1.0=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
+test.ephor.gradle:gm-kmp:1.0=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
+test.ephor.gradle:gm-lib:1.0=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
+test.ephor.gradle:gm-runtime:1.0=runtimeClasspath,testRuntimeClasspath
+test.ephor.gradle:managed:1.0=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
+test.ephor.gradle:new-name:1.0=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
+test.ephor.gradle:old-name:1.0=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
+test.ephor.gradle:platform:1.0=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
+test.ephor.gradle:pom-compile:1.0=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
+test.ephor.gradle:pom-deep:1.0=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
+test.ephor.gradle:pom-lib:1.0=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
+test.ephor.gradle:pom-runtime:1.0=runtimeClasspath,testRuntimeClasspath
+test.ephor.gradle:runtime-only:1.0=runtimeClasspath,testRuntimeClasspath
+test.ephor.gradle:test-lib:1.0=testCompileClasspath,testRuntimeClasspath
+empty=annotationProcessor,testAnnotationProcessor

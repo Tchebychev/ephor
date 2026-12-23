@@ -1,0 +1,10 @@
+test.ephor.project:profiles:1.0
+dependency test.ephor:profiled-lib:jar::1.0:compile
+dependency test.ephor:profiled-default:jar::1.0:compile
+dependency test.ephor:leaf:jar:settings-property:1.0:compile
+dependency test.ephor:leaf:jar:p-property:1.0:compile
+dependency test.ephor:leaf:jar:p-jdk:1.0:compile
+dependency test.ephor:leaf:jar:p-os:1.0:compile
+dependency test.ephor:leaf:jar:p-file:1.0:compile
+dependency test.ephor:leaf:jar:p-extra:1.0:compile
+dependency test.ephor:leaf:jar:p-config:1.0:compile

@@ -1,0 +1,12 @@
+test.ephor.project:tricky:1.0
+dependency test.ephor:range-pin:jar::1.0:compile
+dependency test.ephor:range-tree:jar::1.0:compile
+dependency test.ephor:widest-a:jar::1.0:test
+dependency test.ephor:widest-b:jar::1.0:compile
+dependency test.ephor:opt-top:jar::1.0:compile optional
+dependency test.ephor:req-top:jar::1.0:compile
+dependency test.ephor:lose-top:jar::1.0:compile
+dependency test.ephor:lose-lib:jar::1.0:compile
+dependency test.ephor:shared-user:jar::1.0:compile
+dependency test.ephor:shared-user2:jar::1.0:compile
+dependency test.ephor:cyc-one:jar::1.0:compile

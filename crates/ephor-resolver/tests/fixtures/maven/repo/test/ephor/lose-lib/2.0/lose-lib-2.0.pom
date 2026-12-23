@@ -1,0 +1,9 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor</groupId>
+  <artifactId>lose-lib</artifactId>
+  <version>2.0</version>
+  <dependencies>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf-b</artifactId><version>2.0</version></dependency>
+  </dependencies>
+</project>

@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+exclude = ["vendored"]
+
+[workspace.package]
+version = "0.1.0"
+
+[workspace.dependencies]
+billing = { package = "acme-billing", version = "2", registry = "acme" }
+serde = "1"

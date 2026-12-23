@@ -5,6 +5,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use ephor_core::dependencies::{DependencyGraph, Ecosystem, REGISTRY_RESOLUTION_KEY};
 use ephor_core::fingerprint::{compute_fingerprint, normalize_path};
 use ephor_core::git::read_file_at_ref;
 use ephor_core::model::{Finding, Location, Pillar, Remediation, Severity};
@@ -12,6 +13,8 @@ use ephor_core::scanner::{
     Capabilities, DiffScope, EngineError, EngineKind, ScanMode, ScanRequest, Scanner,
 };
 use serde::Deserialize;
+
+use crate::sca::sbom;
 
 const OFFLINE_DB_MISSING_MSG: &str =
     "offline OSV vulnerability database is missing or empty — run `ephor update` to sync";
@@ -53,6 +56,9 @@ impl Drop for TempBaseDir {
 pub struct OsvAdapter {
     binary: PathBuf,
     offline_db_dir: Option<PathBuf>,
+    /// Dependency graphs resolved from registries, whose packages are also matched through a
+    /// `CycloneDX` document.
+    resolved: Vec<DependencyGraph>,
 }
 
 impl OsvAdapter {
@@ -60,21 +66,35 @@ impl OsvAdapter {
         Self {
             binary,
             offline_db_dir,
+            resolved: Vec::new(),
         }
     }
 
-    fn run_osv_scan(
-        &self,
-        scan_root: &Path,
-        offline: bool,
-        cancel: Option<&std::sync::atomic::AtomicBool>,
-    ) -> Result<Vec<Finding>, EngineError> {
+    /// Also matches the Maven and Go packages whose links were resolved from registries: the
+    /// lockfile readers of OSV-Scanner do not see the transitive ones.
+    #[must_use]
+    pub fn with_dependency_graphs(mut self, graphs: &[DependencyGraph]) -> Self {
+        self.resolved = graphs
+            .iter()
+            .filter(|graph| graph.is_resolved())
+            .cloned()
+            .collect();
+        self
+    }
+
+    /// Vulnerabilities of every package of `graphs`, from the local database only: package
+    /// names are never sent to the OSV API.
+    pub fn match_packages(&self, graphs: &[DependencyGraph]) -> Result<Vec<Finding>, EngineError> {
+        if !has_offline_db(self.offline_db_dir.as_deref()) {
+            let reason = OFFLINE_DB_MISSING_MSG.to_string();
+            return Err(EngineError::ExecutionFailed(reason));
+        }
+        self.match_graphs(graphs, true, None)
+    }
+
+    fn command(&self, offline: bool) -> Command {
         let mut cmd = Command::new(&self.binary);
-        cmd.arg("scan")
-            .arg("source")
-            .arg("--format")
-            .arg("json")
-            .arg("--recursive");
+        cmd.arg("scan").arg("source").arg("--format").arg("json");
 
         if offline {
             // In OSV-Scanner v2.8+, `--offline` enables local DB matching, disables transitive
@@ -85,18 +105,24 @@ impl OsvAdapter {
         if let Some(db_dir) = &self.offline_db_dir {
             cmd.env("OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY", db_dir);
         }
+        cmd
+    }
 
-        cmd.arg(scan_root);
-
-        let output = crate::process::run_cancellable_output(&mut cmd, &self.binary, cancel)?;
+    /// JSON output of `cmd`, or `None` when it found no package to scan.
+    fn execute(
+        &self,
+        cmd: &mut Command,
+        offline: bool,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Option<String>, EngineError> {
+        let output = crate::process::run_cancellable_output(cmd, &self.binary, cancel)?;
 
         let code = output.status.code().unwrap_or(2);
         if code == 128 {
             // OSV-Scanner exits 128 when no supported lockfiles or packages are found.
-            return Ok(Vec::new());
+            return Ok(None);
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
         // OSV-Scanner exits 0 (clean) or 1 (vulnerabilities found); other codes signal errors.
         if code != 0 && code != 1 {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -104,7 +130,52 @@ impl OsvAdapter {
             return Err(EngineError::ExecutionFailed(reason));
         }
 
-        parse_osv_json_with_target(&stdout, Some(scan_root))
+        Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()))
+    }
+
+    fn run_osv_scan(
+        &self,
+        scan_root: &Path,
+        offline: bool,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Vec<Finding>, EngineError> {
+        let mut cmd = self.command(offline);
+        cmd.arg("--recursive").arg(scan_root);
+        match self.execute(&mut cmd, offline, cancel)? {
+            Some(stdout) => parse_osv_json_with_target(&stdout, Some(scan_root)),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    fn match_graphs(
+        &self,
+        graphs: &[DependencyGraph],
+        offline: bool,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Vec<Finding>, EngineError> {
+        let documents: Vec<(&str, String)> = graphs
+            .iter()
+            .filter_map(|graph| Some((graph.manifest.as_str(), sbom::cyclonedx(graph)?)))
+            .collect();
+        if documents.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let dir = TempBaseDir::new()?;
+        let mut cmd = self.command(offline);
+        for (index, (_, document)) in documents.iter().enumerate() {
+            let path = dir.path().join(format!("graph-{index}.cdx.json"));
+            fs::write(&path, document).map_err(|err| {
+                EngineError::ExecutionFailed(format!("failed to write the package list: {err}"))
+            })?;
+            cmd.arg("-L").arg(path);
+        }
+        let Some(stdout) = self.execute(&mut cmd, offline, cancel)? else {
+            return Ok(Vec::new());
+        };
+
+        let manifests: Vec<&str> = documents.iter().map(|(manifest, _)| *manifest).collect();
+        parse_sbom_results(&stdout, &manifests)
     }
 
     fn filter_diff_findings(
@@ -186,7 +257,20 @@ impl Scanner for OsvAdapter {
 
         let current_findings = self.run_osv_scan(&request.target, request.offline, cancel)?;
         let Some(scope) = diff_scope else {
-            return Ok(current_findings);
+            let mut findings = current_findings;
+            let known: BTreeSet<String> = findings.iter().map(|f| f.fingerprint.clone()).collect();
+            findings.extend(
+                self.match_graphs(&self.resolved, request.offline, cancel)?
+                    .into_iter()
+                    .filter(|finding| !known.contains(&finding.fingerprint))
+                    .map(|mut finding| {
+                        finding
+                            .metadata
+                            .insert(REGISTRY_RESOLUTION_KEY.to_string(), "true".to_string());
+                        finding
+                    }),
+            );
+            return Ok(findings);
         };
 
         self.filter_diff_findings(
@@ -286,6 +370,26 @@ fn has_offline_db(dir: Option<&Path>) -> bool {
         return false;
     };
     fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// Ecosystems of `graphs` without a local database: OSV-Scanner silently skips their packages
+/// when other ecosystems have one. All of them when `db_dir` holds no database; none when the
+/// database directory is unknown (`None`) or has an unknown layout.
+pub fn missing_databases(db_dir: Option<&Path>, graphs: &[DependencyGraph]) -> BTreeSet<Ecosystem> {
+    let Some(dir) = db_dir else {
+        return BTreeSet::new();
+    };
+    let ecosystems = graphs.iter().map(|graph| graph.ecosystem);
+    if !has_offline_db(Some(dir)) {
+        return ecosystems.collect();
+    }
+    let root = dir.join("osv-scalibr");
+    if !root.is_dir() {
+        return BTreeSet::new();
+    }
+    ecosystems
+        .filter(|ecosystem| !root.join(ecosystem.osv_name()).join("all.zip").is_file())
+        .collect()
 }
 
 fn format_osv_error(code: i32, stderr: &str, offline: bool) -> String {
@@ -421,6 +525,38 @@ fn parse_osv_json_with_target(
         }
     }
 
+    Ok(findings)
+}
+
+/// Findings of the `CycloneDX` documents `graph-<index>.cdx.json`, attributed to
+/// `manifests[index]`.
+fn parse_sbom_results(raw: &str, manifests: &[&str]) -> Result<Vec<Finding>, EngineError> {
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let parsed: OsvOutput =
+        serde_json::from_str(raw).map_err(|err| EngineError::ParseFailed(err.to_string()))?;
+
+    let mut findings = Vec::new();
+    for result in parsed.results {
+        let manifest = Path::new(&result.source.path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("graph-")?.strip_suffix(".cdx.json"))
+            .and_then(|index| index.parse::<usize>().ok())
+            .and_then(|index| manifests.get(index));
+        let Some(manifest) = manifest else {
+            return Err(EngineError::ParseFailed(format!(
+                "unexpected package list '{}'",
+                result.source.path
+            )));
+        };
+        for pkg_group in &result.packages {
+            for vuln in &pkg_group.vulnerabilities {
+                findings.push(build_finding(manifest, pkg_group, vuln));
+            }
+        }
+    }
     Ok(findings)
 }
 

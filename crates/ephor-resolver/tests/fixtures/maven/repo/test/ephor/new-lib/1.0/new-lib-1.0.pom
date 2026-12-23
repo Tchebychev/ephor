@@ -1,0 +1,9 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor</groupId>
+  <artifactId>new-lib</artifactId>
+  <version>1.0</version>
+  <dependencies>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>relocated</classifier></dependency>
+  </dependencies>
+</project>

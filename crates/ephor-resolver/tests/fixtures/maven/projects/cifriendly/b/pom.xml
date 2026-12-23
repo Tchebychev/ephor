@@ -1,0 +1,12 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>test.ephor.ci</groupId>
+    <artifactId>parent</artifactId>
+    <version>${revision}</version>
+  </parent>
+  <artifactId>b</artifactId>
+  <dependencies>
+    <dependency><groupId>${project.groupId}</groupId><artifactId>a</artifactId><version>${project.version}</version></dependency>
+  </dependencies>
+</project>

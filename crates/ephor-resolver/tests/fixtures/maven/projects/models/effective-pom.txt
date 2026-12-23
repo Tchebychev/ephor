@@ -1,0 +1,13 @@
+test.ephor.projects:models:1.0
+dependency test.ephor:leaf-a:jar::2.0:test
+dependency test.ephor:alias:jar::1.0:compile
+dependency test.ephor:leaf-c:jar::1.0:runtime
+dependency test.ephor:leaf-b:jar::1.0:compile
+dependency test.ephor:opt-flags:jar::1.0:compile
+dependency test.ephor:ranged-child:jar::1.0:compile
+dependency test.ephor:dup:jar::1.0:compile
+dependency test.ephor:leaf:jar:basedir:1.0:compile
+dependency test.ephor:leaf:jar:relative:1.0:compile
+dependency test.ephor:leaf:jar:property:1.0:compile
+managed test.ephor:leaf-b:jar::1.0:-
+managed test.ephor:leaf-b:jar::2.0:-

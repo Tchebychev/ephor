@@ -1,0 +1,38 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor.project</groupId>
+  <artifactId>mediation</artifactId>
+  <version>1.0</version>
+  <dependencies>
+    <!-- nearest wins: 2.0 at depth 2 beats 3.0 at depth 3 -->
+    <dependency><groupId>test.ephor</groupId><artifactId>conflict-deep</artifactId><version>1.0</version></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>conflict-near</artifactId><version>1.0</version></dependency>
+    <!-- same depth: first declaration wins -->
+    <dependency><groupId>test.ephor</groupId><artifactId>order-first</artifactId><version>1.0</version></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>order-second</artifactId><version>1.0</version></dependency>
+    <dependency>
+      <groupId>test.ephor</groupId><artifactId>excl-root</artifactId><version>1.0</version>
+      <exclusions><exclusion><groupId>test.ephor</groupId><artifactId>leaf-b</artifactId></exclusion></exclusions>
+    </dependency>
+    <dependency>
+      <groupId>test.ephor</groupId><artifactId>excl-group</artifactId><version>1.0</version>
+      <exclusions><exclusion><groupId>test.ephor.other</groupId><artifactId>*</artifactId></exclusion></exclusions>
+    </dependency>
+    <dependency>
+      <groupId>test.ephor</groupId><artifactId>excl-all</artifactId><version>1.0</version>
+      <exclusions><exclusion><groupId>*</groupId><artifactId>*</artifactId></exclusion></exclusions>
+    </dependency>
+    <dependency>
+      <groupId>test.ephor</groupId><artifactId>excl-any</artifactId><version>1.0</version>
+      <exclusions><exclusion><groupId>*</groupId><artifactId>leaf-c</artifactId></exclusion></exclusions>
+    </dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>cycle-a</artifactId><version>1.0</version></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>old-lib</artifactId><version>1.0</version></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>moved</artifactId><version>1.0</version></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>snap</artifactId><version>1.0-SNAPSHOT</version></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf-c</artifactId><version>1.0</version><type>test-jar</type></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf-c</artifactId><version>1.0</version><type>ejb-client</type></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf-c</artifactId><version>1.0</version><type>java-source</type></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>leaf-c</artifactId><version>[1.0]</version><classifier>custom</classifier></dependency>
+  </dependencies>
+</project>

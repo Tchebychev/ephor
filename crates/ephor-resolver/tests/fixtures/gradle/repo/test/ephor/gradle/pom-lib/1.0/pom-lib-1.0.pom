@@ -1,0 +1,16 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor.gradle</groupId>
+  <artifactId>pom-lib</artifactId>
+  <version>1.0</version>
+  <dependencies>
+    <dependency>
+      <groupId>test.ephor.gradle</groupId><artifactId>pom-compile</artifactId><version>1.0</version>
+      <exclusions><exclusion><groupId>test.ephor.gradle</groupId><artifactId>pom-excluded</artifactId></exclusion></exclusions>
+    </dependency>
+    <dependency><groupId>test.ephor.gradle</groupId><artifactId>pom-runtime</artifactId><version>1.0</version><scope>runtime</scope></dependency>
+    <dependency><groupId>test.ephor.gradle</groupId><artifactId>compile-only</artifactId><version>1.0</version><scope>provided</scope></dependency>
+    <dependency><groupId>test.ephor.gradle</groupId><artifactId>test-lib</artifactId><version>1.0</version><scope>test</scope></dependency>
+    <dependency><groupId>test.ephor.gradle</groupId><artifactId>runtime-only</artifactId><version>1.0</version><optional>true</optional></dependency>
+  </dependencies>
+</project>

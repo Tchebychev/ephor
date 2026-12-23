@@ -1,0 +1,25 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor.project</groupId>
+  <artifactId>tricky</artifactId>
+  <version>1.0</version>
+  <dependencies>
+    <!-- a range with per-version subtrees, and a soft version further down -->
+    <dependency><groupId>test.ephor</groupId><artifactId>range-pin</artifactId><version>1.0</version></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>range-tree</artifactId><version>1.0</version></dependency>
+    <!-- the nearest occurrence keeps the widest scope of all of them -->
+    <dependency><groupId>test.ephor</groupId><artifactId>widest-a</artifactId><version>1.0</version><scope>test</scope></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>widest-b</artifactId><version>1.0</version></dependency>
+    <!-- one path through an optional dependency, one through a required one -->
+    <dependency><groupId>test.ephor</groupId><artifactId>opt-top</artifactId><version>1.0</version><optional>true</optional></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>req-top</artifactId><version>1.0</version></dependency>
+    <!-- the loser's subtree must disappear with it -->
+    <dependency><groupId>test.ephor</groupId><artifactId>lose-top</artifactId><version>1.0</version></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>lose-lib</artifactId><version>1.0</version></dependency>
+    <!-- the same subtree with and without an exclusion -->
+    <dependency><groupId>test.ephor</groupId><artifactId>shared-user</artifactId><version>1.0</version></dependency>
+    <dependency><groupId>test.ephor</groupId><artifactId>shared-user2</artifactId><version>1.0</version></dependency>
+    <!-- a cycle across versions -->
+    <dependency><groupId>test.ephor</groupId><artifactId>cyc-one</artifactId><version>1.0</version></dependency>
+  </dependencies>
+</project>

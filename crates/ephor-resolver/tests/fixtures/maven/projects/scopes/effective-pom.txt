@@ -1,0 +1,12 @@
+test.ephor.project:scopes:1.0
+dependency test.ephor:matrix-compile:jar::1.0:compile
+dependency test.ephor:matrix-runtime:jar::1.0:runtime
+dependency test.ephor:matrix-provided:jar::1.0:provided
+dependency test.ephor:matrix-test:jar::1.0:test
+dependency test.ephor:leaf:jar:direct-test:1.0:test
+dependency test.ephor:optional-lib:jar::1.0:compile
+dependency test.ephor:optional-direct:jar::1.0:compile optional
+dependency test.ephor:webapp:war::1.0:compile
+dependency test.ephor:invalid-lib:jar::1.0:compile
+dependency test.ephor:missing:jar::1.0:compile
+dependency test.ephor:tool:jar::1.0:system

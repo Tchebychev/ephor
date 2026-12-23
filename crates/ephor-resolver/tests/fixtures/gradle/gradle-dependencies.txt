@@ -1,0 +1,186 @@
+
+------------------------------------------------------------
+Root project 'ephor-fixture'
+------------------------------------------------------------
+
+annotationProcessor - Annotation processors and their dependencies for source set 'main'.
+No dependencies
+
+api - API dependencies for the 'main' feature. (n)
+No dependencies
+
+apiElements - API elements for the 'main' feature. (n)
+No dependencies
+
+compileClasspath - Compile classpath for source set 'main'.
++--- test.ephor.gradle:compile-only:1.0
++--- test.ephor.gradle:platform:1.0
+|    \--- test.ephor.gradle:managed:1.0 (c)
++--- test.ephor.gradle:managed -> 1.0
++--- test.ephor.gradle:gm-lib:1.0
+|    \--- test.ephor.gradle:gm-api:1.0
++--- test.ephor.gradle:pom-lib:1.0
+|    \--- test.ephor.gradle:pom-compile:1.0
+|         +--- test.ephor.gradle:pom-deep:1.0
+|         \--- test.ephor.gradle:gm-api:0.9 -> 1.0
++--- test.ephor.gradle:gm-kmp:1.0
+|    \--- test.ephor.gradle:gm-kmp-jvm:1.0
+|         \--- test.ephor.gradle:gm-api:1.0
++--- test.ephor.gradle:old-name:1.0
+|    \--- test.ephor.gradle:new-name:1.0
++--- test.ephor.gradle:compile-only:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:gm-kmp:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:platform:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:pom-lib:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:gm-lib:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:managed:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:old-name:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:gm-api:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:pom-compile:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:gm-kmp-jvm:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:new-name:{strictly 1.0} -> 1.0 (c)
+\--- test.ephor.gradle:pom-deep:{strictly 1.0} -> 1.0 (c)
+
+compileOnly - Compile-only dependencies for the 'main' feature. (n)
+\--- test.ephor.gradle:compile-only:1.0 (n)
+
+compileOnlyApi - Compile-only API dependencies for the 'main' feature. (n)
+No dependencies
+
+default - Configuration for default artifacts. (n)
+No dependencies
+
+implementation - Implementation dependencies for the 'main' feature. (n)
++--- test.ephor.gradle:platform:1.0 (n)
++--- test.ephor.gradle:managed (n)
++--- test.ephor.gradle:gm-lib:1.0 (n)
++--- test.ephor.gradle:pom-lib:1.0 (n)
++--- test.ephor.gradle:gm-kmp:1.0 (n)
+\--- test.ephor.gradle:old-name:1.0 (n)
+
+mainSourceElements - List of source directories contained in the Main SourceSet. (n)
+No dependencies
+
+runtimeClasspath - Runtime classpath of source set 'main'.
++--- test.ephor.gradle:platform:1.0
+|    \--- test.ephor.gradle:managed:1.0 (c)
++--- test.ephor.gradle:managed -> 1.0
++--- test.ephor.gradle:gm-lib:1.0
+|    +--- test.ephor.gradle:gm-api:1.0
+|    \--- test.ephor.gradle:gm-runtime:1.0
++--- test.ephor.gradle:pom-lib:1.0
+|    +--- test.ephor.gradle:pom-compile:1.0
+|    |    +--- test.ephor.gradle:pom-deep:1.0
+|    |    \--- test.ephor.gradle:gm-api:0.9 -> 1.0
+|    \--- test.ephor.gradle:pom-runtime:1.0
++--- test.ephor.gradle:gm-kmp:1.0
+|    \--- test.ephor.gradle:gm-kmp-jvm:1.0
+|         \--- test.ephor.gradle:gm-api:1.0
++--- test.ephor.gradle:old-name:1.0
+|    \--- test.ephor.gradle:new-name:1.0
++--- test.ephor.gradle:runtime-only:1.0
++--- test.ephor.gradle:gm-kmp:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:platform:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:pom-lib:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:managed:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:old-name:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:runtime-only:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:gm-lib:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:gm-api:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:gm-runtime:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:pom-compile:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:pom-runtime:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:gm-kmp-jvm:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:new-name:{strictly 1.0} -> 1.0 (c)
+\--- test.ephor.gradle:pom-deep:{strictly 1.0} -> 1.0 (c)
+
+runtimeElements - Runtime elements for the 'main' feature. (n)
+No dependencies
+
+runtimeOnly - Runtime-only dependencies for the 'main' feature. (n)
+\--- test.ephor.gradle:runtime-only:1.0 (n)
+
+testAnnotationProcessor - Annotation processors and their dependencies for source set 'test'.
+No dependencies
+
+testCompileClasspath - Compile classpath for source set 'test'.
++--- test.ephor.gradle:platform:1.0
+|    \--- test.ephor.gradle:managed:1.0 (c)
++--- test.ephor.gradle:managed -> 1.0
++--- test.ephor.gradle:gm-lib:1.0
+|    \--- test.ephor.gradle:gm-api:1.0
++--- test.ephor.gradle:pom-lib:1.0
+|    \--- test.ephor.gradle:pom-compile:1.0
+|         +--- test.ephor.gradle:pom-deep:1.0
+|         \--- test.ephor.gradle:gm-api:0.9 -> 1.0
++--- test.ephor.gradle:gm-kmp:1.0
+|    \--- test.ephor.gradle:gm-kmp-jvm:1.0
+|         \--- test.ephor.gradle:gm-api:1.0
++--- test.ephor.gradle:old-name:1.0
+|    \--- test.ephor.gradle:new-name:1.0
++--- test.ephor.gradle:test-lib:1.0
+|    \--- test.ephor.gradle:gm-lib:1.0 (*)
++--- test.ephor.gradle:gm-kmp:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:platform:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:pom-lib:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:test-lib:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:gm-lib:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:managed:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:old-name:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:gm-api:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:pom-compile:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:gm-kmp-jvm:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:new-name:{strictly 1.0} -> 1.0 (c)
+\--- test.ephor.gradle:pom-deep:{strictly 1.0} -> 1.0 (c)
+
+testCompileOnly - Compile only dependencies for source set 'test'. (n)
+No dependencies
+
+testImplementation - Implementation only dependencies for source set 'test'. (n)
+\--- test.ephor.gradle:test-lib:1.0 (n)
+
+testRuntimeClasspath - Runtime classpath of source set 'test'.
++--- test.ephor.gradle:platform:1.0
+|    \--- test.ephor.gradle:managed:1.0 (c)
++--- test.ephor.gradle:managed -> 1.0
++--- test.ephor.gradle:gm-lib:1.0
+|    +--- test.ephor.gradle:gm-api:1.0
+|    \--- test.ephor.gradle:gm-runtime:1.0
++--- test.ephor.gradle:pom-lib:1.0
+|    +--- test.ephor.gradle:pom-compile:1.0
+|    |    +--- test.ephor.gradle:pom-deep:1.0
+|    |    \--- test.ephor.gradle:gm-api:0.9 -> 1.0
+|    \--- test.ephor.gradle:pom-runtime:1.0
++--- test.ephor.gradle:gm-kmp:1.0
+|    \--- test.ephor.gradle:gm-kmp-jvm:1.0
+|         \--- test.ephor.gradle:gm-api:1.0
++--- test.ephor.gradle:old-name:1.0
+|    \--- test.ephor.gradle:new-name:1.0
++--- test.ephor.gradle:runtime-only:1.0
++--- test.ephor.gradle:test-lib:1.0
+|    \--- test.ephor.gradle:gm-lib:1.0 (*)
++--- test.ephor.gradle:gm-kmp:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:platform:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:pom-lib:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:test-lib:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:managed:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:old-name:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:runtime-only:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:gm-lib:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:gm-api:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:gm-runtime:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:pom-compile:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:pom-runtime:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:gm-kmp-jvm:{strictly 1.0} -> 1.0 (c)
++--- test.ephor.gradle:new-name:{strictly 1.0} -> 1.0 (c)
+\--- test.ephor.gradle:pom-deep:{strictly 1.0} -> 1.0 (c)
+
+testRuntimeOnly - Runtime only dependencies for source set 'test'. (n)
+No dependencies
+
+(c) - A dependency constraint, not a dependency. The dependency affected by the constraint occurs elsewhere in the tree.
+(*) - Indicates repeated occurrences of a transitive dependency subtree. Gradle expands transitive dependency subtrees only once per project; repeat occurrences only display the root of the subtree, followed by this annotation.
+
+(n) - A dependency or dependency configuration that cannot be resolved.
+
+A web-based, searchable dependency report is available by adding the --scan option.

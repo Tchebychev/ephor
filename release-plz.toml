@@ -17,7 +17,9 @@ changelog_path = "./CHANGELOG.md"
 changelog_include = [
     "ephor-core",
     "ephor-engines",
+    "ephor-lockfiles",
     "ephor-reporters",
+    "ephor-resolver",
     "ephor-toolchain",
     "ephor-server",
 ]

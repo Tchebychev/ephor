@@ -293,6 +293,11 @@ fn build_bare_git_fixture() -> BareRepoFixture {
         "def render():\n    return SAST_TEST_SINK('web')\n",
     )
     .unwrap();
+    fs::write(
+        work.join("services/api/package-lock.json"),
+        r#"{"name":"api","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"api","version":"1.0.0","dependencies":{"left-pad":"1.3.0"}},"node_modules/left-pad":{"version":"1.3.0","resolved":"https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"}}}"#,
+    )
+    .unwrap();
     run_git(&work, &["add", "."]);
     run_git(
         &work,
@@ -823,6 +828,27 @@ async fn manual_server_scan_e2e_full_history_secrets_subpath_ref_isolation_dedup
     assert!(
         !alerts_json_text.contains(&fixture.synthetic_secret),
         "raw secret must never leak unredacted in alerts API"
+    );
+
+    let dependencies: Value = client
+        .get(format!(
+            "{base}/api/v1/organizations/default/projects/mono-api/dependencies"
+        ))
+        .header(COOKIE, &viewer.cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(dependencies["commit_sha"], fixture.main_sha.as_str());
+    assert_eq!(dependencies["graphs"][0]["manifest"], "package-lock.json");
+    assert_eq!(
+        dependencies["graphs"][0]["packages"]
+            .as_array()
+            .map(Vec::len),
+        Some(2),
+        "{dependencies}"
     );
 
     // 5. Verify outbound webhook `scan.completed` fired.
@@ -3174,5 +3200,207 @@ async fn scanner_graceful_sigterm_requeues_running_scan_job_for_ha_handoff() {
     pod2_shutdown.cancel();
     let _ = pod2_handle.await;
     gl_handle.abort();
+    server.shutdown().await;
+}
+
+fn maven_pom(artifact: &str, version: &str, dependency: Option<(&str, &str)>) -> String {
+    let dependencies = dependency.map_or_else(String::new, |(artifact, version)| {
+        format!(
+            "<dependencies><dependency><groupId>com.acme</groupId>\
+             <artifactId>{artifact}</artifactId><version>{version}</version>\
+             </dependency></dependencies>"
+        )
+    });
+    format!(
+        "<project><modelVersion>4.0.0</modelVersion><groupId>com.acme</groupId>\
+         <artifactId>{artifact}</artifactId><version>{version}</version>{dependencies}</project>"
+    )
+}
+
+/// Maven repository requiring `ci:<password>`, holding `com.acme:lib` and its dependency
+/// `com.acme:util`. Also returns the number of authenticated requests.
+async fn spawn_maven_registry(
+    password: &str,
+) -> (String, Arc<Mutex<usize>>, tokio::task::JoinHandle<()>) {
+    let expected = format!("Basic {}", BASE64.encode(format!("ci:{password}")));
+    let hits = Arc::new(Mutex::new(0));
+    let counter = Arc::clone(&hits);
+    let router = Router::new().route(
+        "/maven/{*path}",
+        get(
+            move |axum::extract::Path(path): axum::extract::Path<String>, headers: HeaderMap| {
+                let authorized = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok())
+                    == Some(expected.as_str());
+                if authorized {
+                    *counter.lock().unwrap() += 1;
+                }
+                async move {
+                    match path.as_str() {
+                        _ if !authorized => StatusCode::UNAUTHORIZED.into_response(),
+                        "com/acme/lib/1.0.0/lib-1.0.0.pom" => {
+                            maven_pom("lib", "1.0.0", Some(("util", "2.0.0"))).into_response()
+                        }
+                        "com/acme/util/2.0.0/util-2.0.0.pom" => {
+                            maven_pom("util", "2.0.0", None).into_response()
+                        }
+                        _ => StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
+            },
+        ),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/maven/", listener.local_addr().unwrap());
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    (base_url, hits, handle)
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn server_scan_completes_maven_graphs_from_the_configured_registry() {
+    let root = TempDirGuard::new("ephor-maven-registry");
+    let work = root.path().join("work");
+    let bare_repo = root.path().join("acme").join("monorepo.git");
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(bare_repo.parent().unwrap()).unwrap();
+    run_git(&work, &["init", "-b", "main"]);
+    fs::write(
+        work.join("pom.xml"),
+        maven_pom("app", "1.0.0", Some(("lib", "1.0.0"))),
+    )
+    .unwrap();
+    run_git(&work, &["add", "."]);
+    run_git(&work, &["commit", "-m", "maven project"]);
+    run_git(
+        root.path(),
+        &[
+            "clone",
+            "--bare",
+            work.to_str().unwrap(),
+            bare_repo.to_str().unwrap(),
+        ],
+    );
+    run_git(&bare_repo, &["--git-dir", ".", "update-server-info"]);
+
+    let bot_token = test_gitlab_bot_token();
+    let (gitlab_url, _gl_state, gl_handle) =
+        spawn_gitlab_with_git_http(root.path().to_path_buf(), bot_token).await;
+    let password = ["registry", "pass", "2026"].concat();
+    let (registry_url, registry_hits, registry_handle) = spawn_maven_registry(&password).await;
+
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
+        keyring: Some(test_keyring()),
+        outbound_ssrf_policy: loopback_policy(),
+        run_worker: true,
+        run_scanner: true,
+        scanner_engine_provider: Some(Arc::new(HybridTestEngineProvider)),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        gl_handle.abort();
+        registry_handle.abort();
+        return;
+    };
+
+    let client = Client::new();
+    let base = server.base_url();
+    let admin = login(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
+    let org = format!("{base}/api/v1/organizations/default");
+    let send = |request: reqwest::RequestBuilder| {
+        let request = request
+            .header(COOKIE, &admin.cookie)
+            .header(ORIGIN, base)
+            .header("X-CSRF-Token", &admin.csrf);
+        async move {
+            let response = request.send().await.unwrap();
+            let status = response.status();
+            let body = response.text().await.unwrap();
+            assert!(status.is_success(), "{status}: {body}");
+            serde_json::from_str::<Value>(&body).unwrap_or(Value::Null)
+        }
+    };
+
+    let connection = send(
+        client
+            .post(format!("{org}/integrations/gitlab"))
+            .json(&json!({
+                "display_name": "Maven GitLab",
+                "base_url": gitlab_url,
+                "auth_kind": "group_token",
+                "access_token": bot_token,
+                "oidc_audience": "https://ephor.local",
+                "server_scan_enabled": true,
+                "verify_connection": true
+            })),
+    )
+    .await;
+    let connection_id = connection["id"].as_str().unwrap();
+    send(
+        client
+            .post(format!("{org}/integrations/gitlab/{connection_id}/import"))
+            .json(&json!({ "projects": [{ "gitlab_project_id": 777, "slug": "maven-proj" }] })),
+    )
+    .await;
+
+    let registry = send(client.post(format!("{org}/registries")).json(&json!({
+        "ecosystem": "maven",
+        "name": "acme",
+        "url": registry_url,
+        "username": "ci",
+        "password": password,
+    })))
+    .await;
+    assert_eq!(registry["has_password"], true);
+    assert!(!registry.to_string().contains(&password));
+    let registry_id = registry["id"].as_str().unwrap();
+    let test = send(client.post(format!("{org}/registries/{registry_id}/test"))).await;
+    assert_eq!(test["ok"], true, "{test}");
+    let settings = send(
+        client
+            .put(format!("{org}/registries/resolution"))
+            .json(&json!({ "enabled": true })),
+    )
+    .await;
+    assert_eq!(settings["resolution_enabled"], true);
+
+    let job = send(
+        client
+            .post(format!("{org}/projects/maven-proj/scan-jobs"))
+            .json(&json!({ "pillars": ["sca"] })),
+    )
+    .await;
+    let done = wait_for_scan_job_terminal(
+        &client,
+        base,
+        &admin,
+        "maven-proj",
+        job["id"].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(done["status"], "succeeded", "job: {done}");
+    wait_for_scan_run_completed(&client, base, &admin, done["scan_run_id"].as_str().unwrap()).await;
+
+    let dependencies = send(client.get(format!("{org}/projects/maven-proj/dependencies"))).await;
+    let graph = &dependencies["graphs"][0];
+    assert_eq!(graph["manifest"], "pom.xml");
+    assert_eq!(graph["completeness"], "complete", "{dependencies}");
+    let names: Vec<&str> = graph["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|package| package["name"].as_str())
+        .collect();
+    assert_eq!(names, ["com.acme:app", "com.acme:lib", "com.acme:util"]);
+    assert_eq!(graph["edges"], json!([[0, 1], [1, 2]]));
+    assert!(*registry_hits.lock().unwrap() > 0);
+    assert!(!dependencies.to_string().contains(&password));
+
+    gl_handle.abort();
+    registry_handle.abort();
     server.shutdown().await;
 }

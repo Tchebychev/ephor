@@ -2,13 +2,15 @@
 
 ## Workspace Layout
 
-`ephor` is structured as a 5-crate Rust workspace with strict unidirectional dependencies:
+`ephor` is structured as a 7-crate Rust workspace (plus `ephor-server`, see [ADR 0006](./adr/0006-ephor-server-architecture.md)) with strict unidirectional dependencies:
 
-- `ephor-core`: canonical finding model, `ephor.toml` config, `Scanner` & `Reporter` traits, Git diff scoping, SHA-256 fingerprinting, inline suppressions, baselines, fail-closed policy, and parallel `rayon` runner. Zero CLI, HTTP, or third-party engine dependencies.
+- `ephor-core`: canonical finding and dependency graph models, `ephor.toml` config, `Scanner` & `Reporter` traits, Git diff scoping, SHA-256 fingerprinting, inline suppressions, baselines, fail-closed policy, and parallel `rayon` runner. Zero CLI, HTTP, or third-party engine dependencies.
 - `ephor-engines`: concrete `Scanner` implementations (`ephor-secrets` native Rust secrets engine, `opengrep`, `osv`, optional `gitleaks`, and generic `sarif_cli` plugins). Future native Rust engines live alongside adapters under `sast/`, `sca/`, and `secrets/`.
+- `ephor-lockfiles`: offline lockfile and manifest parsers producing dependency graphs ([ADR 0012](./adr/0012-dependency-graph.md)).
+- `ephor-resolver`: opt-in Maven, Gradle and Go link resolution from registries, without running build tools.
 - `ephor-reporters`: `terminal`, canonical `json`, and `sarif` 2.1.0 reporters.
 - `ephor-toolchain`: offline binary/DB resolver (`PATH` + cache), opt-in SHA-256 verified installer (`ureq`), and `doctor` diagnostics.
-- `ephor-cli`: thin `clap` binary wiring commands (`scan`, `setup`, `update`, `baseline`, `doctor`) and strict CI exit codes (`0 / 1 / 2`).
+- `ephor-cli`: thin `clap` binary wiring commands (`scan`, `deps`, `setup`, `update`, `baseline`, `doctor`) and strict CI exit codes (`0 / 1 / 2`).
 
 ## Execution Pipeline (`ephor scan`)
 

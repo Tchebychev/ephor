@@ -1,0 +1,7 @@
+test.ephor.ci:a:2.0
+dependency test.ephor:leaf-c:jar::1.0:compile
+
+test.ephor.ci:b:2.0
+dependency test.ephor.ci:a:jar::2.0:compile
+
+test.ephor.ci:parent:2.0

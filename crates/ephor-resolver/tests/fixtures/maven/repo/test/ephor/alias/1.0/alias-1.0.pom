@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor</groupId>
+  <artifactId>alias</artifactId>
+  <version>1.0</version>
+  <dependencies>
+    <!-- Deprecated aliases that old published POMs still use. -->
+    <dependency>
+      <groupId>${pom.groupId}</groupId>
+      <artifactId>${artifactId}-dep</artifactId>
+      <version>${pom.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>${groupId}</groupId>
+      <artifactId>leaf</artifactId>
+      <version>${version}</version>
+    </dependency>
+  </dependencies>
+</project>

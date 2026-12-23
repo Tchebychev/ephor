@@ -1,0 +1,17 @@
+test.ephor.project:mediation:1.0
+dependency test.ephor:conflict-deep:jar::1.0:compile
+dependency test.ephor:conflict-near:jar::1.0:compile
+dependency test.ephor:order-first:jar::1.0:compile
+dependency test.ephor:order-second:jar::1.0:compile
+dependency test.ephor:excl-root:jar::1.0:compile -test.ephor:leaf-b
+dependency test.ephor:excl-group:jar::1.0:compile -test.ephor.other:*
+dependency test.ephor:excl-all:jar::1.0:compile -*:*
+dependency test.ephor:excl-any:jar::1.0:compile -*:leaf-c
+dependency test.ephor:cycle-a:jar::1.0:compile
+dependency test.ephor:old-lib:jar::1.0:compile
+dependency test.ephor:moved:jar::1.0:compile
+dependency test.ephor:snap:jar::1.0-SNAPSHOT:compile
+dependency test.ephor:leaf-c:test-jar:tests:1.0:compile
+dependency test.ephor:leaf-c:ejb-client:client:1.0:compile
+dependency test.ephor:leaf-c:java-source:sources:1.0:compile
+dependency test.ephor:leaf-c:jar:custom:[1.0]:compile

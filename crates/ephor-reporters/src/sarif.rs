@@ -368,6 +368,7 @@ mod tests {
             suppressed: Vec::new(),
             outcomes: Vec::new(),
             warnings: Vec::new(),
+            dependency_graphs: None,
             summary: ScanSummary {
                 total_active: 1,
                 ..ScanSummary::default()

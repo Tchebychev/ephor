@@ -37,6 +37,21 @@ ephor scan . --diff origin/main --format sarif --output ephor.sarif.json
 ephor baseline update .
 ```
 
+## Dependency Tree
+
+`ephor deps` reads the lockfiles of a project (offline) and prints its dependency tree, private packages and vulnerabilities included:
+
+```bash
+ephor deps .                          # full tree
+ephor deps . --depth 1                # direct dependencies only
+ephor deps . --why urllib3@2.2.3      # every path leading to a package
+ephor deps . --vulnerable             # only the branches with a vulnerability
+ephor deps . --format json
+ephor deps . --online                 # also read Maven, Gradle and Go links from registries
+```
+
+Supported: npm, Yarn, pnpm, Cargo, Poetry, uv, Composer, NuGet, Maven, Gradle (`gradle.lockfile`) and Go. Maven, Gradle and Go files do not record links: without `--online` they are listed flat. `--online` uses `~/.m2/settings.xml`, `GOPROXY` and netrc like `mvn` and `go`, and never runs a build tool; like Maven, it sends the `settings.xml` credentials of a server to the repository of the same id declared by the project (HTTPS only), so use it on projects you trust. Encrypted `settings.xml` passwords are not supported. `--maven-profile` activates profiles as `mvn -P`. `ephor scan` includes the graphs in the JSON report, which **ephor Server** shows in the **Dépendances** view of a project.
+
 ## Exit Codes
 
 | Code | Meaning |

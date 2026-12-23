@@ -46,7 +46,13 @@ import type {
   OutboundWebhookResponse,
   PreviewScanScheduleRequest,
   PreviewScanScheduleResponse,
+  CreateRegistryRequest,
+  ProjectDependenciesResponse,
   ProjectResponse,
+  RegistriesResponse,
+  RegistryResponse,
+  RegistryTestResponse,
+  UpdateRegistryRequest,
   PublicAuthProvider,
   PublicLdapProvider,
   QualityGateSeverity,
@@ -830,6 +836,63 @@ export const api = {
   cancelScanJob(org: string, project: string, jobId: string): Promise<ScanJobResponse> {
     return apiRequest<ScanJobResponse>(
       `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/scan-jobs/${encodeURIComponent(jobId)}/cancel`,
+      { method: "POST" },
+    );
+  },
+
+  // Dependency graphs (#75) and private registries (#105)
+  getProjectDependencies(
+    org: string,
+    project: string,
+    gitRef: string | null,
+  ): Promise<ProjectDependenciesResponse> {
+    const query = buildQuery({ ref: gitRef });
+    return apiRequest<ProjectDependenciesResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/dependencies${query}`,
+    );
+  },
+
+  listRegistries(org: string): Promise<RegistriesResponse> {
+    return apiRequest<RegistriesResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/registries`,
+    );
+  },
+
+  setRegistryResolution(org: string, enabled: boolean): Promise<RegistriesResponse> {
+    return apiRequest<RegistriesResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/registries/resolution`,
+      { method: "PUT", body: { enabled } },
+    );
+  },
+
+  createRegistry(org: string, payload: CreateRegistryRequest): Promise<RegistryResponse> {
+    return apiRequest<RegistryResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/registries`,
+      { method: "POST", body: payload },
+    );
+  },
+
+  updateRegistry(
+    org: string,
+    registryId: string,
+    payload: UpdateRegistryRequest,
+  ): Promise<RegistryResponse> {
+    return apiRequest<RegistryResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/registries/${encodeURIComponent(registryId)}`,
+      { method: "PUT", body: payload },
+    );
+  },
+
+  deleteRegistry(org: string, registryId: string): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/registries/${encodeURIComponent(registryId)}`,
+      { method: "DELETE", responseType: "void" },
+    );
+  },
+
+  testRegistry(org: string, registryId: string): Promise<RegistryTestResponse> {
+    return apiRequest<RegistryTestResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/registries/${encodeURIComponent(registryId)}/test`,
       { method: "POST" },
     );
   },

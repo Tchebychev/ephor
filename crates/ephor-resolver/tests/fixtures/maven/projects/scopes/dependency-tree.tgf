@@ -1,0 +1,48 @@
+448084064 test.ephor.project:scopes:jar:1.0
+2069545799 test.ephor:matrix-compile:jar:1.0:compile
+1471756447 test.ephor:leaf:jar:cc:1.0:compile
+1920566957 test.ephor:leaf:jar:cr:1.0:runtime
+369141922 test.ephor:leaf:jar:shared:1.0:compile
+1797648156 test.ephor:matrix-runtime:jar:1.0:runtime
+1454499111 test.ephor:leaf:jar:rc:1.0:runtime
+1757629874 test.ephor:leaf:jar:rr:1.0:runtime
+2073410992 test.ephor:leaf:jar:shared2:1.0:runtime
+1057808593 test.ephor:matrix-provided:jar:1.0:provided
+1716368074 test.ephor:leaf:jar:pc:1.0:provided
+345099628 test.ephor:leaf:jar:pr:1.0:provided
+1111460467 test.ephor:matrix-test:jar:1.0:test
+451801229 test.ephor:leaf:jar:tc:1.0:test
+289262328 test.ephor:leaf:jar:tr:1.0:test
+190684958 test.ephor:leaf:jar:direct-test:1.0:test
+890236948 test.ephor:optional-lib:jar:1.0:compile
+1074993056 test.ephor:leaf:jar:required:1.0:compile
+1065774928 test.ephor:optional-direct:jar:1.0:compile (optional)
+1480893137 test.ephor:leaf:jar:od:1.0:compile (optional)
+302085789 test.ephor:webapp:war:1.0:compile
+1257758058 test.ephor:invalid-lib:jar:1.0:compile
+1174919051 test.ephor:missing:jar:1.0:compile
+992524208 test.ephor:tool:jar:1.0:system
+#
+2069545799 1471756447 compile
+2069545799 1920566957 runtime
+2069545799 369141922 compile
+448084064 2069545799 compile
+1797648156 1454499111 runtime
+1797648156 1757629874 runtime
+1797648156 2073410992 runtime
+448084064 1797648156 runtime
+1057808593 1716368074 provided
+1057808593 345099628 provided
+448084064 1057808593 provided
+1111460467 451801229 test
+1111460467 289262328 test
+448084064 1111460467 test
+448084064 190684958 test
+890236948 1074993056 compile
+448084064 890236948 compile
+1065774928 1480893137 compile
+448084064 1065774928 compile
+448084064 302085789 compile
+448084064 1257758058 compile
+448084064 1174919051 compile
+448084064 992524208 system

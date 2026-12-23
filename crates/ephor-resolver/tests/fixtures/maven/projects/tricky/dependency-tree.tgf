@@ -1,0 +1,48 @@
+2008249643 test.ephor.project:tricky:jar:1.0
+1667737224 test.ephor:range-pin:jar:1.0:compile
+831931099 test.ephor:range-dep:jar:1.5:compile
+1497992596 test.ephor:leaf:jar:rd15:1.0:compile
+2097217770 test.ephor:range-tree:jar:1.0:compile
+897303688 test.ephor:widest-a:jar:1.0:test
+1319203143 test.ephor:leaf:jar:widest:1.0:compile
+786058987 test.ephor:widest-b:jar:1.0:compile
+1537805706 test.ephor:widest-mid:jar:1.0:compile
+815648243 test.ephor:opt-top:jar:1.0:compile (optional)
+1970518510 test.ephor:leaf:jar:both:1.0:compile
+161615037 test.ephor:req-top:jar:1.0:compile
+452236638 test.ephor:req-mid:jar:1.0:compile
+1146626470 test.ephor:lose-top:jar:1.0:compile
+739003402 test.ephor:lose-mid:jar:1.0:compile
+902982354 test.ephor:lose-lib:jar:1.0:compile
+196237139 test.ephor:leaf-b:jar:1.0:compile
+249696914 test.ephor:shared-user:jar:1.0:compile
+1086350168 test.ephor:shared-mid:jar:1.0:compile
+1726092648 test.ephor:leaf:jar:shared-mid:1.0:compile
+2138295848 test.ephor:shared-user2:jar:1.0:compile
+1629173206 test.ephor:shared-deep:jar:1.0:compile
+578961422 test.ephor:cyc-one:jar:1.0:compile
+1413306467 test.ephor:cyc-two:jar:1.0:compile
+#
+831931099 1497992596 compile
+1667737224 831931099 compile
+2008249643 1667737224 compile
+2008249643 2097217770 compile
+897303688 1319203143 compile
+2008249643 897303688 test
+786058987 1537805706 compile
+2008249643 786058987 compile
+815648243 1970518510 compile
+2008249643 815648243 compile
+161615037 452236638 compile
+2008249643 161615037 compile
+1146626470 739003402 compile
+2008249643 1146626470 compile
+902982354 196237139 compile
+2008249643 902982354 compile
+1086350168 1726092648 compile
+249696914 1086350168 compile
+2008249643 249696914 compile
+2138295848 1629173206 compile
+2008249643 2138295848 compile
+578961422 1413306467 compile
+2008249643 578961422 compile

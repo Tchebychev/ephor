@@ -1,0 +1,26 @@
+test.ephor.reactor:api:1.0-SNAPSHOT
+dependency test.ephor.reactor:core:jar::1.0-SNAPSHOT:compile
+dependency test.ephor:leaf-a:jar::1.0:compile
+dependency test.ephor:optional-lib:jar::1.0:compile
+managed test.ephor.reactor:core:jar::1.0-SNAPSHOT:-
+
+test.ephor.reactor:bom:1.0-SNAPSHOT
+managed test.ephor:leaf-b:jar::1.0:-
+managed test.ephor:leaf-a:jar::2.0:-
+managed test.ephor.reactor:core:jar::1.0-SNAPSHOT:-
+
+test.ephor.reactor:core:1.0-SNAPSHOT
+dependency test.ephor:leaf-c:jar::1.0:compile
+dependency test.ephor:leaf:jar:core-test:1.0:test
+managed test.ephor.reactor:core:jar::1.0-SNAPSHOT:-
+
+test.ephor.reactor:parent:1.0-SNAPSHOT
+managed test.ephor.reactor:core:jar::1.0-SNAPSHOT:-
+
+test.ephor.reactor:web:1.0-SNAPSHOT
+dependency test.ephor.reactor:api:jar::1.0-SNAPSHOT:compile
+dependency test.ephor.reactor:core:test-jar:tests:1.0-SNAPSHOT:test
+dependency test.ephor:leaf-b:jar::1.0:compile
+managed test.ephor.reactor:core:jar::1.0-SNAPSHOT:-
+managed test.ephor:leaf-b:jar::1.0:-
+managed test.ephor:leaf-a:jar::2.0:-

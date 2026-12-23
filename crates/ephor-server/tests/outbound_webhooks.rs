@@ -862,6 +862,7 @@ async fn exponential_backoff_retries_to_dead_letter_and_manual_replay_succeeds()
             duration_ms: 5,
         }],
         warnings: vec![],
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     upload_scan_and_wait(&client, base, &token, "dlq-app", "1111aaaa", &report).await;
@@ -1072,6 +1073,7 @@ async fn scan_and_triage_events_enforce_20kib_limit_zero_snippets_secrets_and_mi
             duration_ms: 8,
         }],
         warnings: vec![],
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     upload_scan_and_wait(&client, base, &token, "payments", "aaaa0001", &low_report).await;
@@ -1167,6 +1169,7 @@ async fn scan_and_triage_events_enforce_20kib_limit_zero_snippets_secrets_and_mi
             },
         ],
         warnings: vec![],
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
     upload_scan_and_wait(&client, base, &token, "payments", "bbbb0002", &big_report).await;

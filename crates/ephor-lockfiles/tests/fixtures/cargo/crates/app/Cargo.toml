@@ -1,0 +1,25 @@
+[package]
+name = "shop-app"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+shop-core = { path = "../core" }
+serde = { workspace = true }
+billing = { workspace = true }
+leftpad = { git = "https://github.com/acme/leftpad", tag = "v1.0.0" }
+local-patch = { path = "../../vendored/local-patch" }
+shared-lib = { path = "../../../../shared-lib" }
+
+[dev-dependencies]
+pretty_assertions = "1"
+rand07 = { package = "rand", version = "0.7" }
+
+[build-dependencies]
+cc = "1.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = "0.52"
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = "0.27"

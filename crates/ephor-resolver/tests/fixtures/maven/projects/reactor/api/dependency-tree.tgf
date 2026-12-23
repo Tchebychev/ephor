@@ -1,0 +1,12 @@
+1006297128 test.ephor.reactor:api:jar:1.0-SNAPSHOT
+393594087 test.ephor.reactor:core:jar:1.0-SNAPSHOT:compile
+1199742317 test.ephor:leaf-c:jar:1.0:compile
+795308615 test.ephor:leaf-a:jar:1.0:compile
+1139817507 test.ephor:optional-lib:jar:1.0:compile
+2048625222 test.ephor:leaf:jar:required:1.0:compile
+#
+393594087 1199742317 compile
+1006297128 393594087 compile
+1006297128 795308615 compile
+1139817507 2048625222 compile
+1006297128 1139817507 compile

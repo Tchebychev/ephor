@@ -19,6 +19,7 @@ import { ALL_GIT_REFERENCES, GitReferenceSelector } from "../components/GitRefer
 import { HeaderSearch } from "../components/HeaderSearch";
 import type { AppView, ProjectRiskSummary } from "../components/LeftRail";
 import { LeftRail } from "../components/LeftRail";
+import { ProjectDependenciesPanel } from "../components/ProjectDependenciesPanel";
 import { ProjectScanJobsPanel } from "../components/ProjectScanJobsPanel";
 
 export interface WorkbenchPageProps {
@@ -71,6 +72,13 @@ const SEVERITIES: { id: QualityGateSeverity | "all"; label: string }[] = [
   { id: "low", label: "LOW" },
 ];
 
+type ProjectView = "alerts" | "dependencies";
+
+const PROJECT_VIEWS: { id: ProjectView; label: string }[] = [
+  { id: "alerts", label: "Alertes" },
+  { id: "dependencies", label: "Dépendances" },
+];
+
 const EMPTY_COUNTS: AlertBucketCounts = {
   open: 0,
   suppressed: 0,
@@ -108,6 +116,7 @@ export function WorkbenchPage({
   const [pillar, setPillar] = useState<AlertPillar | "all">("all");
   const [severity, setSeverity] = useState<QualityGateSeverity | "all">("all");
   const [search, setSearch] = useState("");
+  const [projectView, setProjectView] = useState<ProjectView>("alerts");
   const [filtersOpen, setFiltersOpen] = useState(
     () => !window.matchMedia("(max-width: 640px)").matches,
   );
@@ -201,7 +210,11 @@ export function WorkbenchPage({
 
   // Preserve deep-linked `?alert=<id>` (switching to `all` bucket if it is triaged/suppressed/fixed)
   // and keep an open inspector anchored on a visible row during normal filtering.
+  const showDependencies =
+    projectView === "dependencies" && selectedProject !== null && scopeMode === "global";
   useEffect(() => {
+    // The dependency tree may open an alert that the current list filters hide.
+    if (showDependencies) return;
     if (selectedAlertId === null) {
       expandedDeepLinkRef.current = null;
       return;
@@ -227,6 +240,7 @@ export function WorkbenchPage({
     bucket,
     onSelectBucket,
     onSelectAlert,
+    showDependencies,
   ]);
 
   useEffect(() => {
@@ -300,7 +314,8 @@ export function WorkbenchPage({
           display: "flex",
           flexDirection: "column",
           minWidth: 0,
-          overflow: "hidden",
+          // The dependency view keeps a minimum height, so narrow screens scroll the page.
+          overflow: showDependencies ? "auto" : "hidden",
         }}
       >
         {/* Global Top Header: Title + Searchbar + Security Gate */}
@@ -347,6 +362,23 @@ export function WorkbenchPage({
               </div>
             </div>
           </div>
+
+          {activeProjectObj && scopeMode === "global" && (
+            <div role="group" aria-label="Vue du projet" style={{ display: "flex", gap: 4 }}>
+              {PROJECT_VIEWS.map((view) => (
+                <button
+                  key={view.id}
+                  type="button"
+                  data-testid={`project-view-${view.id}`}
+                  className={`cc-chip ${projectView === view.id ? "cc-chip-active" : ""}`}
+                  aria-pressed={projectView === view.id}
+                  onClick={() => setProjectView(view.id)}
+                >
+                  {view.label}
+                </button>
+              ))}
+            </div>
+          )}
 
           <HeaderSearch
             value={search}
@@ -427,6 +459,16 @@ export function WorkbenchPage({
           />
         )}
 
+        {showDependencies && activeProjectObj ? (
+          <ProjectDependenciesPanel
+            key={`${activeProjectObj.id}:${scopedRef ?? ""}`}
+            organization={selectedOrg}
+            project={activeProjectObj}
+            gitRef={scopedRef}
+            onOpenAlert={onSelectAlert}
+          />
+        ) : (
+          <>
         {/* Dedicated Collapsible "Filtres" Section: Status + Pillar + Severity + Project */}
         <section
           data-testid="workbench-filters-section"
@@ -625,6 +667,8 @@ export function WorkbenchPage({
             showGitRef={scopedRef === null && scopeMode !== "pr"}
           />
         ) : null}
+          </>
+        )}
       </main>
 
       {selectedAlertId && (

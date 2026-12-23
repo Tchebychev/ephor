@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>test.ephor.projects</groupId>
+  <artifactId>models</artifactId>
+  <version>1.0</version>
+
+  <properties>
+    <!-- Must not leak into the POMs of dependencies. -->
+    <opt.flag>true</opt.flag>
+  </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <!-- Duplicate management: the first one wins. -->
+      <dependency>
+        <groupId>test.ephor</groupId>
+        <artifactId>leaf-b</artifactId>
+        <version>1.0</version>
+      </dependency>
+      <dependency>
+        <groupId>test.ephor</groupId>
+        <artifactId>leaf-b</artifactId>
+        <version>2.0</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
+  <dependencies>
+    <!-- Duplicate declarations: the last one wins. -->
+    <dependency>
+      <groupId>test.ephor</groupId>
+      <artifactId>leaf-a</artifactId>
+      <version>1.0</version>
+    </dependency>
+    <dependency>
+      <groupId>test.ephor</groupId>
+      <artifactId>alias</artifactId>
+      <version>1.0</version>
+    </dependency>
+    <dependency>
+      <groupId>
+        test.ephor
+      </groupId>
+      <artifactId>
+        leaf-c
+      </artifactId>
+      <version>
+        1.0
+      </version>
+      <scope> runtime </scope>
+    </dependency>
+    <dependency>
+      <groupId>test.ephor</groupId>
+      <artifactId>leaf-b</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>test.ephor</groupId>
+      <artifactId>opt-flags</artifactId>
+      <version>1.0</version>
+    </dependency>
+    <dependency>
+      <groupId>test.ephor</groupId>
+      <artifactId>ranged-child</artifactId>
+      <version>1.0</version>
+    </dependency>
+    <dependency>
+      <groupId>test.ephor</groupId>
+      <artifactId>dup</artifactId>
+      <version>1.0</version>
+    </dependency>
+    <dependency>
+      <groupId>test.ephor</groupId>
+      <artifactId>leaf-a</artifactId>
+      <version>2.0</version>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <profiles>
+    <profile>
+      <id>basedir-file</id>
+      <activation><file><exists>${basedir}/marker.txt</exists></file></activation>
+      <dependencies>
+        <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>basedir</classifier></dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <id>missing-file</id>
+      <activation><file><missing>${project.basedir}/marker.txt</missing></file></activation>
+      <dependencies>
+        <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>missing</classifier></dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <id>relative-file</id>
+      <activation><file><exists>marker.txt</exists></file></activation>
+      <dependencies>
+        <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>relative</classifier></dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <id>absent-property</id>
+      <activation><property><name>!ephor.skip</name></property></activation>
+      <dependencies>
+        <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>property</classifier></dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <id>unset-environment</id>
+      <activation><property><name>env.EPHOR_UNSET_VARIABLE</name></property></activation>
+      <dependencies>
+        <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>environment</classifier></dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <!-- Deactivated because other profiles of this POM are active. -->
+      <id>by-default</id>
+      <activation><activeByDefault>true</activeByDefault></activation>
+      <dependencies>
+        <dependency><groupId>test.ephor</groupId><artifactId>leaf</artifactId><version>1.0</version><classifier>default</classifier></dependency>
+      </dependencies>
+    </profile>
+  </profiles>
+</project>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>test.ephor</groupId>
+    <artifactId>ranged-parent</artifactId>
+    <version>[1.0,2.0)</version>
+  </parent>
+  <artifactId>ranged-child</artifactId>
+  <version>1.0</version>
+</project>

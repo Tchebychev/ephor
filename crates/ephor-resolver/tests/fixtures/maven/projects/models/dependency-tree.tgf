@@ -1,0 +1,32 @@
+869665662 test.ephor.projects:models:jar:1.0
+535624426 test.ephor:leaf-a:jar:2.0:test
+871550938 test.ephor:alias:jar:1.0:compile
+1760493989 test.ephor:alias-dep:jar:1.0:compile
+1503803534 test.ephor:leaf:jar:1.0:compile
+409832049 test.ephor:leaf-c:jar:1.0:runtime
+1036257977 test.ephor:leaf-b:jar:1.0:compile
+766957197 test.ephor:opt-flags:jar:1.0:compile
+1696136701 test.ephor:leaf:jar:flag-false:1.0:compile
+299031853 test.ephor:ranged-child:jar:1.0:compile
+215911532 test.ephor:leaf:jar:parent-1.5:1.0:compile
+390537668 test.ephor:dup:jar:1.0:compile
+898810308 test.ephor:leaf-a:jar:dup:3.0:runtime
+841894382 test.ephor:leaf:jar:basedir:1.0:compile
+1256918571 test.ephor:leaf:jar:relative:1.0:compile
+1686921139 test.ephor:leaf:jar:property:1.0:compile
+#
+869665662 535624426 test
+871550938 1760493989 compile
+871550938 1503803534 compile
+869665662 871550938 compile
+869665662 409832049 runtime
+869665662 1036257977 compile
+766957197 1696136701 compile
+869665662 766957197 compile
+299031853 215911532 compile
+869665662 299031853 compile
+390537668 898810308 runtime
+869665662 390537668 compile
+869665662 841894382 compile
+869665662 1256918571 compile
+869665662 1686921139 compile

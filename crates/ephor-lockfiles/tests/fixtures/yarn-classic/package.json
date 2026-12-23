@@ -1,0 +1,20 @@
+{
+  "name": "shop",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": {
+    "packages": ["packages/*"],
+    "nohoist": ["**/react-native"]
+  },
+  "dependencies": {
+    "@acme/billing-client": "^2.1.0",
+    "left-pad": "git+https://github.com/left-pad/left-pad.git#v1.3.0",
+    "shared-utils": "file:./libs/shared-utils"
+  },
+  "devDependencies": {
+    "mocha": "^10.2.0"
+  },
+  "optionalDependencies": {
+    "fsevents": "^2.3.3"
+  }
+}

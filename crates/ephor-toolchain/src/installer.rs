@@ -108,7 +108,7 @@ impl ToolchainInstaller {
     }
 
     /// Explicitly refreshes the local offline OSV vulnerability database (network opt-in).
-    /// When `target` is `None`, seeds minimal manifests for all 5 V1 ecosystems so offline
+    /// When `target` is `None`, seeds minimal manifests for all supported ecosystems so offline
     /// databases are populated even when run outside a multi-ecosystem project.
     pub fn update_offline_osv_db(&self, target: Option<&Path>) -> Result<(), InstallError> {
         let db_dir = self.resolver.osv_db_dir();
@@ -127,7 +127,7 @@ impl ToolchainInstaller {
         fs::create_dir_all(db_dir)?;
 
         let seed_guard = if target.is_none() {
-            Some(TempSeedDir::create_v1_ecosystems()?)
+            Some(TempSeedDir::create_supported_ecosystems()?)
         } else {
             None
         };
@@ -372,6 +372,12 @@ const SEED_CARGO_LOCK: &str = concat!(
     "[[package]]\nname = \"regex\"\nversion = \"1.10.4\"\n",
     "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
 );
+const SEED_COMPOSER_LOCK: &str =
+    r#"{"packages":[{"name":"monolog/monolog","version":"3.6.0"}],"packages-dev":[]}"#;
+const SEED_NUGET_LOCK: &str = concat!(
+    r#"{"version":1,"dependencies":{"net8.0":{"Newtonsoft.Json":"#,
+    r#"{"type":"Direct","requested":"[13.0.3, )","resolved":"13.0.3"}}}}"#
+);
 
 #[derive(Debug)]
 struct TempSeedDir {
@@ -379,12 +385,12 @@ struct TempSeedDir {
 }
 
 impl TempSeedDir {
-    fn create_v1_ecosystems() -> Result<Self, std::io::Error> {
+    fn create_supported_ecosystems() -> Result<Self, std::io::Error> {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let path = std::env::temp_dir().join(format!("ephor-osv-seed-{nonce}"));
-        for sub in ["npm", "pypi", "go", "maven", "cargo"] {
+        for sub in ["npm", "pypi", "go", "maven", "cargo", "composer", "nuget"] {
             fs::create_dir_all(path.join(sub))?;
         }
 
@@ -402,6 +408,14 @@ impl TempSeedDir {
         )?;
         fs::write(path.join("maven").join("pom.xml"), SEED_POM_XML)?;
         fs::write(path.join("cargo").join("Cargo.lock"), SEED_CARGO_LOCK)?;
+        fs::write(
+            path.join("composer").join("composer.lock"),
+            SEED_COMPOSER_LOCK,
+        )?;
+        fs::write(
+            path.join("nuget").join("packages.lock.json"),
+            SEED_NUGET_LOCK,
+        )?;
 
         Ok(Self { path })
     }

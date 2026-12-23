@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use ephor_core::config::Config;
+use ephor_core::dependencies::DependencyGraph;
 use ephor_core::scanner::Scanner;
 
 use crate::plugin::sarif_cli::SarifCliPlugin;
@@ -22,6 +23,15 @@ pub struct EnginePaths {
 
 /// Builds the active scanner set from `ephor.toml` and resolved offline toolchain paths.
 pub fn build_scanners(config: &Config, paths: &EnginePaths) -> Vec<Box<dyn Scanner>> {
+    build_scanners_with_dependencies(config, paths, &[])
+}
+
+/// Like [`build_scanners`]; the SCA engine also matches the packages of resolved `graphs`.
+pub fn build_scanners_with_dependencies(
+    config: &Config,
+    paths: &EnginePaths,
+    graphs: &[DependencyGraph],
+) -> Vec<Box<dyn Scanner>> {
     let mut scanners: Vec<Box<dyn Scanner>> = Vec::new();
 
     if config.engines.sast.provider == "opengrep" {
@@ -42,10 +52,9 @@ pub fn build_scanners(config: &Config, paths: &EnginePaths) -> Vec<Box<dyn Scann
     }
 
     if config.engines.sca.provider == "osv" {
-        scanners.push(Box::new(OsvAdapter::new(
-            paths.osv_scanner.clone(),
-            paths.osv_db_dir.clone(),
-        )));
+        let adapter = OsvAdapter::new(paths.osv_scanner.clone(), paths.osv_db_dir.clone())
+            .with_dependency_graphs(graphs);
+        scanners.push(Box::new(adapter));
     }
 
     let secrets_cfg = match config.engines.secrets.config.as_deref() {

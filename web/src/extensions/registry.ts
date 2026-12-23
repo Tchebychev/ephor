@@ -5,6 +5,7 @@ import {
   FolderKanban,
   GitBranch,
   KeyRound,
+  Package,
   ScrollText,
   Server,
   Shield,
@@ -23,6 +24,7 @@ import { LdapLoginExtension } from "../components/auth/LdapLoginExtension";
 import { SsoOidcTab } from "../components/admin/SsoOidcTab";
 import { SecurityGatesTab } from "../components/admin/SecurityGatesTab";
 import { OidcLoginButtons } from "../components/auth/OidcLoginButtons";
+import { RegistriesTab } from "../components/admin/RegistriesTab";
 import { WebhooksTab } from "../components/admin/WebhooksTab";
 
 /**
@@ -94,6 +96,15 @@ export const ADMIN_TABS: AdminTabDefinition[] = [
     icon: FolderKanban,
     minRole: "security_lead",
     component: ProjectsTab,
+  },
+  {
+    id: "registries",
+    category: "organization",
+    label: "Registres de paquets",
+    shortLabel: "Registres",
+    icon: Package,
+    minRole: "admin",
+    component: RegistriesTab,
   },
   // 2. Intégrations SCM
   {

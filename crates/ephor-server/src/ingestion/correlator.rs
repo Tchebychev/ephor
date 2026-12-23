@@ -5,6 +5,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use ephor_core::dependencies::{DependencyGraph, REGISTRY_RESOLUTION_KEY};
 use ephor_core::fingerprint::{compute_fingerprint, normalize_path};
 use ephor_core::model::{
     EngineOutcome, EngineStatus, Finding, Pillar, ScanReport, SuppressedFinding, SuppressionSource,
@@ -14,6 +15,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+use crate::dependencies::{sanitize_graphs, store_snapshot};
 use crate::git_refs::{ensure_tracked_reference, find_tracked_branch_or_default, GitRefKind};
 use crate::ingestion::redaction::{
     sanitize_finding_for_persistence, sanitize_suppressed_for_persistence,
@@ -67,6 +69,7 @@ struct ScanRunRow {
     project_default_branch: String,
     project_qg_min_severity: Option<String>,
     org_qg_min_severity: String,
+    created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -77,6 +80,8 @@ struct ExistingAlertRow {
     severity: String,
     presence: String,
     reopened_count: i32,
+    file_path: String,
+    metadata_json: Value,
 }
 
 #[derive(Debug, Default)]
@@ -189,6 +194,20 @@ async fn correlate_scan_run(
         deduplicate_report_findings(report.findings, report.suppressed);
     let closable_pillars = compute_closable_pillars(&report.outcomes);
     let outcomes_json = serde_json::to_value(&report.outcomes).unwrap_or_else(|_| json!([]));
+    // Only a full scan matches registry-resolved packages, so only its graphs can prove that
+    // such a package is gone.
+    let full_graphs = report
+        .dependency_graphs
+        .take()
+        .filter(|_| mode == ScanRunMode::Full && closable_pillars.contains(&Pillar::Sca));
+    // Only a full scan of a reference may replace its stored graphs.
+    let dependency_graphs = full_graphs
+        .as_ref()
+        .filter(|_| scan_run.pr_number.is_none())
+        .map(|graphs| sanitize_graphs(graphs.clone()));
+    if let Some((_, warnings)) = &dependency_graphs {
+        report.warnings.extend_from_slice(warnings);
+    }
 
     let mut tx = pool.begin().await?;
     let now = Utc::now();
@@ -211,6 +230,7 @@ async fn correlate_scan_run(
             &active_findings,
             &suppressed_findings,
             &closable_pillars,
+            full_graphs.as_deref(),
             &security_gate,
             now,
         )
@@ -223,6 +243,19 @@ async fn correlate_scan_run(
             .execute(&mut *tx)
             .await?;
 
+        if let Some((graphs, _)) = &dependency_graphs {
+            store_snapshot(
+                &mut tx,
+                scan_run.project_id,
+                branch_id,
+                scan_run.id,
+                &scan_run.commit_sha,
+                scan_run.created_at,
+                graphs,
+            )
+            .await?;
+        }
+
         correlate_tracked_branch(
             &mut tx,
             &scan_run,
@@ -231,6 +264,7 @@ async fn correlate_scan_run(
             &active_findings,
             &suppressed_findings,
             &closable_pillars,
+            full_graphs.as_deref(),
             &security_gate,
             now,
         )
@@ -312,7 +346,8 @@ async fn load_scan_run(
                 sr.raw_payload,
                 p.default_branch AS project_default_branch,
                 p.quality_gate_min_severity AS project_qg_min_severity,
-                o.quality_gate_min_severity AS org_qg_min_severity
+                o.quality_gate_min_severity AS org_qg_min_severity,
+                sr.created_at
          FROM scan_runs sr
          JOIN projects p ON p.id = sr.project_id
          JOIN organizations o ON o.id = p.organization_id
@@ -514,11 +549,13 @@ async fn correlate_tracked_branch(
     active_findings: &[Finding],
     suppressed_findings: &[SuppressedFinding],
     closable_pillars: &BTreeSet<Pillar>,
+    full_graphs: Option<&[DependencyGraph]>,
     security_gate: &SecurityGate,
     now: DateTime<Utc>,
 ) -> Result<(CorrelationCounters, SecurityGateEvaluation), CorrelateError> {
     let existing_rows: Vec<ExistingAlertRow> = sqlx::query_as(
-        "SELECT id, fingerprint, pillar, severity, presence, reopened_count
+        "SELECT id, fingerprint, pillar, severity, presence, reopened_count, file_path,
+                metadata_json
          FROM alerts
          WHERE project_id = $1
            AND tracked_branch_id = $2
@@ -580,7 +617,7 @@ async fn correlate_tracked_branch(
             let Ok(pillar) = Pillar::from_str(&existing.pillar) else {
                 continue;
             };
-            if !closable_pillars.contains(&pillar) {
+            if !closable_pillars.contains(&pillar) || !absence_is_proven(existing, full_graphs) {
                 continue;
             }
 
@@ -613,6 +650,7 @@ async fn correlate_pr_delta(
     active_findings: &[Finding],
     suppressed_findings: &[SuppressedFinding],
     closable_pillars: &BTreeSet<Pillar>,
+    full_graphs: Option<&[DependencyGraph]>,
     security_gate: &SecurityGate,
     now: DateTime<Utc>,
 ) -> Result<(CorrelationCounters, SecurityGateEvaluation), CorrelateError> {
@@ -651,7 +689,8 @@ async fn correlate_pr_delta(
         .collect();
 
     let existing_pr_rows: Vec<ExistingAlertRow> = sqlx::query_as(
-        "SELECT id, fingerprint, pillar, severity, presence, reopened_count
+        "SELECT id, fingerprint, pillar, severity, presence, reopened_count, file_path,
+                metadata_json
          FROM alerts
          WHERE project_id = $1
            AND tracked_branch_id IS NULL
@@ -717,7 +756,7 @@ async fn correlate_pr_delta(
             let Ok(pillar) = Pillar::from_str(&existing.pillar) else {
                 continue;
             };
-            if !closable_pillars.contains(&pillar) {
+            if !closable_pillars.contains(&pillar) || !absence_is_proven(existing, full_graphs) {
                 continue;
             }
             close_alert_as_fixed(tx, scan_run, existing, now).await?;
@@ -1116,6 +1155,32 @@ async fn upsert_suppressed_alert(
     }
 
     Ok(())
+}
+
+/// An alert only visible through registry resolution is closed only when the graph of its
+/// manifest proves the package is gone or changed: a failed or skipped resolution lists no
+/// transitive package.
+fn absence_is_proven(existing: &ExistingAlertRow, graphs: Option<&[DependencyGraph]>) -> bool {
+    if existing
+        .metadata_json
+        .get(REGISTRY_RESOLUTION_KEY)
+        .is_none()
+    {
+        return true;
+    }
+    let Some(graphs) = graphs else {
+        return false;
+    };
+    let package = existing
+        .metadata_json
+        .get("package")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    // A manifest without any graph was removed.
+    graphs
+        .iter()
+        .filter(|graph| graph.manifest == existing.file_path)
+        .all(|graph| graph.can_observe(package))
 }
 
 async fn close_alert_as_fixed(

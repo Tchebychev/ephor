@@ -339,6 +339,7 @@ pub fn parse_sarif_to_scan_report(raw_bytes: &[u8]) -> Result<ScanReport, String
         suppressed,
         outcomes,
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary,
     })
 }

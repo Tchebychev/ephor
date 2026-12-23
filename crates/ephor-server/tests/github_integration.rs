@@ -591,6 +591,7 @@ fn build_scan_report(
         suppressed,
         outcomes,
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary,
     }
 }
@@ -2033,6 +2034,7 @@ async fn github_oidc_pr_isolation_get_scan_rejection_jwk_validation_and_multi_in
             duration_ms: 10,
         }],
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
 
@@ -2159,6 +2161,7 @@ async fn github_oidc_pr_isolation_get_scan_rejection_jwk_validation_and_multi_in
             duration_ms: 10,
         }],
         warnings: Vec::new(),
+        dependency_graphs: None,
         summary: ScanSummary::default(),
     };
 

@@ -1,0 +1,28 @@
+[package]
+name = "ephor-lockfiles"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Offline lockfile and manifest parsers producing ephor dependency graphs."
+
+[dependencies]
+cargo-lock = "11.1.0"
+chaste-npm = "0.6.0"
+chaste-types = "0.6.0"
+ephor-core.workspace = true
+globset.workspace = true
+gomod-parser = "0.6.1"
+ignore.workspace = true
+rv-maven-model = "=0.8.1"
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
+serde_norway = "0.9"
+thiserror.workspace = true
+toml.workspace = true
+yarn-lock-parser = "0.14"
+
+[lints]
+workspace = true

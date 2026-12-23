@@ -1,0 +1,30 @@
+plugins {
+    id 'java-library'
+    // `gradle dependencyReport` writes build/reports/project/dependencies.txt.
+    id 'project-report'
+}
+
+// Lets `gradle dependencies` run without a JDK compiler.
+java {
+    disableAutoTargetJvm()
+}
+
+repositories {
+    maven { url = layout.projectDirectory.dir('../repo') }
+}
+
+dependencyLocking {
+    lockAllConfigurations()
+}
+
+dependencies {
+    implementation platform('test.ephor.gradle:platform:1.0')
+    implementation 'test.ephor.gradle:managed'
+    implementation 'test.ephor.gradle:gm-lib:1.0'
+    implementation 'test.ephor.gradle:pom-lib:1.0'
+    implementation 'test.ephor.gradle:gm-kmp:1.0'
+    implementation 'test.ephor.gradle:old-name:1.0'
+    compileOnly 'test.ephor.gradle:compile-only:1.0'
+    runtimeOnly 'test.ephor.gradle:runtime-only:1.0'
+    testImplementation 'test.ephor.gradle:test-lib:1.0'
+}

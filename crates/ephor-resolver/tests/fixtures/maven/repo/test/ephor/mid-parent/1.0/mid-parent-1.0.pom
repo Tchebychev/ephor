@@ -1,0 +1,18 @@
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>test.ephor</groupId>
+    <artifactId>grand-parent</artifactId>
+    <version>1.0</version>
+  </parent>
+  <artifactId>mid-parent</artifactId>
+  <packaging>pom</packaging>
+  <properties>
+    <leaf.version>2.0</leaf.version>
+  </properties>
+  <dependencyManagement>
+    <dependencies>
+      <dependency><groupId>test.ephor</groupId><artifactId>leaf-c</artifactId><version>1.0</version><scope>runtime</scope></dependency>
+    </dependencies>
+  </dependencyManagement>
+</project>

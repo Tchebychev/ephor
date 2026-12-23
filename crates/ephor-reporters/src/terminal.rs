@@ -102,6 +102,7 @@ mod tests {
             suppressed: Vec::new(),
             outcomes: Vec::new(),
             warnings: vec![expired.to_string(), glob_msg.to_string()],
+            dependency_graphs: None,
             summary: ScanSummary::default(),
         };
 
@@ -119,6 +120,7 @@ mod tests {
             suppressed: Vec::new(),
             outcomes: Vec::new(),
             warnings: Vec::new(),
+            dependency_graphs: None,
             summary: ScanSummary::default(),
         };
 
