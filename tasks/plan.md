@@ -2,7 +2,7 @@
 
 Source spec: [SPEC-provider-core-auth.md](../spec/SPEC-provider-core-auth.md)
 
-Status: Approved — implementation started.
+Status: Approved — paused at the authentication checkpoint for review.
 
 ## Overview
 
@@ -24,14 +24,14 @@ Detailed acceptance criteria, verification commands, dependencies, and files are
 
 ### Phase 1: Provider Foundation
 
-- [ ] Task 1: Scaffold the isolated Go provider module and server.
-- [ ] Task 2: Build and test the secure Ephor HTTP client.
-- [ ] Task 3: Implement and test local session and CSRF handling.
+- [x] Task 1: Scaffold the isolated Go provider module and server.
+- [x] Task 2: Build and test the secure Ephor HTTP client.
+- [x] Task 3: Implement and test local session and CSRF handling.
 
 ### Checkpoint: Authentication Foundation
 
-- [ ] Formatting, `go vet`, and all Go unit tests pass.
-- [ ] Mocked tests cover session cookies, CSRF/Origin headers, and secret-safe errors.
+- [x] Formatting, `go vet`, and all Go unit tests pass.
+- [x] Mocked tests cover session cookies, CSRF/Origin headers, and secret-safe errors.
 - [ ] Review the client/auth boundary before wiring it into provider configuration.
 
 ### Phase 2: Integration and Delivery

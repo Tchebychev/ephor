@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -14,8 +15,11 @@ const requestTimeout = 30 * time.Second
 var errRedirectNotAllowed = errors.New("Ephor endpoint returned a redirect")
 
 type Client struct {
-	baseURL    *url.URL
-	httpClient *http.Client
+	baseURL       *url.URL
+	httpClient    *http.Client
+	mu            sync.RWMutex
+	sessionCookie string
+	csrfToken     string
 }
 
 func NewClient(endpoint string) (*Client, error) {

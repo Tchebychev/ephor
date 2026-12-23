@@ -156,4 +156,5 @@ None. The user approved the V1 scope, authentication method, Go minimum, Terrafo
 - [HashiCorp provider configuration documentation](https://developer.hashicorp.com/terraform/plugin/framework/providers).
 - [HashiCorp unit testing documentation](https://developer.hashicorp.com/terraform/plugin/testing/unit-testing).
 - [Terraform write-only arguments](https://developer.hashicorp.com/terraform/plugin/framework/resources/write-only-arguments).
+- Go standard-library APIs: [`http.Client`](https://pkg.go.dev/net/http#Client) (timeouts and redirect policy), [`Request.AddCookie`](https://pkg.go.dev/net/http#Request.AddCookie), [`Response.Cookies`](https://pkg.go.dev/net/http#Response.Cookies), [`URL.JoinPath`](https://pkg.go.dev/net/url#URL.JoinPath), [`IP.IsLoopback`](https://pkg.go.dev/net#IP.IsLoopback), and [`httptest`](https://pkg.go.dev/net/http/httptest).
 - Ephor's current [login response](../crates/ephor-server/src/routes/auth.rs), [session and CSRF middleware](../crates/ephor-server/src/middleware.rs), and [API-token scope](../crates/ephor-server/src/routes/tokens.rs).

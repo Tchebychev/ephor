@@ -3,7 +3,7 @@
 Source spec: [SPEC-provider-core-auth.md](../spec/SPEC-provider-core-auth.md)
 Implementation plan: [plan.md](./plan.md)
 
-Status: Implementation active — Task 2 complete; Task 3 pending.
+Status: Checkpoint after Task 3 — awaiting review before Task 4.
 
 ## Task 1: Scaffolding the isolated Go provider module
 
@@ -59,17 +59,19 @@ Status: Implementation active — Task 2 complete; Task 3 pending.
 
 ## Task 3: Implementing local session and CSRF handling
 
+**Status:** Complete
+
 **Description:** Add the existing Ephor email/password login flow, retain the returned cookie and CSRF token in memory, and apply them to subsequent API requests.
 
 **Acceptance criteria:**
-- [ ] Login uses `POST /api/v1/auth/login`; credentials are never written to Terraform state or emitted in logs/diagnostics.
-- [ ] Authenticated mutations send the session cookie, matching `Origin`, and `X-CSRF-Token`.
-- [ ] Login failures and rate limits produce sanitized errors; no automatic retries occur.
+- [x] Login uses `POST /api/v1/auth/login`; credentials are never written to Terraform state or emitted in logs/diagnostics.
+- [x] Authenticated mutations send the session cookie, matching `Origin`, and `X-CSRF-Token`.
+- [x] Login failures and rate limits produce sanitized errors; no automatic retries occur.
 
 **Verification:**
-- [ ] `go test ./internal/ephor`
-- [ ] `go test ./...`
-- [ ] Tests cover cookie reuse, CSRF/Origin headers, failure statuses, and secret sentinels in diagnostics/logs.
+- [x] `go test ./internal/ephor`
+- [x] `go test ./...`
+- [x] Tests cover cookie reuse, CSRF/Origin headers, failure statuses, and secret sentinels in diagnostics/logs.
 
 **Dependencies:** Task 2
 
@@ -83,8 +85,8 @@ Status: Implementation active — Task 2 complete; Task 3 pending.
 
 ## Checkpoint: After Tasks 1–3
 
-- [ ] `go fmt ./...`, `go vet ./...`, and `go test ./...` pass.
-- [ ] The session and CSRF tests demonstrate that secrets are not exposed.
+- [x] `go fmt ./...`, `go vet ./...`, and `go test ./...` pass.
+- [x] The session and CSRF tests demonstrate that secrets are not exposed.
 - [ ] Review the auth/client boundary before provider configuration is wired to it.
 
 ## Task 4: Wiring provider configuration to the authenticated client
