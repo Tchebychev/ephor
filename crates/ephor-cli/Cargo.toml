@@ -15,7 +15,9 @@ path = "src/main.rs"
 clap.workspace = true
 ephor-core.workspace = true
 ephor-engines.workspace = true
+ephor-lockfiles.workspace = true
 ephor-reporters.workspace = true
+ephor-resolver.workspace = true
 ephor-toolchain.workspace = true
 flate2.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

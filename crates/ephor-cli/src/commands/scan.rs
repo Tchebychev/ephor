@@ -1,18 +1,22 @@
+use std::collections::BTreeSet;
 use std::fs;
 
-use ephor_core::baseline::Baseline;
+use ephor_core::baseline::{Baseline, BaselineError};
 use ephor_core::config::Config;
+use ephor_core::dependencies::mark_unanalyzed;
 use ephor_core::git::resolve_diff_scope;
 use ephor_core::model::Pillar;
 use ephor_core::policy::{evaluate_exit_code, ExitCode};
 use ephor_core::runner::{RunOptions, Runner};
 use ephor_core::scanner::{ScanMode, ScanRequest};
-use ephor_engines::registry::build_scanners;
+use ephor_engines::registry::{build_scanners_with_dependencies, EnginePaths};
+use ephor_engines::sca::osv::missing_databases;
+use ephor_lockfiles::Collected;
 use ephor_reporters::create_reporter;
 use ephor_toolchain::resolver::ToolchainResolver;
 
 use crate::args::ScanArgs;
-use crate::commands::{resolve_config_path, resolve_engine_paths};
+use crate::commands::{collect_dependency_graphs, resolve_config_path, resolve_engine_paths};
 use crate::upload::{upload_report_bytes, UploadFormat, UploadMode};
 
 pub fn run(args: &ScanArgs) -> ExitCode {
@@ -47,16 +51,12 @@ pub fn run(args: &ScanArgs) -> ExitCode {
         }
     };
 
-    let baseline_path = args.baseline.as_ref().or(config.scan.baseline.as_ref());
-    let baseline = match baseline_path {
-        Some(path) if path.exists() => match Baseline::load(path) {
-            Ok(b) => Some(b),
-            Err(err) => {
-                eprintln!("error: {err}");
-                return ExitCode::Error;
-            }
-        },
-        _ => None,
+    let baseline = match load_baseline(args, &config) {
+        Ok(baseline) => baseline,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::Error;
+        }
     };
 
     let pillars: Vec<Pillar> = args.only.as_ref().map_or_else(
@@ -64,11 +64,15 @@ pub fn run(args: &ScanArgs) -> ExitCode {
         |only| only.iter().copied().map(Pillar::from).collect(),
     );
 
-    let resolver = ToolchainResolver::from_env();
-    let engine_paths = resolve_engine_paths(&resolver);
-    let scanners = build_scanners(&config, &engine_paths);
-
+    let engine_paths = resolve_engine_paths(&ToolchainResolver::from_env());
     let offline = args.offline || !args.online;
+
+    let dependencies = scan_dependencies(args, &config, &engine_paths, &pillars, &mode, offline);
+    let graphs = dependencies
+        .as_ref()
+        .map_or(&[][..], |collected| &collected.graphs);
+    let scanners = build_scanners_with_dependencies(&config, &engine_paths, graphs);
+
     let request = ScanRequest {
         target: args.target.clone(),
         mode,
@@ -77,7 +81,7 @@ pub fn run(args: &ScanArgs) -> ExitCode {
         offline,
     };
 
-    let report = Runner.run(
+    let mut report = Runner.run(
         &scanners,
         &RunOptions {
             request,
@@ -87,6 +91,10 @@ pub fn run(args: &ScanArgs) -> ExitCode {
             today_ymd: None,
         },
     );
+    if let Some(collected) = dependencies {
+        report.dependency_graphs = Some(collected.graphs);
+        report.warnings.extend(collected.warnings);
+    }
 
     let reporter = create_reporter(args.format.into());
     let rendered = match reporter.render(&report) {
@@ -125,6 +133,35 @@ pub fn run(args: &ScanArgs) -> ExitCode {
         config_path.parent(),
         scan_exit,
     )
+}
+
+/// Dependency graphs of a full SCA scan: only those describe the whole target.
+fn scan_dependencies(
+    args: &ScanArgs,
+    config: &Config,
+    engine_paths: &EnginePaths,
+    pillars: &[Pillar],
+    mode: &ScanMode,
+    offline: bool,
+) -> Option<Collected> {
+    (pillars.contains(&Pillar::Sca) && *mode == ScanMode::Full).then(|| {
+        let mut collected =
+            collect_dependency_graphs(&args.target, &config.scan.exclude, !offline, &[]);
+        let missing = if offline {
+            missing_databases(engine_paths.osv_db_dir.as_deref(), &collected.graphs)
+        } else {
+            BTreeSet::new()
+        };
+        mark_unanalyzed(&mut collected.graphs, &collected.ignored, &missing);
+        collected
+    })
+}
+
+fn load_baseline(args: &ScanArgs, config: &Config) -> Result<Option<Baseline>, BaselineError> {
+    match args.baseline.as_ref().or(config.scan.baseline.as_ref()) {
+        Some(path) if path.exists() => Baseline::load(path).map(Some),
+        _ => Ok(None),
+    }
 }
 
 fn upload_scan_report(

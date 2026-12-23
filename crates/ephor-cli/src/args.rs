@@ -31,6 +31,54 @@ pub enum Commands {
     Baseline(BaselineArgs),
     /// Inspect local engines, versions, offline DBs, and rules (100% offline).
     Doctor(DoctorArgs),
+    /// Show the dependency tree of a project with its vulnerable packages (offline by default).
+    Deps(DepsArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct DepsArgs {
+    /// Project directory.
+    #[arg(default_value = ".")]
+    pub target: PathBuf,
+
+    /// Output format.
+    #[arg(long, value_enum, default_value_t = DepsFormatArg::Tree)]
+    pub format: DepsFormatArg,
+
+    /// Maximum depth of the tree (1 shows the direct dependencies only).
+    #[arg(long, value_name = "N")]
+    pub depth: Option<usize>,
+
+    /// Show every path leading to PACKAGE (`name` or `name@version`).
+    #[arg(long, value_name = "PACKAGE")]
+    pub why: Option<String>,
+
+    /// Show only the branches leading to vulnerable packages (requires the OSV database).
+    #[arg(long)]
+    pub vulnerable: bool,
+
+    /// Opt-in: read the missing Maven, Gradle and Go links from the configured registries.
+    #[arg(long)]
+    pub online: bool,
+
+    /// Maven profiles to activate, as `mvn -P` (comma-separated or repeated).
+    #[arg(
+        long = "maven-profile",
+        value_name = "ID",
+        value_delimiter = ',',
+        requires = "online"
+    )]
+    pub maven_profiles: Vec<String>,
+
+    /// Explicit path to `ephor.toml`.
+    #[arg(long, short = 'c')]
+    pub config: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum DepsFormatArg {
+    Tree,
+    Json,
 }
 
 /// Shared opt-in `ephor-server` connection and Git/CI context flags.
@@ -136,7 +184,8 @@ pub struct ScanArgs {
     #[arg(long, conflicts_with = "online")]
     pub offline: bool,
 
-    /// Opt-in: allow engines to query online APIs when supported.
+    /// Opt-in: allow engines to query online APIs when supported, and resolve missing Maven,
+    /// Gradle and Go dependency links from the configured registries.
     #[arg(long)]
     pub online: bool,
 
@@ -211,7 +260,8 @@ pub struct UpdateArgs {
     #[arg(long)]
     pub db_only: bool,
 
-    /// Optional target directory whose ecosystems should be synced (defaults to all 5 V1 ecosystems).
+    /// Optional target directory whose ecosystems should be synced (defaults to all supported
+    /// ecosystems).
     #[arg(long)]
     pub target: Option<PathBuf>,
 }
