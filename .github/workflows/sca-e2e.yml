@@ -52,7 +52,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: maven-parity-${{ hashFiles('crates/ephor-resolver/tests/maven.rs') }}
       - name: Compare with mvn dependency:tree on the fixtures
         env:
           EPHOR_RUN_MAVEN_PARITY: "1"
+          EPHOR_MAVEN_REPO_LOCAL: /home/runner/.m2/repository
+          EPHOR_MAVEN_CENTRAL_MIRROR: https://maven-central.storage-download.googleapis.com/maven2/
         run: cargo test -p ephor-resolver --test maven

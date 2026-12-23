@@ -160,8 +160,18 @@ fn mvn_parity_on_fixtures() {
     let repository = url::Url::from_directory_path(fixtures("maven/repo")).expect("file URL");
     copy(&fixtures("maven/projects"), &work.join("projects"));
     let settings_file = work.join("settings.xml");
+    // Shared CI runners get rate-limited by Maven Central: plugins can come from a mirror.
+    let mirrors = std::env::var("EPHOR_MAVEN_CENTRAL_MIRROR").map_or_else(
+        |_| String::new(),
+        |url| {
+            format!(
+                "<mirrors><mirror><id>central-mirror</id><mirrorOf>central</mirrorOf>\
+                 <url>{url}</url></mirror></mirrors>"
+            )
+        },
+    );
     let settings_xml = format!(
-        "<settings><profiles><profile><id>ephor-fixtures</id>\
+        "<settings>{mirrors}<profiles><profile><id>ephor-fixtures</id>\
          <properties><ephor.settings.version>1.0</ephor.settings.version></properties>\
          <repositories><repository><id>ephor-fixtures</id><url>{repository}</url>\
          <releases><enabled>true</enabled></releases>\
