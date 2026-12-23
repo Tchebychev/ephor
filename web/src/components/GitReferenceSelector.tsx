@@ -101,6 +101,7 @@ export function GitReferenceSelector({
     [availableBranches, defaultBranch, references, value],
   );
   const query = search.trim().toLocaleLowerCase();
+  const referenceLabel = selectedReferenceLabel(value);
   const matches = (choice: ReferenceChoice) =>
     !query ||
     choice.name.toLocaleLowerCase().includes(query) ||
@@ -129,7 +130,7 @@ export function GitReferenceSelector({
         <summary ref={summaryRef} className="cc-git-ref-summary">
           <span className="cc-git-ref-summary-copy">
             <span className="cc-git-ref-label">Référence Git active</span>
-            <strong title={selectedReferenceLabel(value)}>{selectedReferenceLabel(value)}</strong>
+            <strong title={referenceLabel}>{referenceLabel}</strong>
           </span>
           <ChevronDown size={14} aria-hidden="true" />
         </summary>
