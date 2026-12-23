@@ -394,7 +394,7 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   const alertUrl = `${projectUrl}&alert=${scaAlert!.id}`;
   await page.goto(alertUrl, { waitUntil: "networkidle" });
   await expect(page.getByTestId("command-center-workbench")).toBeVisible();
-  await expect(gitRefPicker).toHaveValue("refs/heads/main");
+  await expect(gitRefPicker.getByText("Branche : main")).toBeVisible();
   await expect(page.getByTestId("inspector-fixed-version")).toContainText("2.3.1");
   expect(new URL(page.url()).searchParams.get("alert")).toBe(scaAlert!.id);
   await closeInspector.press("Escape");
