@@ -840,6 +840,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{org}/projects/{project}/refs/inventory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists all branches and tags from a linked SCM provider with activity and scan state. */
+        get: operations["list_project_reference_inventory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{org}/projects/{project}/scan-jobs": {
         parameters: {
             query?: never;
@@ -2652,6 +2669,44 @@ export interface components {
          * @enum {string}
          */
         GitRefKind: "branch" | "tag";
+        /** @description Remote Git reference combined with branch activity and server-scan metadata. */
+        GitReferenceInventoryItem: {
+            /** @description Full reference (`refs/heads/...` or `refs/tags/...`). */
+            git_ref: string;
+            /** @description Branch or tag. */
+            kind: components["schemas"]["GitRefKind"];
+            /**
+             * Format: date-time
+             * @description Commit timestamp at the head of a branch; `null` for tags.
+             */
+            last_activity_at?: string | null;
+            /**
+             * Format: date-time
+             * @description Completion timestamp of the most recent successful server scan.
+             */
+            last_scanned_at?: string | null;
+            /** @description Short branch or tag name. */
+            name: string;
+            /** @description Current server-scan state. */
+            scan_status: components["schemas"]["GitReferenceScanStatus"];
+        };
+        /** @description Remote references available from the project's linked SCM provider. */
+        GitReferenceInventoryResponse: {
+            /** @description Canonical default branch reference, when configured. */
+            default_ref?: string | null;
+            /** @description All accessible branches and tags, ordered with the default branch first. */
+            items: components["schemas"]["GitReferenceInventoryItem"][];
+            /**
+             * Format: int64
+             * @description Number of accessible references.
+             */
+            total: number;
+        };
+        /**
+         * @description Current server-scan state for a remote Git reference.
+         * @enum {string}
+         */
+        GitReferenceScanStatus: "never" | "queued" | "running" | "scanned";
         /**
          * @description Declarative mapping rule translating an `IdP` group claim entry into an `ephor` `Team`
          *     membership and/or `Organization`-level RBAC role on every SSO login.
@@ -7279,6 +7334,76 @@ export interface operations {
             };
             /** @description Organization or project not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    list_project_reference_inventory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Project slug or UUID */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Remote Git reference inventory */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitReferenceInventoryResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Project Viewer access required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Project has no linked Git remote */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Remote SCM provider could not return references */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };

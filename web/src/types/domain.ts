@@ -118,6 +118,9 @@ export type WebhookDeliveryListResponse = components["schemas"]["WebhookDelivery
 export type WebhookDeliveryResponse = components["schemas"]["WebhookDeliveryResponse"];
 export type WebhookDeliveryStatus = components["schemas"]["WebhookDeliveryStatus"];
 export type WebhookEventType = components["schemas"]["WebhookEventType"];
+export type GitReferenceInventoryItem = components["schemas"]["GitReferenceInventoryItem"];
+export type GitReferenceInventoryResponse = components["schemas"]["GitReferenceInventoryResponse"];
+export type GitReferenceScanStatus = components["schemas"]["GitReferenceScanStatus"];
 
 export function gitReferenceLabel(gitRef: string): string {
   if (gitRef.startsWith("refs/tags/")) return `Tag : ${gitRef.slice("refs/tags/".length)}`;

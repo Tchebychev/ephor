@@ -117,6 +117,38 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   expect(importJson.imported[0].project_slug).toBe("payments-api-2");
   const initJobId = importJson.scan_job_ids[0];
 
+  const referenceInventory = {
+    items: [
+      {
+        git_ref: "refs/heads/main",
+        name: "main",
+        kind: "branch",
+        last_activity_at: "2026-12-24T00:14:00Z",
+        last_scanned_at: null,
+        scan_status: "never",
+      },
+      {
+        git_ref: "refs/heads/feature/checkout",
+        name: "feature/checkout",
+        kind: "branch",
+        last_activity_at: "2026-12-23T21:10:00Z",
+        last_scanned_at: null,
+        scan_status: "queued",
+      },
+      {
+        git_ref: "refs/tags/v1.0.0",
+        name: "v1.0.0",
+        kind: "tag",
+        last_activity_at: null,
+        last_scanned_at: "2026-12-22T21:10:00Z",
+        scan_status: "scanned",
+      },
+    ],
+    total: 3,
+    default_ref: "refs/heads/main",
+  };
+  await page.route("**/refs/inventory", (route) => route.fulfill({ json: referenceInventory }));
+
   // 2. Navigate to the imported project's workbench -> verify ScanJobs panel, cancel initial job,
   //    then trigger a manual ScanJob with custom pillars.
   await page.goto(`${server.baseUrl}/?project=payments-api-2`);
@@ -160,8 +192,54 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
     pillars: ["sast", "secrets"],
   });
 
+  await page.getByTestId("project-reference-inventory-tab").click();
+  await expect(page.getByTestId("git-reference-inventory-table")).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Dernière activité" })).toBeVisible();
+  await expect(page.getByTestId("reference-activity-branch-main")).toContainText("24/12/2026");
+  await expect(page.getByTestId("reference-activity-tag-v1.0.0")).toHaveText("—");
+  await expect(page.getByTestId("scan-reference-branch-feature/checkout")).toBeDisabled();
+
+  let inventoryScanRequests = 0;
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      request.url().endsWith("/projects/payments-api-2/scan-jobs")
+    ) {
+      inventoryScanRequests += 1;
+    }
+  });
+  const scanMainButton = page.getByTestId("scan-reference-branch-main");
+  await scanMainButton.click();
+  const inventoryConfirmDialog = page.getByRole("alertdialog");
+  await expect(inventoryConfirmDialog).toBeVisible();
+  await expect(inventoryConfirmDialog).toContainText("refs/heads/main");
+  await inventoryConfirmDialog.getByTestId("confirm-dialog-cancel").click();
+  expect(inventoryScanRequests).toBe(0);
+
+  const inventoryScanResponse = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/projects/payments-api-2/scan-jobs") &&
+      response.request().method() === "POST",
+  );
+  await scanMainButton.click();
+  await page.getByRole("alertdialog").getByTestId("confirm-dialog-confirm").click();
+  const inventoryScanResp = await inventoryScanResponse;
+  expect(inventoryScanResp.status()).toBe(202);
+  expect(inventoryScanResp.request().postDataJSON()).toMatchObject({
+    ref_kind: "branch",
+    ref_name: "main",
+    pillars: ["sast", "sca", "secrets"],
+  });
+  expect(inventoryScanRequests).toBe(1);
+
   // 3. Switch to Planifications (Cron) tab -> verify default UTC, test < 1h validation, preview, CRUD (incl. edit + pillars) & delete confirm.
-  await page.getByTestId("project-scan-schedules-tab").click();
+  const schedulesTab = page.getByTestId("project-scan-schedules-tab");
+  await page.getByTestId("project-reference-inventory-tab").focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(schedulesTab).toBeFocused();
+  await expect(schedulesTab).toHaveAttribute("aria-selected", "false");
+  await page.keyboard.press("Enter");
+  await expect(schedulesTab).toHaveAttribute("aria-selected", "true");
   await expect(page.getByTestId("create-scan-schedule-form")).toBeVisible();
   await expect(page.getByTestId("schedule-timezone-input")).toHaveValue("UTC");
 

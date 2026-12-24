@@ -27,6 +27,7 @@ import type {
   CreateTeamRequest,
   CreatedApiTokenResponse,
   CreatedOutboundWebhookResponse,
+  GitReferenceInventoryResponse,
   GitHubImportableRepoResponse,
   GitHubInstallationResponse,
   GitHubProjectLinkResponse,
@@ -447,6 +448,15 @@ export const api = {
     const query = buildQuery({ offset });
     return apiRequest<ScannedGitReferencesPage>(
       `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/refs${query}`,
+    );
+  },
+
+  listGitReferenceInventory(
+    org: string,
+    project: string,
+  ): Promise<GitReferenceInventoryResponse> {
+    return apiRequest<GitReferenceInventoryResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/refs/inventory`,
     );
   },
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
@@ -12,6 +12,7 @@ import {
 
 import { api, ApiClientError } from "../api/client";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { ProjectGitReferencesInventory } from "./ProjectGitReferencesInventory";
 import { ProjectScanSchedulesSection } from "./ProjectScanSchedulesSection";
 import type {
   AuthMeResponse,
@@ -34,6 +35,14 @@ interface ProjectScanJobsPanelProps {
   project: ProjectResponse;
   onSelectGitRef?: (gitRef: string) => void;
 }
+
+type ProjectScanJobsTab = "jobs" | "schedules" | "references";
+
+const PROJECT_SCAN_JOBS_TABS: readonly ProjectScanJobsTab[] = [
+  "jobs",
+  "schedules",
+  "references",
+];
 
 function statusMeta(status: ScanJobStatus): { label: string; className: string } {
   switch (status) {
@@ -72,7 +81,12 @@ export function ProjectScanJobsPanel({
   const canTrigger = roleSatisfies(projectRole, "developer");
   const canManageSchedules = roleSatisfies(projectRole, "security_lead");
 
-  const [activeTab, setActiveTab] = useState<"jobs" | "schedules">("jobs");
+  const [activeTab, setActiveTab] = useState<ProjectScanJobsTab>("jobs");
+  const tabRefs = useRef<Record<ProjectScanJobsTab, HTMLButtonElement | null>>({
+    jobs: null,
+    schedules: null,
+    references: null,
+  });
   const [refKind, setRefKind] = useState<"branch" | "tag">("branch");
   const [branchName, setBranchName] = useState(project.default_branch);
   const [tagName, setTagName] = useState("");
@@ -83,6 +97,31 @@ export function ProjectScanJobsPanel({
   });
   const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [jobToCancel, setJobToCancel] = useState<ScanJobResponse | null>(null);
+
+  const handleTabKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    currentTab: ProjectScanJobsTab,
+  ) => {
+    const currentIndex = PROJECT_SCAN_JOBS_TABS.indexOf(currentTab);
+    let nextTab: ProjectScanJobsTab | undefined;
+    if (event.key === "ArrowRight") {
+      nextTab = PROJECT_SCAN_JOBS_TABS[(currentIndex + 1) % PROJECT_SCAN_JOBS_TABS.length];
+    } else if (event.key === "ArrowLeft") {
+      nextTab =
+        PROJECT_SCAN_JOBS_TABS[
+          (currentIndex + PROJECT_SCAN_JOBS_TABS.length - 1) % PROJECT_SCAN_JOBS_TABS.length
+        ];
+    } else if (event.key === "Home") {
+      nextTab = PROJECT_SCAN_JOBS_TABS[0];
+    } else if (event.key === "End") {
+      nextTab = PROJECT_SCAN_JOBS_TABS[PROJECT_SCAN_JOBS_TABS.length - 1];
+    }
+
+    if (nextTab) {
+      event.preventDefault();
+      tabRefs.current[nextTab]?.focus();
+    }
+  };
 
   const chosenPillars = (["sast", "sca", "secrets"] as const).filter((p) => selectedPillars[p]);
   const availableBranches = useMemo(() => {
@@ -250,39 +289,77 @@ export function ProjectScanJobsPanel({
           gap: 10,
         }}
       >
-          <div role="tablist" aria-label="Analyses serveur" style={{ display: "flex", gap: 6 }}>
+          <div
+            role="tablist"
+            aria-labelledby="project-scan-jobs-heading"
+            aria-orientation="horizontal"
+            style={{ display: "flex", gap: 6 }}
+          >
             <button
               type="button"
+              id="project-scan-jobs-tab"
+              ref={(element) => {
+                tabRefs.current.jobs = element;
+              }}
               role="tab"
               aria-selected={activeTab === "jobs"}
+              aria-controls="project-scan-jobs-panel"
+              tabIndex={activeTab === "jobs" ? 0 : -1}
               className={`cc-btn ${activeTab === "jobs" ? "cc-btn-primary" : ""}`}
               data-testid="project-scan-jobs-tab"
               onClick={() => setActiveTab("jobs")}
+              onKeyDown={(event) => handleTabKeyDown(event, "jobs")}
               style={{ padding: "3px 9px", fontSize: 11.5 }}
             >
               Historique des ScanJobs ({jobs.length})
             </button>
             <button
               type="button"
+              id="project-scan-schedules-tab"
+              ref={(element) => {
+                tabRefs.current.schedules = element;
+              }}
               role="tab"
               aria-selected={activeTab === "schedules"}
+              aria-controls="project-scan-schedules-panel"
+              tabIndex={activeTab === "schedules" ? 0 : -1}
               className={`cc-btn ${activeTab === "schedules" ? "cc-btn-primary" : ""}`}
               data-testid="project-scan-schedules-tab"
               onClick={() => setActiveTab("schedules")}
+              onKeyDown={(event) => handleTabKeyDown(event, "schedules")}
               style={{ padding: "3px 9px", fontSize: 11.5 }}
             >
               Planifications (Cron)
             </button>
+            <button
+              type="button"
+              id="project-git-reference-inventory-tab"
+              ref={(element) => {
+                tabRefs.current.references = element;
+              }}
+              role="tab"
+              aria-selected={activeTab === "references"}
+              aria-controls="project-git-reference-inventory-panel"
+              tabIndex={activeTab === "references" ? 0 : -1}
+              className={`cc-btn ${activeTab === "references" ? "cc-btn-primary" : ""}`}
+              data-testid="project-reference-inventory-tab"
+              onClick={() => setActiveTab("references")}
+              onKeyDown={(event) => handleTabKeyDown(event, "references")}
+              style={{ padding: "3px 9px", fontSize: 11.5 }}
+            >
+              Références Git
+            </button>
           </div>
 
-          {activeTab === "schedules" ? (
-            <ProjectScanSchedulesSection
-              organization={organization}
-              project={project}
-              canManage={canManageSchedules}
-            />
-          ) : (
-            <>
+          <div
+            id="project-scan-jobs-panel"
+            role="tabpanel"
+            aria-labelledby="project-scan-jobs-tab"
+            tabIndex={0}
+            hidden={activeTab !== "jobs"}
+          >
+            {activeTab === "jobs" && (
+              <>
           {canTrigger && project.server_scan_eligible && (
             <form
               data-testid="trigger-scan-job-form"
@@ -511,8 +588,41 @@ export function ProjectScanJobsPanel({
               </table>
             </div>
           )}
-            </>
-          )}
+              </>
+            )}
+          </div>
+
+          <div
+            id="project-scan-schedules-panel"
+            role="tabpanel"
+            aria-labelledby="project-scan-schedules-tab"
+            tabIndex={0}
+            hidden={activeTab !== "schedules"}
+          >
+            {activeTab === "schedules" && (
+              <ProjectScanSchedulesSection
+                organization={organization}
+                project={project}
+                canManage={canManageSchedules}
+              />
+            )}
+          </div>
+
+          <div
+            id="project-git-reference-inventory-panel"
+            role="tabpanel"
+            aria-labelledby="project-git-reference-inventory-tab"
+            tabIndex={0}
+            hidden={activeTab !== "references"}
+          >
+            {activeTab === "references" && (
+              <ProjectGitReferencesInventory
+                organization={organization}
+                project={project}
+                canTrigger={canTrigger}
+              />
+            )}
+          </div>
         </div>
 
       <ConfirmDialog
