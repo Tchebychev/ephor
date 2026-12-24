@@ -1827,7 +1827,8 @@ label.cc-wizard-field > span:first-child,
     padding: 7px 6px;
   }
 
-  .cc-project-view-option[data-testid="project-view-server-scans"] {
+  .cc-project-view-option[data-testid="project-view-server-scans"],
+  .cc-project-view-option[data-testid="project-view-git-references"] {
     grid-column: 1 / -1;
   }
 

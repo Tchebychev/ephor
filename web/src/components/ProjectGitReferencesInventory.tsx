@@ -4,18 +4,24 @@ import { CheckCircle2, Clock, GitBranch, Loader2, Play, RefreshCw, Tag } from "l
 
 import { api } from "../api/client";
 import type {
+  AuthMeResponse,
   GitReferenceInventoryItem,
   GitReferenceScanStatus,
   Organization,
   ProjectResponse,
 } from "../types/domain";
-import { formatTimestamp, gitReferenceLabel } from "../types/domain";
+import {
+  effectiveProjectRole,
+  formatTimestamp,
+  gitReferenceLabel,
+  roleSatisfies,
+} from "../types/domain";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 interface ProjectGitReferencesInventoryProps {
+  me: AuthMeResponse;
   organization: Organization;
   project: ProjectResponse;
-  canTrigger: boolean;
 }
 
 function scanStatusMeta(status: GitReferenceScanStatus): {
@@ -178,11 +184,13 @@ function ReferenceInventoryTable({
 }
 
 export function ProjectGitReferencesInventory({
+  me,
   organization,
   project,
-  canTrigger,
 }: ProjectGitReferencesInventoryProps) {
   const queryClient = useQueryClient();
+  const projectRole = effectiveProjectRole(me, organization.id, project.id);
+  const canTrigger = roleSatisfies(projectRole, "developer");
   const [referenceToScan, setReferenceToScan] = useState<GitReferenceInventoryItem | null>(null);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const inventoryQueryKey = [

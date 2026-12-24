@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
-import { Activity, ListTree, ShieldAlert } from "lucide-react";
+import { Activity, GitBranch, ListTree, ShieldAlert } from "lucide-react";
 
-type ProjectView = "alerts" | "dependencies" | "server-scans";
+type ProjectView = "alerts" | "dependencies" | "server-scans" | "git-references";
 
 const VIEWS: {
   id: ProjectView;
@@ -22,6 +22,11 @@ const VIEWS: {
     id: "server-scans",
     label: "Analyses serveur",
     description: "Lancer et planifier des scans",
+  },
+  {
+    id: "git-references",
+    label: "Références Git",
+    description: "Branches, tags et activité",
   },
 ];
 
@@ -46,7 +51,9 @@ export function ProjectViewNavigation({
             ? ShieldAlert
             : view.id === "dependencies"
               ? ListTree
-              : Activity;
+              : view.id === "server-scans"
+                ? Activity
+                : GitBranch;
 
         return (
           <button

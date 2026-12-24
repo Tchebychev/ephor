@@ -154,6 +154,9 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await page.goto(`${server.baseUrl}/?project=payments-api-2`);
   await expect(page.getByTestId("project-scan-jobs-panel")).toHaveCount(0);
   const projectSections = page.getByRole("navigation", { name: "Sections du projet" });
+  const gitReferencesSection = projectSections.getByTestId("project-view-git-references");
+  await expect(gitReferencesSection).toBeVisible();
+  await expect(gitReferencesSection).toContainText("Références Git");
   await projectSections.getByTestId("project-view-server-scans").click();
   await expect(page.getByTestId("project-scan-jobs-panel")).toBeVisible();
 
@@ -192,7 +195,7 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
     pillars: ["sast", "secrets"],
   });
 
-  await page.getByTestId("project-reference-inventory-tab").click();
+  await gitReferencesSection.click();
   await expect(page.getByTestId("git-reference-inventory-table")).toBeVisible();
   await expect(page.getByRole("columnheader", { name: "Dernière activité" })).toBeVisible();
   await expect(page.getByTestId("reference-activity-branch-main")).toContainText("24/12/2026");
@@ -234,12 +237,16 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
 
   // 3. Switch to Planifications (Cron) tab -> verify default UTC, test < 1h validation, preview, CRUD (incl. edit + pillars) & delete confirm.
   const schedulesTab = page.getByTestId("project-scan-schedules-tab");
-  await page.getByTestId("project-reference-inventory-tab").focus();
+  await projectSections.getByTestId("project-view-server-scans").click();
+  const jobsTab = page.getByTestId("project-scan-jobs-tab");
+  await schedulesTab.click();
+  await schedulesTab.focus();
   await page.keyboard.press("ArrowLeft");
-  await expect(schedulesTab).toBeFocused();
-  await expect(schedulesTab).toHaveAttribute("aria-selected", "false");
+  await expect(jobsTab).toBeFocused();
+  await expect(jobsTab).toHaveAttribute("aria-selected", "false");
   await page.keyboard.press("Enter");
-  await expect(schedulesTab).toHaveAttribute("aria-selected", "true");
+  await expect(jobsTab).toHaveAttribute("aria-selected", "true");
+  await schedulesTab.click();
   await expect(page.getByTestId("create-scan-schedule-form")).toBeVisible();
   await expect(page.getByTestId("schedule-timezone-input")).toHaveValue("UTC");
 

@@ -12,7 +12,6 @@ import {
 
 import { api, ApiClientError } from "../api/client";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { ProjectGitReferencesInventory } from "./ProjectGitReferencesInventory";
 import { ProjectScanSchedulesSection } from "./ProjectScanSchedulesSection";
 import type {
   AuthMeResponse,
@@ -36,13 +35,9 @@ interface ProjectScanJobsPanelProps {
   onSelectGitRef?: (gitRef: string) => void;
 }
 
-type ProjectScanJobsTab = "jobs" | "schedules" | "references";
+type ProjectScanJobsTab = "jobs" | "schedules";
 
-const PROJECT_SCAN_JOBS_TABS: readonly ProjectScanJobsTab[] = [
-  "jobs",
-  "schedules",
-  "references",
-];
+const PROJECT_SCAN_JOBS_TABS: readonly ProjectScanJobsTab[] = ["jobs", "schedules"];
 
 function statusMeta(status: ScanJobStatus): { label: string; className: string } {
   switch (status) {
@@ -85,7 +80,6 @@ export function ProjectScanJobsPanel({
   const tabRefs = useRef<Record<ProjectScanJobsTab, HTMLButtonElement | null>>({
     jobs: null,
     schedules: null,
-    references: null,
   });
   const [refKind, setRefKind] = useState<"branch" | "tag">("branch");
   const [branchName, setBranchName] = useState(project.default_branch);
@@ -330,24 +324,6 @@ export function ProjectScanJobsPanel({
               style={{ padding: "3px 9px", fontSize: 11.5 }}
             >
               Planifications (Cron)
-            </button>
-            <button
-              type="button"
-              id="project-git-reference-inventory-tab"
-              ref={(element) => {
-                tabRefs.current.references = element;
-              }}
-              role="tab"
-              aria-selected={activeTab === "references"}
-              aria-controls="project-git-reference-inventory-panel"
-              tabIndex={activeTab === "references" ? 0 : -1}
-              className={`cc-btn ${activeTab === "references" ? "cc-btn-primary" : ""}`}
-              data-testid="project-reference-inventory-tab"
-              onClick={() => setActiveTab("references")}
-              onKeyDown={(event) => handleTabKeyDown(event, "references")}
-              style={{ padding: "3px 9px", fontSize: 11.5 }}
-            >
-              Références Git
             </button>
           </div>
 
@@ -608,21 +584,6 @@ export function ProjectScanJobsPanel({
             )}
           </div>
 
-          <div
-            id="project-git-reference-inventory-panel"
-            role="tabpanel"
-            aria-labelledby="project-git-reference-inventory-tab"
-            tabIndex={0}
-            hidden={activeTab !== "references"}
-          >
-            {activeTab === "references" && (
-              <ProjectGitReferencesInventory
-                organization={organization}
-                project={project}
-                canTrigger={canTrigger}
-              />
-            )}
-          </div>
         </div>
 
       <ConfirmDialog
