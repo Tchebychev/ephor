@@ -673,6 +673,9 @@ async fn run_hardened_git(
         cmd.arg("-c").arg("protocol.http.allow=always");
     }
 
+    #[cfg(windows)]
+    cmd.arg("-c").arg("core.longpaths=true");
+
     apply_proxy_env_to_git(&mut cmd, proxy_mode);
 
     if let Some(ca) = ca_file {
@@ -938,4 +941,125 @@ fn load_system_ca_bundle_pem() -> Vec<u8> {
         pem.extend_from_slice(b"-----END CERTIFICATE-----\n");
     }
     pem
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::io::Write;
+    use std::process::Command as StdCommand;
+
+    use super::*;
+
+    struct TestRepo(PathBuf);
+
+    impl Drop for TestRepo {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn git(repo: &Path, args: &[&str], stdin: Option<&[u8]>) -> String {
+        let mut command = StdCommand::new("git");
+        command.arg("-C").arg(repo).args(args);
+        if stdin.is_some() {
+            command.stdin(Stdio::piped());
+        } else {
+            command.stdin(Stdio::null());
+        }
+
+        let mut child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start git for test fixture");
+        if let Some(stdin) = stdin {
+            child
+                .stdin
+                .take()
+                .expect("git fixture stdin")
+                .write_all(stdin)
+                .expect("write git fixture input");
+        }
+        let output = child.wait_with_output().expect("wait for git fixture");
+        assert!(
+            output.status.success(),
+            "git fixture command failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[tokio::test]
+    async fn hardened_git_checkout_supports_windows_paths_over_max_path() {
+        let root = std::env::temp_dir().join(format!("ephor-long-path-{}", Uuid::new_v4()));
+        let workspace_component = format!("workspace-{}", "x".repeat(40));
+        let repo = root
+            .join(&workspace_component)
+            .join(&workspace_component)
+            .join("repo");
+        fs::create_dir_all(&repo).expect("create test Git repository");
+        let _repo_guard = TestRepo(root);
+        assert!(repo.join("app/build/intermediates/compile_and_runtime_not_namespaced_r_class_jar/release/.gitattributes").as_os_str().len() > 260);
+
+        git(&repo, &["init", "--quiet"], None);
+        let content = b"long-path checkout regression";
+        let blob = git(&repo, &["hash-object", "-w", "--stdin"], Some(content));
+        let mut tree = git(
+            &repo,
+            &["mktree"],
+            Some(format!("100644 blob {blob}\t.gitattributes\n").as_bytes()),
+        );
+
+        for component in [
+            "release",
+            "compile_and_runtime_not_namespaced_r_class_jar",
+            "intermediates",
+            "build",
+            "app",
+        ] {
+            tree = git(
+                &repo,
+                &["mktree"],
+                Some(format!("040000 tree {tree}\t{component}\n").as_bytes()),
+            );
+        }
+
+        let commit = git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Ephor Test",
+                "-c",
+                "user.email=ephor-test@example.invalid",
+                "commit-tree",
+                &tree,
+                "-m",
+                "long-path regression",
+            ],
+            None,
+        );
+        git(
+            &repo,
+            &["update-ref", "refs/remotes/origin/ephor-target", &commit],
+            None,
+        );
+
+        run_hardened_git(
+            &repo,
+            &[
+                "checkout",
+                "--quiet",
+                "--force",
+                "refs/remotes/origin/ephor-target",
+            ],
+            None,
+            None,
+            false,
+            &ProxyMode::Disabled,
+            &[],
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("hardened Git checkout should support paths over MAX_PATH");
+    }
 }
