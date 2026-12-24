@@ -1736,7 +1736,9 @@ label.cc-wizard-field > span:first-child,
 
 .cc-git-reference-inventory-table-wrap {
   min-width: 0;
-  overflow-x: auto;
+  max-height: min(60vh, 560px);
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .cc-git-reference-inventory-table {
@@ -1746,8 +1748,12 @@ label.cc-wizard-field > span:first-child,
 }
 
 .cc-git-reference-inventory-table th {
+  position: sticky;
+  z-index: 1;
+  top: 0;
   padding: 8px;
   border-bottom: 1px solid var(--border-strong);
+  background: var(--bg-surface);
   color: var(--text-dim);
   font-size: 9px;
   font-weight: 700;

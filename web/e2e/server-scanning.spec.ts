@@ -143,8 +143,19 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
         last_scanned_at: "2026-12-22T21:10:00Z",
         scan_status: "scanned",
       },
+      ...Array.from({ length: 25 }, (_, index) => {
+        const name = `feature/bulk-${String(index + 1).padStart(2, "0")}`;
+        return {
+          git_ref: `refs/heads/${name}`,
+          name,
+          kind: "branch",
+          last_activity_at: "2026-12-20T14:32:00Z",
+          last_scanned_at: null,
+          scan_status: "never",
+        };
+      }),
     ],
-    total: 3,
+    total: 28,
     default_ref: "refs/heads/main",
   };
   await page.route("**/refs/inventory", (route) => route.fulfill({ json: referenceInventory }));
@@ -198,7 +209,7 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await gitReferencesSection.click();
   await expect(page.getByTestId("git-reference-inventory-table")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Références Git", level: 2 })).toBeVisible();
-  await expect(page.getByTestId("git-reference-inventory-summary")).toContainText("3 références");
+  await expect(page.getByTestId("git-reference-inventory-summary")).toContainText("28 références");
   await expect(page.getByTestId("git-reference-inventory-search")).toBeVisible();
   await expect(page.getByTestId("git-reference-inventory-filter")).toBeVisible();
   await expect(page.getByRole("columnheader", { name: "Dernière analyse" })).toBeVisible();
@@ -212,6 +223,16 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   );
   await expect(page.getByTestId("scan-reference-tag-v1.0.0")).toContainText("Relancer");
   await expect(page.getByTestId("scan-reference-branch-feature/checkout")).toBeDisabled();
+
+  const inventoryScroll = page.locator(".cc-git-reference-inventory-table-wrap");
+  await inventoryScroll.hover();
+  await page.mouse.wheel(0, 900);
+  await expect
+    .poll(() => inventoryScroll.evaluate((element) => (element as HTMLElement).scrollTop))
+    .toBeGreaterThan(0);
+  await inventoryScroll.evaluate((element) => {
+    (element as HTMLElement).scrollTop = 0;
+  });
 
   const inventorySearch = page.getByTestId("git-reference-inventory-search");
   await inventorySearch.fill("feature/checkout");
