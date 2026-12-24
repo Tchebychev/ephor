@@ -267,6 +267,55 @@ async fn stub_list_repos(
     )
 }
 
+async fn stub_graphql_refs(
+    State(stub): State<SharedStub>,
+    headers: HeaderMap,
+    Json(request): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let guard = stub.lock().expect("stub lock");
+    let expected = format!("Bearer {}", guard.issued_iat);
+    if headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()) != Some(expected.as_str()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "message": "Bad credentials" })),
+        );
+    }
+
+    assert_eq!(request["variables"]["owner"], "octo-corp");
+    assert_eq!(request["variables"]["name"], "payments");
+    let nodes = match request["variables"]["refPrefix"].as_str() {
+        Some("refs/heads/") => json!([
+            {
+                "name": "main",
+                "target": { "committedDate": "2026-12-24T00:14:00Z" }
+            },
+            {
+                "name": "feature/checkout",
+                "target": { "committedDate": "2026-12-23T21:10:00Z" }
+            }
+        ]),
+        Some("refs/tags/") => json!([{ "name": "v2.4.0", "target": null }]),
+        other => panic!("unexpected Git reference prefix: {other:?}"),
+    };
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "data": {
+                "repository": {
+                    "refs": {
+                        "nodes": nodes,
+                        "pageInfo": {
+                            "hasNextPage": false,
+                            "endCursor": null
+                        }
+                    }
+                }
+            }
+        })),
+    )
+}
+
 async fn stub_create_check_run(
     State(stub): State<SharedStub>,
     Path((_owner, _repo)): Path<(String, String)>,
@@ -442,6 +491,7 @@ async fn spawn_github_stub(
             post(stub_exchange_iat),
         )
         .route("/installation/repositories", get(stub_list_repos))
+        .route("/graphql", post(stub_graphql_refs))
         .route(
             "/repos/{owner}/{repo}/check-runs",
             post(stub_create_check_run),
@@ -768,6 +818,35 @@ async fn github_app_jwt_check_run_pagination_over_50_and_idempotent_pr_comment_u
     assert_eq!(import_body["imported"][0]["project_slug"], "payments");
     assert_eq!(import_body["imported"][0]["repository_id"], 424_242);
     assert_eq!(import_body["imported"][0]["default_branch"], "main");
+
+    let inventory_resp = client
+        .get(format!(
+            "{base}/api/v1/organizations/default/projects/payments/refs/inventory"
+        ))
+        .header(COOKIE, &lead.cookie)
+        .send()
+        .await
+        .expect("list remote references");
+    assert_eq!(inventory_resp.status(), StatusCode::OK);
+    let inventory: Value = inventory_resp
+        .json()
+        .await
+        .expect("reference inventory json");
+    assert_eq!(inventory["total"], 3);
+    assert_eq!(inventory["default_ref"], "refs/heads/main");
+    let items = inventory["items"].as_array().expect("reference items");
+    let main = items
+        .iter()
+        .find(|item| item["name"] == "main")
+        .expect("main branch");
+    assert_eq!(main["last_activity_at"], "2026-12-24T00:14:00Z");
+    assert_eq!(main["scan_status"], "never");
+    assert!(main["last_scanned_at"].is_null());
+    let tag = items
+        .iter()
+        .find(|item| item["name"] == "v2.4.0")
+        .expect("release tag");
+    assert!(tag["last_activity_at"].is_null());
 
     // Re-listing repos shows `already_imported = true` for payments.
     let repos_after: Vec<Value> = client

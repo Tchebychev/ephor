@@ -162,6 +162,10 @@ fn api_v1_router() -> Router<AppState> {
             "/api/v1/organizations/{org}/projects/{project}/refs",
             get(routes::projects::list_scanned_references),
         )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/refs/inventory",
+            get(routes::projects::list_project_reference_inventory),
+        )
         .merge(scan_jobs_router())
         .merge(tokens_router())
         .route(

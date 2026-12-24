@@ -1851,7 +1851,7 @@ pub async fn receive_github_webhook(
     }))
 }
 
-async fn find_installation(
+pub(crate) async fn find_installation(
     pool: &PgPool,
     organization_id: Uuid,
     id: Uuid,

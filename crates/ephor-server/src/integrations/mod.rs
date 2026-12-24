@@ -1,4 +1,19 @@
 //! External SCM and platform integrations for `ephor-server` (`GitHub`, `GitLab`, etc.).
 
+use chrono::{DateTime, Utc};
+
+use crate::git_refs::GitRefKind;
+
 pub mod github;
 pub mod gitlab;
+
+/// A branch or tag returned by a connected SCM provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteGitReference {
+    /// Short branch or tag name.
+    pub name: String,
+    /// Branch or tag.
+    pub kind: GitRefKind,
+    /// Head commit time for branches; tags do not expose branch activity.
+    pub last_activity_at: Option<DateTime<Utc>>,
+}

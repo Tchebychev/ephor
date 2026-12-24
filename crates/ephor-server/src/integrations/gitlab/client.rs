@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 use crate::git_refs::{GitRefKind, GitReference};
 use crate::integrations::gitlab::models::GitLabAuthKind;
 use crate::integrations::gitlab::DEFAULT_GITLAB_BASE_URL;
+use crate::integrations::RemoteGitReference;
 use crate::net::{OutboundHttpClient, OutboundHttpConfig, OutboundHttpError};
 
 /// Maximum number of retries after HTTP `409 Conflict` (or `429`) when posting a Commit Status.
@@ -102,17 +103,6 @@ pub struct GitLabRemoteProject {
     /// Optional owning namespace metadata.
     #[serde(default)]
     pub namespace: Option<GitLabRemoteNamespace>,
-}
-
-/// GitLab branch or tag returned for a repository's remote reference inventory.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GitLabRemoteReference {
-    /// Short branch or tag name.
-    pub name: String,
-    /// Branch or tag.
-    pub kind: GitRefKind,
-    /// Head commit time for branches; tags do not expose branch activity.
-    pub last_activity_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -485,7 +475,7 @@ impl GitLabClient {
     pub async fn list_project_references(
         &self,
         gitlab_project_id: i64,
-    ) -> Result<Vec<GitLabRemoteReference>, GitLabClientError> {
+    ) -> Result<Vec<RemoteGitReference>, GitLabClientError> {
         let mut references = Vec::new();
 
         for page in 1..=MAX_GITLAB_REFERENCE_PAGES + 1 {
@@ -511,7 +501,7 @@ impl GitLabClient {
                         "GitLab returned an invalid branch reference".to_string(),
                     )
                 })?;
-                references.push(GitLabRemoteReference {
+                references.push(RemoteGitReference {
                     name: branch.name,
                     kind: GitRefKind::Branch,
                     last_activity_at: branch.commit.and_then(|commit| commit.committed_date),
@@ -545,7 +535,7 @@ impl GitLabClient {
                         "GitLab returned an invalid tag reference".to_string(),
                     )
                 })?;
-                references.push(GitLabRemoteReference {
+                references.push(RemoteGitReference {
                     name: tag.name,
                     kind: GitRefKind::Tag,
                     last_activity_at: None,

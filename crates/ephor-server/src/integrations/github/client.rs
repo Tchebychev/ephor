@@ -17,6 +17,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::git_refs::{GitRefKind, GitReference};
+use crate::integrations::RemoteGitReference;
 use crate::net::{OutboundHttpClient, OutboundHttpError};
 
 /// Canonical REST API base URL for `github.com`.
@@ -222,17 +223,6 @@ pub struct GitHubRepository {
     /// Browser URL to the repository on GitHub / GHES.
     #[serde(default)]
     pub html_url: Option<String>,
-}
-
-/// GitHub branch or tag returned for a repository's remote reference inventory.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GitHubRemoteReference {
-    /// Short branch or tag name.
-    pub name: String,
-    /// Branch or tag.
-    pub kind: GitRefKind,
-    /// Head commit time for branches; tags do not expose branch activity.
-    pub last_activity_at: Option<DateTime<Utc>>,
 }
 
 fn default_branch_name() -> String {
@@ -649,7 +639,7 @@ impl GitHubApiClient {
         iat: &str,
         owner: &str,
         repository: &str,
-    ) -> Result<Vec<GitHubRemoteReference>, GitHubClientError> {
+    ) -> Result<Vec<RemoteGitReference>, GitHubClientError> {
         let endpoint = self.graphql_endpoint()?;
         let mut references = self
             .list_references_by_prefix(
@@ -683,7 +673,7 @@ impl GitHubApiClient {
         repository: &str,
         ref_prefix: &str,
         kind: GitRefKind,
-    ) -> Result<Vec<GitHubRemoteReference>, GitHubClientError> {
+    ) -> Result<Vec<RemoteGitReference>, GitHubClientError> {
         let mut references = Vec::new();
         let mut after = None;
 
@@ -730,7 +720,7 @@ impl GitHubApiClient {
                         "GitHub returned an invalid repository reference".to_string(),
                     )
                 })?;
-                references.push(GitHubRemoteReference {
+                references.push(RemoteGitReference {
                     name: node.name,
                     kind,
                     last_activity_at: if kind == GitRefKind::Branch {
