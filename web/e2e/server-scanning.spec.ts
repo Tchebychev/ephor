@@ -197,10 +197,36 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
 
   await gitReferencesSection.click();
   await expect(page.getByTestId("git-reference-inventory-table")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Références Git", level: 2 })).toBeVisible();
+  await expect(page.getByTestId("git-reference-inventory-summary")).toContainText("3 références");
+  await expect(page.getByTestId("git-reference-inventory-search")).toBeVisible();
+  await expect(page.getByTestId("git-reference-inventory-filter")).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Dernière analyse" })).toBeVisible();
   await expect(page.getByRole("columnheader", { name: "Dernière activité" })).toBeVisible();
   await expect(page.getByTestId("reference-activity-branch-main")).toContainText("24/12/2026");
   await expect(page.getByTestId("reference-activity-tag-v1.0.0")).toHaveText("—");
+  await expect(page.getByTestId("git-reference-row-branch-main")).toHaveAttribute("data-active", "true");
+  await expect(page.getByTestId("select-git-reference-branch-main")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.getByTestId("scan-reference-tag-v1.0.0")).toContainText("Relancer");
   await expect(page.getByTestId("scan-reference-branch-feature/checkout")).toBeDisabled();
+
+  const inventorySearch = page.getByTestId("git-reference-inventory-search");
+  await inventorySearch.fill("feature/checkout");
+  await expect(page.getByTestId("git-reference-row-branch-feature/checkout")).toBeVisible();
+  await expect(page.getByTestId("git-reference-row-branch-main")).toHaveCount(0);
+  await inventorySearch.clear();
+  await page.getByTestId("git-reference-inventory-filter").selectOption("never");
+  await expect(page.getByTestId("git-reference-row-branch-main")).toBeVisible();
+  await expect(page.getByTestId("git-reference-row-branch-feature/checkout")).toHaveCount(0);
+  await page.getByTestId("git-reference-inventory-filter").selectOption("all");
+  await page.getByTestId("select-git-reference-branch-feature/checkout").click();
+  await expect(page.getByTestId("git-reference-row-branch-feature/checkout")).toHaveAttribute(
+    "data-active",
+    "true",
+  );
 
   let inventoryScanRequests = 0;
   page.on("request", (request) => {

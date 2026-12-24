@@ -1,6 +1,15 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Clock, GitBranch, Loader2, Play, RefreshCw, Tag } from "lucide-react";
+import {
+  CheckCircle2,
+  Clock,
+  GitBranch,
+  Loader2,
+  Play,
+  RefreshCw,
+  Search,
+  Tag,
+} from "lucide-react";
 
 import { api } from "../api/client";
 import type {
@@ -22,6 +31,8 @@ interface ProjectGitReferencesInventoryProps {
   me: AuthMeResponse;
   organization: Organization;
   project: ProjectResponse;
+  activeGitRef: string | null;
+  onSelectGitRef: (gitRef: string) => void;
 }
 
 function scanStatusMeta(status: GitReferenceScanStatus): {
@@ -32,22 +43,26 @@ function scanStatusMeta(status: GitReferenceScanStatus): {
   switch (status) {
     case "never":
       return {
-        label: "Aucune analyse",
-        className: "cc-conn-badge cc-conn-badge-untested",
+        label: "Jamais analysée",
+        className: "cc-git-reference-status cc-git-reference-status-never",
         icon: null,
       };
     case "queued":
-      return { label: "En file", className: "cc-conn-badge cc-conn-badge-untested", icon: "clock" };
+      return {
+        label: "En file",
+        className: "cc-git-reference-status cc-git-reference-status-queued",
+        icon: "clock",
+      };
     case "running":
       return {
         label: "En cours",
-        className: "cc-conn-badge cc-conn-badge-testing",
+        className: "cc-git-reference-status cc-git-reference-status-queued",
         icon: "running",
       };
     case "scanned":
       return {
-        label: "Analysée",
-        className: "cc-conn-badge cc-conn-badge-ok",
+        label: "Scan réussi",
+        className: "cc-git-reference-status cc-git-reference-status-scanned",
         icon: "scanned",
       };
   }
@@ -56,45 +71,37 @@ function scanStatusMeta(status: GitReferenceScanStatus): {
 interface ReferenceInventoryTableProps {
   items: GitReferenceInventoryItem[];
   defaultRef?: string | null;
+  activeGitRef: string | null;
   canLaunchScan: boolean;
   scanPending: boolean;
+  onSelectGitRef: (gitRef: string) => void;
   onScan: (reference: GitReferenceInventoryItem) => void;
 }
 
 function ReferenceInventoryTable({
   items,
   defaultRef,
+  activeGitRef,
   canLaunchScan,
   scanPending,
+  onSelectGitRef,
   onScan,
 }: ReferenceInventoryTableProps) {
   return (
-    <div style={{ overflowX: "auto" }}>
+    <div className="cc-git-reference-inventory-table-wrap">
       <table
+        className="cc-git-reference-inventory-table"
         data-testid="git-reference-inventory-table"
         aria-label="Inventaire des références Git"
-        style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}
       >
         <thead>
-          <tr style={{ borderBottom: "1px solid var(--border-subtle)", textAlign: "left" }}>
-            <th scope="col" style={{ padding: "5px 8px", color: "var(--text-dim)" }}>
-              Référence
-            </th>
-            <th scope="col" style={{ padding: "5px 8px", color: "var(--text-dim)" }}>
-              Type
-            </th>
-            <th scope="col" style={{ padding: "5px 8px", color: "var(--text-dim)" }}>
-              Dernière activité
-            </th>
-            <th scope="col" style={{ padding: "5px 8px", color: "var(--text-dim)" }}>
-              État du scan
-            </th>
-            <th scope="col" style={{ padding: "5px 8px", color: "var(--text-dim)" }}>
-              Dernier scan réussi
-            </th>
-            <th scope="col" style={{ padding: "5px 8px", color: "var(--text-dim)" }}>
-              Action
-            </th>
+          <tr>
+            <th scope="col">Référence</th>
+            <th scope="col">Type</th>
+            <th scope="col">Dernière analyse</th>
+            <th scope="col">Dernière activité</th>
+            <th scope="col">État</th>
+            <th scope="col">Action</th>
           </tr>
         </thead>
         <tbody>
@@ -107,35 +114,38 @@ function ReferenceInventoryTable({
               <tr
                 key={reference.git_ref}
                 data-testid={`git-reference-row-${reference.kind}-${reference.name}`}
-                style={{ borderBottom: "1px solid var(--border-row)" }}
+                data-active={reference.git_ref === activeGitRef}
               >
-                <td
-                  className="font-mono"
-                  style={{ padding: "6px 8px", fontSize: 11.5, whiteSpace: "nowrap" }}
-                >
-                  {reference.name}
+                <td>
+                  <button
+                    type="button"
+                    className="cc-git-reference-pick"
+                    data-testid={`select-git-reference-${reference.kind}-${reference.name}`}
+                    aria-pressed={reference.git_ref === activeGitRef}
+                    onClick={() => onSelectGitRef(reference.git_ref)}
+                  >
+                    <span className="cc-git-reference-kind">
+                      {reference.kind === "branch" ? "Branche" : "Tag"}
+                    </span>
+                    <strong>{reference.name}</strong>
+                  </button>
                   {reference.git_ref === defaultRef && (
-                    <span
-                      className="cc-conn-badge cc-conn-badge-untested"
-                      style={{ marginLeft: 6 }}
-                    >
+                    <span className="cc-git-reference-default">
                       Par défaut
                     </span>
                   )}
                 </td>
-                <td style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                <td>
+                  <span className="cc-git-reference-type">
                     <KindIcon size={12} aria-hidden="true" />
                     {reference.kind === "branch" ? "Branche" : "Tag"}
                   </span>
                 </td>
-                <td
-                  data-testid={`reference-activity-${reference.kind}-${reference.name}`}
-                  style={{ padding: "6px 8px", color: "var(--text-muted)", whiteSpace: "nowrap" }}
-                >
+                <td>{formatTimestamp(reference.last_scanned_at)}</td>
+                <td data-testid={`reference-activity-${reference.kind}-${reference.name}`}>
                   {formatTimestamp(reference.last_activity_at)}
                 </td>
-                <td style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>
+                <td>
                   <span className={status.className}>
                     {status.icon === "clock" && <Clock size={11} aria-hidden="true" />}
                     {status.icon === "running" && (
@@ -145,19 +155,15 @@ function ReferenceInventoryTable({
                     {status.label}
                   </span>
                 </td>
-                <td style={{ padding: "6px 8px", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-                  {formatTimestamp(reference.last_scanned_at)}
-                </td>
-                <td style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>
+                <td>
                   {canLaunchScan ? (
                     <button
                       type="button"
-                      className="cc-btn"
+                      className="cc-btn cc-git-reference-action"
                       data-testid={`scan-reference-${reference.kind}-${reference.name}`}
-                      aria-label={`Analyser ${gitReferenceLabel(reference.git_ref)}`}
+                      aria-label={`${reference.scan_status === "scanned" ? "Relancer" : "Analyser"} ${gitReferenceLabel(reference.git_ref)}`}
                       disabled={scanPending || active}
                       onClick={() => onScan(reference)}
-                      style={{ padding: "2px 7px", fontSize: 11 }}
                     >
                       {active ? (
                         status.icon === "running" ? (
@@ -168,10 +174,16 @@ function ReferenceInventoryTable({
                       ) : (
                         <Play size={10} aria-hidden="true" />
                       )}
-                      {active ? status.label : "Analyser"}
+                      {active
+                        ? status.label
+                        : reference.scan_status === "scanned"
+                          ? "Relancer"
+                          : "Analyser"}
                     </button>
                   ) : (
-                    <span aria-label="Analyse serveur indisponible">—</span>
+                    <span className="cc-git-reference-unavailable" aria-label="Analyse serveur indisponible">
+                      —
+                    </span>
                   )}
                 </td>
               </tr>
@@ -187,12 +199,16 @@ export function ProjectGitReferencesInventory({
   me,
   organization,
   project,
+  activeGitRef,
+  onSelectGitRef,
 }: ProjectGitReferencesInventoryProps) {
   const queryClient = useQueryClient();
   const projectRole = effectiveProjectRole(me, organization.id, project.id);
   const canTrigger = roleSatisfies(projectRole, "developer");
   const [referenceToScan, setReferenceToScan] = useState<GitReferenceInventoryItem | null>(null);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [search, setSearch] = useState("");
+  const [scanFilter, setScanFilter] = useState<"all" | "never" | "scanned">("all");
   const inventoryQueryKey = [
     "project-git-reference-inventory",
     organization.slug,
@@ -240,69 +256,133 @@ export function ProjectGitReferencesInventory({
   });
 
   const inventory = inventoryQuery.data;
+  const items = inventory?.items ?? [];
+  const neverCount = items.filter((item) => item.scan_status === "never").length;
+  const activeCount = items.filter(
+    (item) => item.scan_status === "queued" || item.scan_status === "running",
+  ).length;
+  const summary = inventory
+    ? `${inventory.total} références · ${neverCount} sans scan${activeCount > 0 ? ` · ${activeCount} en cours` : ""}`
+    : "Chargement des références distantes…";
+  const normalizedSearch = search.trim().toLocaleLowerCase("fr");
+  const filteredItems = items.filter((item) => {
+    if (normalizedSearch && !item.name.toLocaleLowerCase("fr").includes(normalizedSearch)) {
+      return false;
+    }
+    if (scanFilter === "never" && item.scan_status !== "never") return false;
+    if (scanFilter === "scanned" && item.last_scanned_at === null) return false;
+    return true;
+  });
   const canLaunchScan = canTrigger && project.server_scan_eligible === true;
 
   return (
     <section
       data-testid="project-git-reference-inventory"
       aria-labelledby="project-git-reference-inventory-heading"
-      style={{ display: "flex", flexDirection: "column", gap: 10 }}
+      className="cc-git-reference-inventory"
     >
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 10,
-          flexWrap: "wrap",
-        }}
-      >
+      <div className="cc-git-reference-inventory-heading">
         <div>
-          <h3
-            id="project-git-reference-inventory-heading"
-            style={{ margin: 0, color: "var(--text-strong)", fontSize: 13 }}
-          >
-            Références accessibles
-          </h3>
-          <span style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
-            {inventory
-              ? `${inventory.total} référence${inventory.total === 1 ? "" : "s"} du dépôt`
-              : "Branches et tags du dépôt"}
-          </span>
+          <div className="cc-git-reference-inventory-eyebrow">Inventaire du remote</div>
+          <h2 id="project-git-reference-inventory-heading">Références Git</h2>
+          <p>Branches et tags accessibles sur le dépôt, même sans scan.</p>
         </div>
-        <button
-          type="button"
-          className="cc-btn"
-          data-testid="refresh-git-reference-inventory"
-          disabled={inventoryQuery.isFetching}
-          onClick={() => void inventoryQuery.refetch()}
-          style={{ padding: "4px 9px", fontSize: 11.5 }}
-        >
-          <RefreshCw size={12} aria-hidden="true" />
-          {inventoryQuery.isFetching ? "Actualisation…" : "Actualiser"}
-        </button>
+        <div className="cc-git-reference-inventory-summary" data-testid="git-reference-inventory-summary">
+          {inventory && (
+            <>
+              <span className="cc-git-reference-inventory-sync-dot" aria-hidden="true" />
+              <span>Remote synchronisé</span>
+            </>
+          )}
+          <span>{summary}</span>
+        </div>
       </div>
 
       {!canLaunchScan && (
-        <p style={{ margin: 0, color: "var(--text-muted)", fontSize: 11.5 }}>
+        <p className="cc-git-reference-inventory-hint">
           {!project.server_scan_eligible
             ? "L’analyse serveur n’est pas activée pour ce projet."
             : "Lecture seule : le rôle Developer est requis pour lancer une analyse."}
         </p>
       )}
 
-      {inventoryQuery.isPending && (
-        <div role="status" aria-busy="true" style={{ color: "var(--text-muted)", fontSize: 12 }}>
-          Chargement des références Git…
+      {inventory && (
+        <div className="cc-git-reference-inventory-panel">
+          <div className="cc-git-reference-inventory-toolbar">
+            <label className="cc-git-reference-inventory-search">
+              <Search size={13} aria-hidden="true" />
+              <span className="sr-only">Filtrer les références</span>
+              <input
+                type="search"
+                data-testid="git-reference-inventory-search"
+                aria-label="Filtrer les références"
+                placeholder="Filtrer branches et tags…"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+            </label>
+            <select
+              className="cc-input cc-git-reference-inventory-filter"
+              data-testid="git-reference-inventory-filter"
+              aria-label="Filtrer par analyse"
+              value={scanFilter}
+              onChange={(event) => setScanFilter(event.target.value as "all" | "never" | "scanned")}
+            >
+              <option value="all">Toutes les références</option>
+              <option value="never">Jamais analysées</option>
+              <option value="scanned">Avec un scan réussi</option>
+            </select>
+            <button
+              type="button"
+              className="cc-btn"
+              data-testid="refresh-git-reference-inventory"
+              disabled={inventoryQuery.isFetching}
+              onClick={() => void inventoryQuery.refetch()}
+            >
+              <RefreshCw size={12} aria-hidden="true" />
+              {inventoryQuery.isFetching ? "Synchronisation…" : "Synchroniser"}
+            </button>
+          </div>
+
+          {filteredItems.length > 0 ? (
+            <ReferenceInventoryTable
+              items={filteredItems}
+              defaultRef={inventory.default_ref}
+              activeGitRef={activeGitRef}
+              canLaunchScan={canLaunchScan}
+              scanPending={scanMutation.isPending}
+              onSelectGitRef={(gitRef) => {
+                onSelectGitRef(gitRef);
+                void queryClient.invalidateQueries({ queryKey: ["alerts"] });
+                void queryClient.invalidateQueries({
+                  queryKey: ["project-git-refs", organization.slug, project.slug],
+                });
+              }}
+              onScan={(reference) => {
+                setFeedback(null);
+                setReferenceToScan(reference);
+              }}
+            />
+          ) : inventory.items.length === 0 ? (
+            <p className="cc-git-reference-inventory-empty">
+              Aucune branche ni aucun tag accessible dans le dépôt lié.
+            </p>
+          ) : (
+            <p className="cc-git-reference-inventory-empty" role="status">
+              Aucune référence ne correspond à ce filtre.
+            </p>
+          )}
         </div>
       )}
 
+      {inventoryQuery.isPending && (
+        <p role="status" aria-busy="true" className="cc-git-reference-inventory-empty">
+          Chargement des références Git…
+        </p>
+      )}
+
       {inventoryQuery.isError && (
-        <div
-          role="alert"
-          data-testid="git-reference-inventory-error"
-          style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12 }}
-        >
+        <div role="alert" data-testid="git-reference-inventory-error" className="cc-git-reference-inventory-error">
           <span>
             {inventoryQuery.error instanceof Error
               ? inventoryQuery.error.message
@@ -313,30 +393,10 @@ export function ProjectGitReferencesInventory({
             className="cc-btn"
             onClick={() => void inventoryQuery.refetch()}
             disabled={inventoryQuery.isFetching}
-            style={{ padding: "2px 7px", fontSize: 11 }}
           >
             Réessayer
           </button>
         </div>
-      )}
-
-      {inventory && inventory.items.length === 0 && (
-        <div role="status" style={{ color: "var(--text-muted)", fontSize: 12 }}>
-          Aucune branche ni aucun tag accessible dans le dépôt lié.
-        </div>
-      )}
-
-      {inventory && inventory.items.length > 0 && (
-        <ReferenceInventoryTable
-          items={inventory.items}
-          defaultRef={inventory.default_ref}
-          canLaunchScan={canLaunchScan}
-          scanPending={scanMutation.isPending}
-          onScan={(reference) => {
-            setFeedback(null);
-            setReferenceToScan(reference);
-          }}
-        />
       )}
 
       {feedback && (
@@ -344,7 +404,6 @@ export function ProjectGitReferencesInventory({
           className="cc-wizard-feedback"
           role={feedback.kind === "err" ? "alert" : "status"}
           data-testid="git-reference-scan-feedback"
-          style={{ margin: 0 }}
         >
           {feedback.text}
         </p>

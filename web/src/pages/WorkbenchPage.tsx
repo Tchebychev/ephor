@@ -471,6 +471,8 @@ export function WorkbenchPage({
                 me={me}
                 organization={selectedOrg}
                 project={activeProjectObj}
+                activeGitRef={effectiveGitRef}
+                onSelectGitRef={onSelectGitRef}
               />
             ) : (
               <>
