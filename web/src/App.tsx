@@ -8,6 +8,7 @@ import { AdminPage } from "./pages/AdminPage";
 import { LoginPage } from "./pages/LoginPage";
 import { ProjectsOverviewPage } from "./pages/ProjectsOverviewPage";
 import { WorkbenchPage } from "./pages/WorkbenchPage";
+import type { ProjectView } from "./pages/WorkbenchPage";
 
 function parseInitialView(): AppView {
   const path = window.location.pathname;
@@ -30,7 +31,19 @@ interface DeepLinkState {
   scopeMode: "global" | "pr";
   prNumber: number | null;
   gitRef: string | null;
+  projectView: ProjectView;
   alertId: string | null;
+}
+
+function parseProjectView(value: string | null): ProjectView {
+  switch (value) {
+    case "dependencies":
+    case "server-scans":
+    case "git-references":
+      return value;
+    default:
+      return "alerts";
+  }
 }
 
 function parseDeepLinkFromSearch(search: string): DeepLinkState {
@@ -43,7 +56,9 @@ function parseDeepLinkFromSearch(search: string): DeepLinkState {
   const scopeMode: "global" | "pr" = prNumber !== null ? "pr" : "global";
   const alertId = params.get("alert")?.trim() || null;
   const gitRef = project && scopeMode === "global" ? params.get("ref")?.trim() || null : null;
-  return { org, project, scopeMode, prNumber, gitRef, alertId };
+  const projectView =
+    project && scopeMode === "global" ? parseProjectView(params.get("section")) : "alerts";
+  return { org, project, scopeMode, prNumber, gitRef, projectView, alertId };
 }
 
 function buildWorkbenchSearch(state: DeepLinkState): string {
@@ -55,6 +70,9 @@ function buildWorkbenchSearch(state: DeepLinkState): string {
   }
   if (state.scopeMode === "global" && state.project && state.gitRef) {
     params.set("ref", state.gitRef);
+  }
+  if (state.scopeMode === "global" && state.project && state.projectView !== "alerts") {
+    params.set("section", state.projectView);
   }
   if (state.alertId) params.set("alert", state.alertId);
   const qs = params.toString();
@@ -86,6 +104,7 @@ export function App() {
   const [scopeMode, setScopeMode] = useState<"global" | "pr">(initialDeepLink.scopeMode);
   const [prNumber, setPrNumber] = useState<number | null>(initialDeepLink.prNumber);
   const [gitRef, setGitRef] = useState<string | null>(initialDeepLink.gitRef);
+  const [projectView, setProjectView] = useState<ProjectView>(initialDeepLink.projectView);
   const [selectedAlertId, setSelectedAlertId] = useState<string | null>(initialDeepLink.alertId);
   const [deepLinkAlertId, setDeepLinkAlertId] = useState<string | null>(initialDeepLink.alertId);
   const [bucket, setBucket] = useState<AlertBucketFilter>("open");
@@ -108,6 +127,7 @@ export function App() {
       setScopeMode(parsed.scopeMode);
       setPrNumber(parsed.prNumber);
       setGitRef(parsed.gitRef);
+      setProjectView(parsed.projectView);
       setSelectedAlertId(parsed.alertId);
       setDeepLinkAlertId(parsed.alertId);
     };
@@ -143,6 +163,7 @@ export function App() {
       scopeMode,
       prNumber,
       gitRef,
+      projectView,
       alertId: selectedAlertId,
     });
     const nextUrl = `/${nextSearch}`;
@@ -150,7 +171,17 @@ export function App() {
     if (currentUrl !== nextUrl) {
       window.history.replaceState(null, "", nextUrl);
     }
-  }, [me, selectedOrg, activeView.kind, selectedProject, scopeMode, prNumber, gitRef, selectedAlertId]);
+  }, [
+    me,
+    selectedOrg,
+    activeView.kind,
+    selectedProject,
+    scopeMode,
+    prNumber,
+    gitRef,
+    projectView,
+    selectedAlertId,
+  ]);
 
   const projectsQuery = useQuery({
     queryKey: ["projects", selectedOrg?.slug],
@@ -183,10 +214,12 @@ export function App() {
           scopeMode,
           prNumber,
           gitRef,
+          projectView,
           alertId: selectedAlertId,
         }),
       );
     } else {
+      setProjectView("alerts");
       syncPathForView(view);
     }
   }
@@ -228,7 +261,25 @@ export function App() {
         scopeMode: "global",
         prNumber: null,
         gitRef: reference,
+        projectView,
         alertId: null,
+      }),
+    );
+  }
+
+  function handleSelectProjectView(view: ProjectView) {
+    setProjectView(view);
+    if (!selectedOrg || !selectedProject || scopeMode !== "global") return;
+    syncPathForView(
+      { kind: "workbench" },
+      buildWorkbenchSearch({
+        org: selectedOrg.slug,
+        project: selectedProject,
+        scopeMode,
+        prNumber,
+        gitRef,
+        projectView: view,
+        alertId: selectedAlertId,
       }),
     );
   }
@@ -256,6 +307,7 @@ export function App() {
       setScopeMode("global");
       setPrNumber(null);
       setGitRef(null);
+      setProjectView("alerts");
       setSelectedAlertId(null);
       setDeepLinkAlertId(null);
       setBucket("open");
@@ -331,6 +383,7 @@ export function App() {
           setScopeMode("global");
           setPrNumber(null);
           setGitRef(null);
+          setProjectView("alerts");
           setSelectedAlertId(null);
           setDeepLinkAlertId(null);
           const nextView: AppView = { kind: "workbench" };
@@ -343,6 +396,7 @@ export function App() {
               scopeMode: "global",
               prNumber: null,
               gitRef: null,
+              projectView: "alerts",
               alertId: null,
             }),
           );
@@ -399,6 +453,8 @@ export function App() {
       selectedAlertId={selectedAlertId}
       onSelectAlert={handleSelectAlert}
       deepLinkAlertId={deepLinkAlertId}
+      projectView={projectView}
+      onSelectProjectView={handleSelectProjectView}
       activeView={activeView}
       onNavigate={handleNavigate}
       theme={theme}

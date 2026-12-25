@@ -44,6 +44,8 @@ export interface WorkbenchPageProps {
   selectedAlertId: string | null;
   onSelectAlert: (alertId: string | null) => void;
   deepLinkAlertId?: string | null;
+  projectView: ProjectView;
+  onSelectProjectView: (view: ProjectView) => void;
   activeView: AppView;
   onNavigate: (view: AppView) => void;
   theme: "dark" | "light";
@@ -74,7 +76,7 @@ const SEVERITIES: { id: QualityGateSeverity | "all"; label: string }[] = [
   { id: "low", label: "LOW" },
 ];
 
-type ProjectView = "alerts" | "dependencies" | "server-scans" | "git-references";
+export type ProjectView = "alerts" | "dependencies" | "server-scans" | "git-references";
 
 const EMPTY_COUNTS: AlertBucketCounts = {
   open: 0,
@@ -104,6 +106,8 @@ export function WorkbenchPage({
   selectedAlertId,
   onSelectAlert,
   deepLinkAlertId = null,
+  projectView,
+  onSelectProjectView,
   activeView,
   onNavigate,
   theme,
@@ -113,7 +117,6 @@ export function WorkbenchPage({
   const [pillar, setPillar] = useState<AlertPillar | "all">("all");
   const [severity, setSeverity] = useState<QualityGateSeverity | "all">("all");
   const [search, setSearch] = useState("");
-  const [projectView, setProjectView] = useState<ProjectView>("alerts");
   const [filtersOpen, setFiltersOpen] = useState(
     () => !window.matchMedia("(max-width: 640px)").matches,
   );
@@ -420,7 +423,7 @@ export function WorkbenchPage({
             <ProjectViewNavigation
               current={projectView}
               openAlerts={bucketCounts.open}
-              onChange={setProjectView}
+              onChange={onSelectProjectView}
               referenceControl={
                 projectForRefs ? (
                   <>
