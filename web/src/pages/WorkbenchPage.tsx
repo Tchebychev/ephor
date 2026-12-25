@@ -466,7 +466,7 @@ export function WorkbenchPage({
                 organization={selectedOrg}
                 project={activeProjectObj}
                 gitRef={scopedRef}
-                onOpenAlert={onSelectAlert}
+                onSelectAlert={onSelectAlert}
               />
             ) : showGitReferences && activeProjectObj ? (
               <ProjectGitReferencesInventory
