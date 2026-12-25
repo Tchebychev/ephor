@@ -1,0 +1,26 @@
+name: macOS cross-check
+
+on:
+  workflow_call:
+    outputs:
+      runner_started:
+        description: Whether the macOS runner began executing steps
+        value: ${{ jobs.macos-test.outputs.runner_started }}
+
+jobs:
+  macos-test:
+    name: cargo test --workspace
+    runs-on: macos-latest
+    outputs:
+      runner_started: ${{ steps.mark-runner-started.outputs.runner_started }}
+    steps:
+      - name: Mark runner as started
+        id: mark-runner-started
+        shell: bash
+        run: echo "runner_started=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cross-macos-latest-${{ hashFiles('Cargo.toml') }}
+      - run: cargo test --workspace

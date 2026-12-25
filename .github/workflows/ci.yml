@@ -88,26 +88,40 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
-  cross-check:
-    name: Build Check (${{ matrix.os }})
+  windows-check:
+    name: Build Check (windows-latest)
     needs: detect-changes
     if: needs.detect-changes.outputs.code_changed == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: cross-${{ matrix.os }}-${{ hashFiles('Cargo.toml') }}
+          key: cross-windows-latest-${{ hashFiles('Cargo.toml') }}
       - run: cargo test --workspace
+
+  macos-check:
+    name: Build Check (macos-latest)
+    needs: detect-changes
+    if: needs.detect-changes.outputs.code_changed == 'true'
+    uses: ./.github/workflows/macos-cross-check.yml
+
+  macos-check-retry:
+    name: Build Check (macos-latest retry)
+    needs: [detect-changes, rust, windows-check, macos-check]
+    if: >-
+      ${{ !cancelled() &&
+          needs.detect-changes.outputs.code_changed == 'true' &&
+          needs.rust.result == 'success' &&
+          needs.windows-check.result == 'success' &&
+          needs.macos-check.result == 'cancelled' &&
+          needs.macos-check.outputs.runner_started != 'true' }}
+    uses: ./.github/workflows/macos-cross-check.yml
 
   ci-gate:
     name: CI Gate
-    needs: [detect-changes, rust, cross-check]
+    needs: [detect-changes, rust, windows-check, macos-check, macos-check-retry]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
@@ -118,10 +132,12 @@ jobs:
           DETECT_RESULT: ${{ needs.detect-changes.result }}
           CODE_CHANGED: ${{ needs.detect-changes.outputs.code_changed }}
           RUST_RESULT: ${{ needs.rust.result }}
-          CROSS_RESULT: ${{ needs.cross-check.result }}
+          WINDOWS_RESULT: ${{ needs.windows-check.result }}
+          MACOS_RESULT: ${{ needs.macos-check.result }}
+          MACOS_RETRY_RESULT: ${{ needs.macos-check-retry.result }}
         run: |
           set -euo pipefail
-          echo "detect-changes=${DETECT_RESULT}, code_changed=${CODE_CHANGED}, rust=${RUST_RESULT}, cross-check=${CROSS_RESULT}"
+          echo "detect-changes=${DETECT_RESULT}, code_changed=${CODE_CHANGED}, rust=${RUST_RESULT}, windows=${WINDOWS_RESULT}, macos=${MACOS_RESULT}, macos-retry=${MACOS_RETRY_RESULT}"
           if [[ "${DETECT_RESULT}" != "success" ]]; then
             echo "ERROR: detect-changes did not succeed (${DETECT_RESULT})." >&2
             exit 1
@@ -130,7 +146,11 @@ jobs:
             echo "Docs-only change detected: skipping Rust & cross-OS checks."
             exit 0
           fi
-          if [[ "${RUST_RESULT}" != "success" || "${CROSS_RESULT}" != "success" ]]; then
+          if [[ "${RUST_RESULT}" != "success" || "${WINDOWS_RESULT}" != "success" ]]; then
+            echo "ERROR: Required Rust or Windows CI job failed or was cancelled." >&2
+            exit 1
+          fi
+          if [[ "${MACOS_RESULT}" != "success" && "${MACOS_RETRY_RESULT}" != "success" ]]; then
             echo "ERROR: Required CI job failed or was cancelled." >&2
             exit 1
           fi
