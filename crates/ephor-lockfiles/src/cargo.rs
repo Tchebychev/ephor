@@ -111,7 +111,7 @@ pub(crate) fn parse(manifest: &mut Manifest<'_>) -> Result<Draft> {
                 draft.link(position, child, scope);
             }
         }
-        if let Some(child) = package.replace.as_ref().and_then(&resolve) {
+        if let Some(child) = package.replace.as_ref().and_then(resolve) {
             draft.link(position, child, DependencyScope::Compile);
         }
     }
