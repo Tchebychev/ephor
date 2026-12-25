@@ -158,14 +158,7 @@ fn api_v1_router() -> Router<AppState> {
                 .patch(routes::projects::update_project)
                 .delete(routes::projects::delete_project),
         )
-        .route(
-            "/api/v1/organizations/{org}/projects/{project}/refs",
-            get(routes::projects::list_scanned_references),
-        )
-        .route(
-            "/api/v1/organizations/{org}/projects/{project}/refs/inventory",
-            get(routes::projects::list_project_reference_inventory),
-        )
+        .merge(project_references_router())
         .merge(scan_jobs_router())
         .merge(tokens_router())
         .route(
@@ -192,6 +185,18 @@ fn api_v1_router() -> Router<AppState> {
         .merge(alerts_router())
         .merge(webhooks_router())
         .merge(gitlab_router())
+}
+
+fn project_references_router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/refs",
+            get(routes::projects::list_scanned_references),
+        )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/refs/inventory",
+            get(routes::projects::list_project_reference_inventory),
+        )
 }
 
 fn dependencies_router() -> Router<AppState> {

@@ -175,7 +175,7 @@ fn merge_reference_inventory(
         .into_iter()
         .map(|reference| {
             let git_ref = reference.kind.qualify(&reference.name);
-            let last_scanned_at = last_scans.get(&git_ref).cloned();
+            let last_scanned_at = last_scans.get(&git_ref).copied();
             let scan_status = active_jobs.get(&git_ref).copied().unwrap_or_else(|| {
                 if last_scanned_at.is_some() {
                     GitReferenceScanStatus::Scanned
