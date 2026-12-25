@@ -16,6 +16,8 @@ use crate::audit::{self, AuditEvent};
 use crate::db::{self, Organization};
 use crate::error::{ApiError, ApiErrorBody, ApiResult};
 use crate::git_refs::GitRefKind;
+use crate::integrations::github::client::{split_repo_full_name, GitHubApiClient};
+use crate::integrations::RemoteGitReference;
 use crate::middleware::SessionUser;
 use crate::rbac::{
     effective_org_role, require_org_role, require_project_role, QualityGateSeverity, RbacRole,
@@ -70,6 +72,48 @@ pub struct ScannedGitReferencesPage {
     pub default_ref: Option<String>,
 }
 
+/// Current server-scan state for a remote Git reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitReferenceScanStatus {
+    /// No successful server scan exists and no scan is queued or running.
+    Never,
+    /// A server scan is waiting for a scanner worker.
+    Queued,
+    /// A server scan is currently being processed.
+    Running,
+    /// At least one successful server scan exists.
+    Scanned,
+}
+
+/// Remote Git reference combined with branch activity and server-scan metadata.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct GitReferenceInventoryItem {
+    /// Full reference (`refs/heads/...` or `refs/tags/...`).
+    pub git_ref: String,
+    /// Short branch or tag name.
+    pub name: String,
+    /// Branch or tag.
+    pub kind: GitRefKind,
+    /// Commit timestamp at the head of a branch; `null` for tags.
+    pub last_activity_at: Option<DateTime<Utc>>,
+    /// Completion timestamp of the most recent successful server scan.
+    pub last_scanned_at: Option<DateTime<Utc>>,
+    /// Current server-scan state.
+    pub scan_status: GitReferenceScanStatus,
+}
+
+/// Remote references available from the project's linked SCM provider.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct GitReferenceInventoryResponse {
+    /// All accessible branches and tags, ordered with the default branch first.
+    pub items: Vec<GitReferenceInventoryItem>,
+    /// Number of accessible references.
+    pub total: i64,
+    /// Canonical default branch reference, when configured.
+    pub default_ref: Option<String>,
+}
+
 /// Pagination for a project's scanned branches and tags.
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -86,6 +130,93 @@ struct ScannedGitReferenceRow {
     ref_kind: GitRefKind,
     last_commit_sha: String,
     last_scanned_at: DateTime<Utc>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct SuccessfulReferenceScanRow {
+    name: String,
+    ref_kind: GitRefKind,
+    last_scanned_at: DateTime<Utc>,
+}
+
+fn append_successful_scanned_references_cte(query: &mut QueryBuilder<Postgres>, project_id: Uuid) {
+    query.push(
+        "WITH scanned AS (
+             SELECT tb.name, tb.ref_kind, tb.is_default,
+                    sr.commit_sha AS last_commit_sha,
+                    COALESCE(sr.completed_at, sr.created_at) AS last_scanned_at
+             FROM tracked_branches tb
+             JOIN LATERAL (
+                 SELECT sr.commit_sha, sr.created_at, sr.completed_at
+                 FROM scan_runs sr
+                 WHERE sr.project_id = ",
+    );
+    query.push_bind(project_id);
+    query.push(
+        " AND sr.tracked_branch_id = tb.id
+                   AND sr.pr_number IS NULL AND sr.status = 'completed'
+                   AND sr.outcomes_json @> '[{\"status\":{\"state\":\"succeeded\"}}]'::jsonb
+                 ORDER BY sr.created_at DESC, sr.id DESC
+                 LIMIT 1
+             ) sr ON TRUE
+             WHERE tb.project_id = ",
+    );
+    query.push_bind(project_id);
+    query.push(")");
+}
+
+fn merge_reference_inventory(
+    remote_references: Vec<RemoteGitReference>,
+    default_ref: Option<&str>,
+    last_scans: &HashMap<String, DateTime<Utc>>,
+    active_jobs: &HashMap<String, GitReferenceScanStatus>,
+) -> Vec<GitReferenceInventoryItem> {
+    let mut items: Vec<_> = remote_references
+        .into_iter()
+        .map(|reference| {
+            let git_ref = reference.kind.qualify(&reference.name);
+            let last_scanned_at = last_scans.get(&git_ref).copied();
+            let scan_status = active_jobs.get(&git_ref).copied().unwrap_or_else(|| {
+                if last_scanned_at.is_some() {
+                    GitReferenceScanStatus::Scanned
+                } else {
+                    GitReferenceScanStatus::Never
+                }
+            });
+
+            GitReferenceInventoryItem {
+                git_ref,
+                name: reference.name,
+                kind: reference.kind,
+                last_activity_at: reference.last_activity_at,
+                last_scanned_at,
+                scan_status,
+            }
+        })
+        .collect();
+
+    items.sort_by(|left, right| {
+        let left_is_default = default_ref == Some(left.git_ref.as_str());
+        let right_is_default = default_ref == Some(right.git_ref.as_str());
+        right_is_default
+            .cmp(&left_is_default)
+            .then_with(|| right.last_activity_at.cmp(&left.last_activity_at))
+            .then_with(|| right.last_scanned_at.cmp(&left.last_scanned_at))
+            .then_with(|| left.kind.as_str().cmp(right.kind.as_str()))
+            .then_with(|| left.name.cmp(&right.name))
+    });
+
+    items
+}
+
+async fn load_successful_reference_scans(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> ApiResult<Vec<SuccessfulReferenceScanRow>> {
+    let mut query = QueryBuilder::<Postgres>::new("");
+    append_successful_scanned_references_cte(&mut query, project_id);
+    query.push(" SELECT name, ref_kind, last_scanned_at FROM scanned");
+    Ok(query.build_query_as().fetch_all(pool).await?)
 }
 
 /// Raw database row for `projects`.
@@ -837,37 +968,28 @@ pub async fn list_scanned_references(
 
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let offset = query.offset.unwrap_or(0).max(0);
-    let (total, default_ref, page): (i64, Option<String>, sqlx::types::Json<Vec<ScannedGitReferenceRow>>) =
-        sqlx::query_as(
-        "WITH scanned AS (
-             SELECT tb.name, tb.ref_kind, tb.is_default,
-                    sr.commit_sha AS last_commit_sha,
-                    COALESCE(sr.completed_at, sr.created_at) AS last_scanned_at
-             FROM tracked_branches tb
-             JOIN LATERAL (
-                 SELECT sr.commit_sha, sr.created_at, sr.completed_at
-                 FROM scan_runs sr
-                 WHERE sr.project_id = $1 AND sr.tracked_branch_id = tb.id
-                   AND sr.pr_number IS NULL AND sr.status = 'completed'
-                   AND sr.outcomes_json @> '[{\"status\":{\"state\":\"succeeded\"}}]'::jsonb
-                 ORDER BY sr.created_at DESC, sr.id DESC
-                 LIMIT 1
-             ) sr ON TRUE
-             WHERE tb.project_id = $1
-         )
-         SELECT (SELECT COUNT(*) FROM scanned),
+    let mut query_builder = QueryBuilder::<Postgres>::new("");
+    append_successful_scanned_references_cte(&mut query_builder, project.id);
+    query_builder.push(
+        " SELECT (SELECT COUNT(*) FROM scanned),
                 (SELECT CASE ref_kind WHEN 'tag' THEN 'refs/tags/' ELSE 'refs/heads/' END || name
                  FROM scanned ORDER BY is_default DESC, last_scanned_at DESC, ref_kind, name LIMIT 1),
                 COALESCE(
                     (SELECT jsonb_agg(to_jsonb(page) ORDER BY is_default DESC, last_scanned_at DESC, ref_kind, name)
                      FROM (SELECT * FROM scanned ORDER BY is_default DESC, last_scanned_at DESC, ref_kind, name
-                           LIMIT $2 OFFSET $3) page),
-                    '[]'::jsonb
-                )",
-        )
-        .bind(project.id)
-        .bind(limit)
-        .bind(offset)
+                           LIMIT ",
+    );
+    query_builder
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(offset)
+        .push(") page), '[]'::jsonb)");
+    let (total, default_ref, page): (
+        i64,
+        Option<String>,
+        sqlx::types::Json<Vec<ScannedGitReferenceRow>>,
+    ) = query_builder
+        .build_query_as()
         .fetch_one(&state.pool)
         .await?;
 
@@ -889,6 +1011,224 @@ pub async fn list_scanned_references(
         offset,
         default_ref,
     }))
+}
+
+/// Lists all branches and tags from a linked SCM provider with activity and scan state.
+#[utoipa::path(
+    get,
+    path = "/api/v1/organizations/{org}/projects/{project}/refs/inventory",
+    tag = "projects",
+    params(
+        ("org" = String, Path, description = "Organization slug or UUID"),
+        ("project" = String, Path, description = "Project slug or UUID"),
+    ),
+    responses(
+        (status = 200, description = "Remote Git reference inventory", body = GitReferenceInventoryResponse),
+        (status = 401, description = "Authentication required", body = ApiErrorBody),
+        (status = 403, description = "Project Viewer access required", body = ApiErrorBody),
+        (status = 404, description = "Organization or project not found", body = ApiErrorBody),
+        (status = 409, description = "Project has no linked Git remote", body = ApiErrorBody),
+        (status = 502, description = "Remote SCM provider could not return references", body = ApiErrorBody),
+    )
+)]
+pub async fn list_project_reference_inventory(
+    State(state): State<AppState>,
+    SessionUser(session): SessionUser,
+    Path((org_ref, project_ref)): Path<(String, String)>,
+) -> ApiResult<Json<GitReferenceInventoryResponse>> {
+    let org = db::find_organization(&state.pool, &org_ref).await?;
+    let project = find_project(&state.pool, org.id, &project_ref).await?;
+    require_project_role(
+        &state.pool,
+        session.user.id,
+        org.id,
+        project.id,
+        RbacRole::Viewer,
+    )
+    .await?;
+
+    let remote_references = list_remote_references(&state, &project).await?;
+    let successful_scans = load_successful_reference_scans(&state.pool, project.id).await?;
+    let last_scans: HashMap<String, DateTime<Utc>> = successful_scans
+        .into_iter()
+        .map(|scan| (scan.ref_kind.qualify(&scan.name), scan.last_scanned_at))
+        .collect();
+
+    let active_job_rows: Vec<(GitRefKind, String, String)> = sqlx::query_as(
+        "SELECT ref_kind, ref_short_name, status
+         FROM scan_jobs
+         WHERE project_id = $1 AND status IN ('queued', 'running')",
+    )
+    .bind(project.id)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut active_jobs = HashMap::with_capacity(active_job_rows.len());
+    for (kind, name, status) in active_job_rows {
+        let scan_status = match status.as_str() {
+            "queued" => GitReferenceScanStatus::Queued,
+            "running" => GitReferenceScanStatus::Running,
+            _ => return Err(ApiError::internal("invalid active ScanJob status")),
+        };
+        active_jobs.insert(kind.qualify(&name), scan_status);
+    }
+
+    let default_ref = Some(GitRefKind::Branch.qualify(&project.default_branch));
+    let items = merge_reference_inventory(
+        remote_references,
+        default_ref.as_deref(),
+        &last_scans,
+        &active_jobs,
+    );
+    let total = i64::try_from(items.len()).map_err(ApiError::internal)?;
+
+    Ok(Json(GitReferenceInventoryResponse {
+        items,
+        total,
+        default_ref,
+    }))
+}
+
+async fn list_remote_references(
+    state: &AppState,
+    project: &ProjectRow,
+) -> ApiResult<Vec<RemoteGitReference>> {
+    let github_link: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT installation_id, repo_full_name
+         FROM github_project_links
+         WHERE project_id = $1",
+    )
+    .bind(project.id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let gitlab_link: Option<(Uuid, i64)> = sqlx::query_as(
+        "SELECT connection_id, gitlab_project_id
+         FROM gitlab_project_links
+         WHERE project_id = $1",
+    )
+    .bind(project.id)
+    .fetch_optional(&state.pool)
+    .await?;
+
+    match (github_link, gitlab_link) {
+        (Some(_), Some(_)) => Err(ApiError::internal(
+            "project is linked to multiple SCM providers",
+        )),
+        (Some((installation_id, repo_full_name)), None) => {
+            list_github_references(state, project, installation_id, &repo_full_name).await
+        }
+        (None, Some((connection_id, gitlab_project_id))) => {
+            list_gitlab_references(state, project, connection_id, gitlab_project_id).await
+        }
+        (None, None) => Err(ApiError::conflict(
+            "project must be linked to a GitHub or GitLab remote to list references",
+        )),
+    }
+}
+
+async fn list_github_references(
+    state: &AppState,
+    project: &ProjectRow,
+    installation_id: Uuid,
+    repo_full_name: &str,
+) -> ApiResult<Vec<RemoteGitReference>> {
+    let installation = crate::routes::github::find_installation(
+        &state.pool,
+        project.organization_id,
+        installation_id,
+    )
+    .await?;
+    let (owner, repository) = split_repo_full_name(repo_full_name)
+        .ok_or_else(|| ApiError::internal("invalid repository name in GitHub project link"))?;
+    let http = state
+        .github
+        .build_http_client(installation.custom_ca_pem.as_deref())
+        .map_err(ApiError::internal)?;
+    let api = GitHubApiClient::new(&installation.api_base_url, http);
+    let token = state
+        .github
+        .get_installation_token(&state.pool, &installation, &api)
+        .await
+        .map_err(|error| {
+            tracing::warn!(project_id = %project.id, error = %error, "failed to authenticate GitHub reference request");
+            ApiError::bad_gateway("Unable to authenticate to the linked GitHub repository")
+        })?;
+
+    let references = match api
+        .list_repository_references(&token, owner, repository)
+        .await
+    {
+        Ok(references) => references,
+        Err(error) if error.is_unauthorized() => {
+            state.github.iat_cache.invalidate(installation.id).await;
+            let refreshed_token = state
+                .github
+                .get_installation_token(&state.pool, &installation, &api)
+                .await
+                .map_err(|refresh_error| {
+                    tracing::warn!(project_id = %project.id, error = %refresh_error, "failed to refresh GitHub reference token");
+                    ApiError::bad_gateway("Unable to authenticate to the linked GitHub repository")
+                })?;
+            api.list_repository_references(&refreshed_token, owner, repository)
+                .await
+                .map_err(|retry_error| {
+                    tracing::warn!(project_id = %project.id, error = %retry_error, "GitHub reference retry failed");
+                    ApiError::bad_gateway("Unable to load references from the linked GitHub repository")
+                })?
+        }
+        Err(error) => {
+            tracing::warn!(project_id = %project.id, error = %error, "GitHub reference request failed");
+            return Err(ApiError::bad_gateway(
+                "Unable to load references from the linked GitHub repository",
+            ));
+        }
+    };
+
+    Ok(references
+        .into_iter()
+        .map(|reference| RemoteGitReference {
+            name: reference.name,
+            kind: reference.kind,
+            last_activity_at: reference.last_activity_at,
+        })
+        .collect())
+}
+
+async fn list_gitlab_references(
+    state: &AppState,
+    project: &ProjectRow,
+    connection_id: Uuid,
+    gitlab_project_id: i64,
+) -> ApiResult<Vec<RemoteGitReference>> {
+    let connection =
+        crate::routes::gitlab::find_connection(&state.pool, project.organization_id, connection_id)
+            .await?;
+    let client = crate::routes::gitlab::build_gitlab_client_for_connection(state, &connection)
+        .await
+        .map_err(|error| {
+            tracing::warn!(
+                project_id = %project.id,
+                error_code = error.code,
+                status = %error.status,
+                "failed to initialize GitLab reference client"
+            );
+            ApiError::bad_gateway("Unable to authenticate to the linked GitLab project")
+        })?;
+    let references = client
+        .list_project_references(gitlab_project_id)
+        .await
+        .map_err(|error| {
+            tracing::warn!(project_id = %project.id, error = %error, "GitLab reference request failed");
+            ApiError::bad_gateway("Unable to load references from the linked GitLab project")
+        })?;
+
+    Ok(references
+        .into_iter()
+        .map(|reference| RemoteGitReference {
+            name: reference.name,
+            kind: reference.kind,
+            last_activity_at: reference.last_activity_at,
+        })
+        .collect())
 }
 
 /// Updates project metadata or its default `TrackedBranch` (`SecurityLead+`); Gate policy changes require `Admin`.
@@ -1355,4 +1695,88 @@ pub async fn remove_project_member(
     .await;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn timestamp(value: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(value)
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    #[test]
+    fn remote_reference_inventory_merges_activity_scans_and_active_jobs() {
+        let remote_references = vec![
+            RemoteGitReference {
+                kind: GitRefKind::Branch,
+                name: "feature/checkout".to_string(),
+                last_activity_at: Some(timestamp("2026-12-23T21:10:00Z")),
+            },
+            RemoteGitReference {
+                kind: GitRefKind::Tag,
+                name: "v2.4.0".to_string(),
+                last_activity_at: None,
+            },
+            RemoteGitReference {
+                kind: GitRefKind::Branch,
+                name: "main".to_string(),
+                last_activity_at: Some(timestamp("2026-12-24T00:14:00Z")),
+            },
+            RemoteGitReference {
+                kind: GitRefKind::Branch,
+                name: "staging".to_string(),
+                last_activity_at: Some(timestamp("2026-12-20T14:32:00Z")),
+            },
+        ];
+        let last_scans = HashMap::from([(
+            "refs/heads/main".to_string(),
+            timestamp("2026-12-23T18:42:00Z"),
+        )]);
+        let active_jobs = HashMap::from([(
+            "refs/heads/feature/checkout".to_string(),
+            GitReferenceScanStatus::Queued,
+        )]);
+
+        let items = merge_reference_inventory(
+            remote_references,
+            Some("refs/heads/main"),
+            &last_scans,
+            &active_jobs,
+        );
+
+        assert_eq!(items[0].git_ref, "refs/heads/main");
+        assert_eq!(items[0].scan_status, GitReferenceScanStatus::Scanned);
+        assert_eq!(
+            items[0].last_activity_at,
+            Some(timestamp("2026-12-24T00:14:00Z"))
+        );
+        assert_eq!(
+            items[0].last_scanned_at,
+            Some(timestamp("2026-12-23T18:42:00Z"))
+        );
+
+        let feature = items
+            .iter()
+            .find(|item| item.git_ref == "refs/heads/feature/checkout")
+            .unwrap();
+        assert_eq!(feature.scan_status, GitReferenceScanStatus::Queued);
+        assert!(feature.last_scanned_at.is_none());
+
+        let tag = items
+            .iter()
+            .find(|item| item.git_ref == "refs/tags/v2.4.0")
+            .unwrap();
+        assert_eq!(tag.scan_status, GitReferenceScanStatus::Never);
+        assert!(tag.last_activity_at.is_none());
+
+        let staging = items
+            .iter()
+            .find(|item| item.git_ref == "refs/heads/staging")
+            .unwrap();
+        assert_eq!(staging.scan_status, GitReferenceScanStatus::Never);
+        assert!(staging.last_scanned_at.is_none());
+    }
 }

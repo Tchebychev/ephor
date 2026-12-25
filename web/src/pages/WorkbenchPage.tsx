@@ -20,6 +20,7 @@ import { HeaderSearch } from "../components/HeaderSearch";
 import type { AppView, ProjectRiskSummary } from "../components/LeftRail";
 import { LeftRail } from "../components/LeftRail";
 import { ProjectDependenciesPanel } from "../components/ProjectDependenciesPanel";
+import { ProjectGitReferencesInventory } from "../components/ProjectGitReferencesInventory";
 import { ProjectScanJobsPanel } from "../components/ProjectScanJobsPanel";
 import { ProjectViewNavigation } from "../components/ProjectViewNavigation";
 
@@ -73,7 +74,7 @@ const SEVERITIES: { id: QualityGateSeverity | "all"; label: string }[] = [
   { id: "low", label: "LOW" },
 ];
 
-type ProjectView = "alerts" | "dependencies" | "server-scans";
+type ProjectView = "alerts" | "dependencies" | "server-scans" | "git-references";
 
 const EMPTY_COUNTS: AlertBucketCounts = {
   open: 0,
@@ -210,9 +211,11 @@ export function WorkbenchPage({
     projectView === "dependencies" && selectedProject !== null && scopeMode === "global";
   const showServerScans =
     projectView === "server-scans" && selectedProject !== null && scopeMode === "global";
+  const showGitReferences =
+    projectView === "git-references" && selectedProject !== null && scopeMode === "global";
   useEffect(() => {
     // The dependency tree may open an alert that the current list filters hide.
-    if (showDependencies || showServerScans) return;
+    if (showDependencies || showServerScans || showGitReferences) return;
     if (selectedAlertId === null) {
       expandedDeepLinkRef.current = null;
       return;
@@ -240,6 +243,7 @@ export function WorkbenchPage({
     onSelectAlert,
     showDependencies,
     showServerScans,
+    showGitReferences,
   ]);
 
   useEffect(() => {
@@ -460,6 +464,15 @@ export function WorkbenchPage({
                 project={activeProjectObj}
                 gitRef={scopedRef}
                 onOpenAlert={onSelectAlert}
+              />
+            ) : showGitReferences && activeProjectObj ? (
+              <ProjectGitReferencesInventory
+                key={activeProjectObj.id}
+                me={me}
+                organization={selectedOrg}
+                project={activeProjectObj}
+                activeGitRef={effectiveGitRef}
+                onSelectGitRef={onSelectGitRef}
               />
             ) : (
               <>

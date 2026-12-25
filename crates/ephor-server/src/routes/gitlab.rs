@@ -1198,7 +1198,7 @@ pub async fn receive_gitlab_webhook(
     }))
 }
 
-async fn find_connection(
+pub(crate) async fn find_connection(
     pool: &PgPool,
     organization_id: Uuid,
     connection_id: Uuid,
@@ -1220,7 +1220,7 @@ async fn find_connection(
     row.ok_or_else(|| ApiError::not_found(format!("GitLab connection '{connection_id}' not found")))
 }
 
-async fn build_gitlab_client_for_connection(
+pub(crate) async fn build_gitlab_client_for_connection(
     state: &AppState,
     connection: &GitLabConnectionRow,
 ) -> ApiResult<GitLabClient> {

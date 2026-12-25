@@ -191,6 +191,14 @@ async fn spawn_stub_gitlab(
         .route("/api/v4/projects", get(stub_list_projects))
         .route("/api/v4/projects/{id}", get(stub_get_project))
         .route(
+            "/api/v4/projects/{id}/repository/branches",
+            get(stub_list_repository_branches),
+        )
+        .route(
+            "/api/v4/projects/{id}/repository/tags",
+            get(stub_list_repository_tags),
+        )
+        .route(
             "/api/v4/projects/{id}/statuses/{sha}",
             post(stub_post_commit_status),
         )
@@ -263,6 +271,41 @@ async fn stub_get_project(
         .cloned()
         .map(Json)
         .ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn stub_list_repository_branches(
+    State(state): State<Arc<StubGitLabState>>,
+    headers: HeaderMap,
+    Path(project_id): Path<i64>,
+) -> Result<Json<Value>, StatusCode> {
+    verify_stub_token(&state, &headers)?;
+    if project_id != 4242 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    Ok(Json(json!([
+        {
+            "name": "feature/checkout",
+            "commit": { "committed_date": "2026-12-23T21:10:00Z" }
+        },
+        {
+            "name": "main",
+            "commit": { "committed_date": "2026-12-24T00:14:00Z" }
+        }
+    ])))
+}
+
+async fn stub_list_repository_tags(
+    State(state): State<Arc<StubGitLabState>>,
+    headers: HeaderMap,
+    Path(project_id): Path<i64>,
+) -> Result<Json<Value>, StatusCode> {
+    verify_stub_token(&state, &headers)?;
+    if project_id != 4242 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    Ok(Json(json!([{ "name": "v2.4.0" }])))
 }
 
 async fn stub_post_commit_status(
@@ -660,6 +703,32 @@ async fn gitlab_commit_status_409_retry_and_idempotent_sanitized_mr_note_e2e() {
             .unwrap(),
     )
     .unwrap();
+
+    let inventory_resp = http
+        .get(format!(
+            "{}/api/v1/organizations/default/projects/billing-api/refs/inventory",
+            server.base_url()
+        ))
+        .header("Cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(inventory_resp.status(), StatusCode::OK);
+    let inventory: Value = inventory_resp.json().await.unwrap();
+    assert_eq!(inventory["total"], 3);
+    assert_eq!(inventory["default_ref"], "refs/heads/main");
+    let items = inventory["items"].as_array().expect("reference items");
+    let main = items
+        .iter()
+        .find(|item| item["name"] == "main")
+        .expect("main branch");
+    assert_eq!(main["last_activity_at"], "2026-12-24T00:14:00Z");
+    assert_eq!(main["scan_status"], "never");
+    let tag = items
+        .iter()
+        .find(|item| item["name"] == "v2.4.0")
+        .expect("release tag");
+    assert!(tag["last_activity_at"].is_null());
 
     // 3. Ingest MR Scan #1 with hostile quick-actions payload, pipeline_id, SuppressedInCode & synthetic secret.
     let synthetic_raw_secret = format!("{}{}{}", "AKIA", "99887766", "55443322");

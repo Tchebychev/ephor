@@ -117,11 +117,57 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   expect(importJson.imported[0].project_slug).toBe("payments-api-2");
   const initJobId = importJson.scan_job_ids[0];
 
+  const referenceInventory = {
+    items: [
+      {
+        git_ref: "refs/heads/main",
+        name: "main",
+        kind: "branch",
+        last_activity_at: "2026-12-24T00:14:00Z",
+        last_scanned_at: null,
+        scan_status: "never",
+      },
+      {
+        git_ref: "refs/heads/feature/checkout",
+        name: "feature/checkout",
+        kind: "branch",
+        last_activity_at: "2026-12-23T21:10:00Z",
+        last_scanned_at: null,
+        scan_status: "queued",
+      },
+      {
+        git_ref: "refs/tags/v1.0.0",
+        name: "v1.0.0",
+        kind: "tag",
+        last_activity_at: null,
+        last_scanned_at: "2026-12-22T21:10:00Z",
+        scan_status: "scanned",
+      },
+      ...Array.from({ length: 25 }, (_, index) => {
+        const name = `feature/bulk-${String(index + 1).padStart(2, "0")}`;
+        return {
+          git_ref: `refs/heads/${name}`,
+          name,
+          kind: "branch",
+          last_activity_at: "2026-12-20T14:32:00Z",
+          last_scanned_at: null,
+          scan_status: "never",
+        };
+      }),
+    ],
+    total: 28,
+    default_ref: "refs/heads/main",
+  };
+  await page.route("**/refs/inventory", (route) => route.fulfill({ json: referenceInventory }));
+
   // 2. Navigate to the imported project's workbench -> verify ScanJobs panel, cancel initial job,
   //    then trigger a manual ScanJob with custom pillars.
   await page.goto(`${server.baseUrl}/?project=payments-api-2`);
   await expect(page.getByTestId("project-scan-jobs-panel")).toHaveCount(0);
   const projectSections = page.getByRole("navigation", { name: "Sections du projet" });
+  const gitReferencesSection = projectSections.getByTestId("project-view-git-references");
+  await expect(gitReferencesSection).toBeVisible();
+  await expect(gitReferencesSection).toContainText("Références Git");
   await projectSections.getByTestId("project-view-server-scans").click();
   await expect(page.getByTestId("project-scan-jobs-panel")).toBeVisible();
 
@@ -160,8 +206,94 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
     pillars: ["sast", "secrets"],
   });
 
+  await gitReferencesSection.click();
+  await expect(page.getByTestId("git-reference-inventory-table")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Références Git", level: 2 })).toBeVisible();
+  await expect(page.getByTestId("git-reference-inventory-summary")).toContainText("28 références");
+  await expect(page.getByTestId("git-reference-inventory-search")).toBeVisible();
+  await expect(page.getByTestId("git-reference-inventory-filter")).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Dernière analyse" })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Dernière activité" })).toBeVisible();
+  await expect(page.getByTestId("reference-activity-branch-main")).toContainText("24/12/2026");
+  await expect(page.getByTestId("reference-activity-tag-v1.0.0")).toHaveText("—");
+  await expect(page.getByTestId("git-reference-row-branch-main")).toHaveAttribute("data-active", "true");
+  await expect(page.getByTestId("select-git-reference-branch-main")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.getByTestId("scan-reference-tag-v1.0.0")).toContainText("Relancer");
+  await expect(page.getByTestId("scan-reference-branch-feature/checkout")).toBeDisabled();
+
+  const inventoryScroll = page.locator(".cc-git-reference-inventory-table-wrap");
+  await inventoryScroll.hover();
+  await page.mouse.wheel(0, 900);
+  await expect
+    .poll(() => inventoryScroll.evaluate((element) => (element as HTMLElement).scrollTop))
+    .toBeGreaterThan(0);
+  await inventoryScroll.evaluate((element) => {
+    (element as HTMLElement).scrollTop = 0;
+  });
+
+  const inventorySearch = page.getByTestId("git-reference-inventory-search");
+  await inventorySearch.fill("feature/checkout");
+  await expect(page.getByTestId("git-reference-row-branch-feature/checkout")).toBeVisible();
+  await expect(page.getByTestId("git-reference-row-branch-main")).toHaveCount(0);
+  await inventorySearch.clear();
+  await page.getByTestId("git-reference-inventory-filter").selectOption("never");
+  await expect(page.getByTestId("git-reference-row-branch-main")).toBeVisible();
+  await expect(page.getByTestId("git-reference-row-branch-feature/checkout")).toHaveCount(0);
+  await page.getByTestId("git-reference-inventory-filter").selectOption("all");
+  await page.getByTestId("select-git-reference-branch-feature/checkout").click();
+  await expect(page.getByTestId("git-reference-row-branch-feature/checkout")).toHaveAttribute(
+    "data-active",
+    "true",
+  );
+
+  let inventoryScanRequests = 0;
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      request.url().endsWith("/projects/payments-api-2/scan-jobs")
+    ) {
+      inventoryScanRequests += 1;
+    }
+  });
+  const scanMainButton = page.getByTestId("scan-reference-branch-main");
+  await scanMainButton.click();
+  const inventoryConfirmDialog = page.getByRole("alertdialog");
+  await expect(inventoryConfirmDialog).toBeVisible();
+  await expect(inventoryConfirmDialog).toContainText("refs/heads/main");
+  await inventoryConfirmDialog.getByTestId("confirm-dialog-cancel").click();
+  expect(inventoryScanRequests).toBe(0);
+
+  const inventoryScanResponse = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/projects/payments-api-2/scan-jobs") &&
+      response.request().method() === "POST",
+  );
+  await scanMainButton.click();
+  await page.getByRole("alertdialog").getByTestId("confirm-dialog-confirm").click();
+  const inventoryScanResp = await inventoryScanResponse;
+  expect(inventoryScanResp.status()).toBe(202);
+  expect(inventoryScanResp.request().postDataJSON()).toMatchObject({
+    ref_kind: "branch",
+    ref_name: "main",
+    pillars: ["sast", "sca", "secrets"],
+  });
+  expect(inventoryScanRequests).toBe(1);
+
   // 3. Switch to Planifications (Cron) tab -> verify default UTC, test < 1h validation, preview, CRUD (incl. edit + pillars) & delete confirm.
-  await page.getByTestId("project-scan-schedules-tab").click();
+  const schedulesTab = page.getByTestId("project-scan-schedules-tab");
+  await projectSections.getByTestId("project-view-server-scans").click();
+  const jobsTab = page.getByTestId("project-scan-jobs-tab");
+  await schedulesTab.click();
+  await schedulesTab.focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(jobsTab).toBeFocused();
+  await expect(jobsTab).toHaveAttribute("aria-selected", "false");
+  await page.keyboard.press("Enter");
+  await expect(jobsTab).toHaveAttribute("aria-selected", "true");
+  await schedulesTab.click();
   await expect(page.getByTestId("create-scan-schedule-form")).toBeVisible();
   await expect(page.getByTestId("schedule-timezone-input")).toHaveValue("UTC");
 

@@ -1621,6 +1621,261 @@ label.cc-wizard-field > span:first-child,
   border-top: 1px solid var(--border-subtle);
 }
 
+.cc-git-reference-inventory {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 14px;
+  padding: 17px 18px 78px;
+}
+
+.cc-git-reference-inventory-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cc-git-reference-inventory-eyebrow {
+  margin-bottom: 4px;
+  color: var(--text-dim);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.cc-git-reference-inventory-heading h2 {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: 18px;
+}
+
+.cc-git-reference-inventory-heading p {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.cc-git-reference-inventory-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+.cc-git-reference-inventory-sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.cc-git-reference-inventory-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.cc-git-reference-inventory-panel {
+  min-width: 0;
+  padding: 13px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-surface);
+}
+
+.cc-git-reference-inventory-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 11px;
+}
+
+.cc-git-reference-inventory-search {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 170px;
+  padding: 0 8px;
+  border: 1px solid var(--border-input);
+  border-radius: 5px;
+  background: var(--bg-input);
+  color: var(--text-muted);
+}
+
+.cc-git-reference-inventory-search:focus-within {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 2px rgb(59 130 246 / 20%);
+}
+
+.cc-git-reference-inventory-search input {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 11px;
+}
+
+.cc-git-reference-inventory-search input::-webkit-search-cancel-button {
+  cursor: pointer;
+}
+
+.cc-git-reference-inventory-filter {
+  min-width: 170px;
+}
+
+.cc-git-reference-inventory-table-wrap {
+  min-width: 0;
+  max-height: min(60vh, 560px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.cc-git-reference-inventory-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.cc-git-reference-inventory-table th {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  padding: 8px;
+  border-bottom: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-dim);
+  font-size: 9px;
+  font-weight: 700;
+  text-align: left;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.cc-git-reference-inventory-table td {
+  padding: 8px;
+  border-bottom: 1px solid var(--border-row);
+  color: var(--text-secondary);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.cc-git-reference-inventory-table tr[data-active="true"] {
+  background: var(--bg-row-selected);
+}
+
+.cc-git-reference-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cc-git-reference-pick strong {
+  font-weight: 600;
+}
+
+.cc-git-reference-pick[aria-pressed="true"] strong {
+  color: var(--accent-border);
+}
+
+.cc-git-reference-pick:focus-visible {
+  outline: 2px solid var(--accent-border);
+  outline-offset: 3px;
+}
+
+.cc-git-reference-kind {
+  color: var(--text-dim);
+  font-size: 9px;
+  text-transform: uppercase;
+}
+
+.cc-git-reference-default {
+  display: inline-flex;
+  margin: 4px 0 0;
+  padding: 2px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 9px;
+}
+
+.cc-git-reference-type {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.cc-git-reference-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+
+.cc-git-reference-status-never {
+  border-color: var(--sev-medium-bd);
+  background: var(--sev-medium-bg);
+  color: var(--sev-medium-fg);
+}
+
+.cc-git-reference-status-queued {
+  border-color: var(--pil-sca-bd);
+  background: var(--pil-sca-bg);
+  color: var(--pil-sca-fg);
+}
+
+.cc-git-reference-status-scanned {
+  border-color: var(--sev-low-bd);
+  background: var(--sev-low-bg);
+  color: var(--sev-low-fg);
+}
+
+.cc-git-reference-action {
+  padding: 4px 7px;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.cc-git-reference-unavailable {
+  color: var(--text-dim);
+}
+
+.cc-git-reference-inventory-empty,
+.cc-git-reference-inventory-error {
+  margin: 4px 0;
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+.cc-git-reference-inventory-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .cc-git-ref-in-nav {
   width: 100%;
   min-width: 0;
@@ -1802,6 +2057,71 @@ label.cc-wizard-field > span:first-child,
   font-size: 11px;
 }
 
+@media (max-width: 1100px) {
+  .cc-git-reference-inventory-table {
+    table-layout: fixed;
+  }
+
+  .cc-git-reference-inventory-table th:nth-child(2),
+  .cc-git-reference-inventory-table td:nth-child(2),
+  .cc-git-reference-inventory-table th:nth-child(3),
+  .cc-git-reference-inventory-table td:nth-child(3) {
+    display: none;
+  }
+
+  .cc-git-reference-inventory-table th:nth-child(1),
+  .cc-git-reference-inventory-table td:nth-child(1) {
+    width: 36%;
+  }
+
+  .cc-git-reference-inventory-table th:nth-child(4),
+  .cc-git-reference-inventory-table td:nth-child(4) {
+    width: 25%;
+  }
+
+  .cc-git-reference-inventory-table th:nth-child(5),
+  .cc-git-reference-inventory-table td:nth-child(5) {
+    width: 17%;
+  }
+
+  .cc-git-reference-inventory-table th:nth-child(6),
+  .cc-git-reference-inventory-table td:nth-child(6) {
+    width: 22%;
+  }
+
+  .cc-git-reference-inventory-table .cc-git-reference-status {
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  .cc-git-reference-pick {
+    display: block;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .cc-git-reference-kind {
+    display: block;
+    margin-bottom: 2px;
+  }
+
+  .cc-git-reference-action {
+    padding: 4px 3px;
+    font-size: 9px;
+  }
+}
+
+@media (max-width: 760px) {
+  .cc-git-reference-inventory {
+    padding: 14px 12px 76px;
+  }
+
+  .cc-git-reference-inventory-filter {
+    flex: 1;
+  }
+}
+
 @media (max-width: 640px) {
   .cc-project-content-with-nav {
     display: flex;
@@ -1827,7 +2147,8 @@ label.cc-wizard-field > span:first-child,
     padding: 7px 6px;
   }
 
-  .cc-project-view-option[data-testid="project-view-server-scans"] {
+  .cc-project-view-option[data-testid="project-view-server-scans"],
+  .cc-project-view-option[data-testid="project-view-git-references"] {
     grid-column: 1 / -1;
   }
 
