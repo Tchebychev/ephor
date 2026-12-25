@@ -26,6 +26,10 @@ const pkg = (name: string, version: string, extra: Record<string, unknown> = {})
   ...extra,
 });
 
+const additionalPackages = Array.from({ length: 1492 }, (_, index) =>
+  pkg(`transitive-${index + 1}`, "1.0.0", { origin: "public" }),
+);
+
 /** payments-api → fastapi → starlette → anyio, and requests → urllib3 (vulnerable, private). */
 const graph = {
   manifest: "poetry.lock",
@@ -38,6 +42,7 @@ const graph = {
     pkg("anyio", "4.6.0", { origin: "public" }),
     pkg("requests", "2.32.3", { origin: "public" }),
     pkg("urllib3", "2.2.3", { origin: "private_registry", registry_host: "pypi.acme.local" }),
+    ...additionalPackages,
   ],
   roots: [0],
   edges: [
@@ -46,12 +51,29 @@ const graph = {
     [2, 3],
     [0, 4],
     [4, 5],
+    ...additionalPackages.map((_, index) => [0, index + 6]),
   ],
 };
 
+const scaFindings = Array.from({ length: 32 }, (_, index) => ({
+  pillar: "sca",
+  rule_id: index === 0 ? "CVE-2025-4812" : `GHSA-DEMO-${index}`,
+  title:
+    index === 0
+      ? "CVE-2025-4812 in urllib3@2.2.3"
+      : `GHSA-DEMO-${index} in urllib3@2.2.3`,
+  message: "Vulnerable urllib3 dependency pinned in poetry.lock.",
+  severity: "high",
+  location: { file: "poetry.lock", start_line: index + 1 },
+  fingerprint: index === 0 ? "9".repeat(64) : index.toString(16).padStart(64, "0"),
+  engine: "osv-scanner",
+  remediation: { summary: "Upgrade urllib3", fixed_version: "2.3.1" },
+  metadata: { package: "urllib3", version: "2.2.3", ecosystem: "PyPI" },
+}));
+
 async function uploadGraph(page: Page) {
   const scanRunId = await page.evaluate(
-    async ({ org, project, graph }) => {
+    async ({ org, project, graph, findings }) => {
       const me = await (await fetch("/api/v1/auth/me")).json();
       const response = await fetch(`/api/v1/projects/${org}/${project}/scans`, {
         method: "POST",
@@ -66,37 +88,24 @@ async function uploadGraph(page: Page) {
           report: {
             schema_version: 1,
             target: ".",
-            findings: [
-              {
-                pillar: "sca",
-                rule_id: "CVE-2025-4812",
-                title: "CVE-2025-4812 in urllib3@2.2.3",
-                message: "Denial of service",
-                severity: "high",
-                location: { file: "poetry.lock", start_line: 1 },
-                fingerprint: "9".repeat(64),
-                engine: "osv-scanner",
-                remediation: { summary: "Upgrade urllib3", fixed_version: "2.3.1" },
-                metadata: { package: "urllib3", version: "2.2.3", ecosystem: "PyPI" },
-              },
-            ],
+            findings,
             suppressed: [],
             outcomes: [
               {
                 engine: "osv-scanner",
                 pillar: "sca",
                 status: { state: "succeeded" },
-                findings_count: 1,
+                findings_count: findings.length,
                 duration_ms: 5,
               },
             ],
             warnings: [],
             dependency_graphs: [graph],
             summary: {
-              total_active: 1,
+              total_active: findings.length,
               total_suppressed: 0,
-              by_severity: { high: 1 },
-              by_pillar: { sca: 1 },
+              by_severity: { high: findings.length },
+              by_pillar: { sca: findings.length },
               engines_succeeded: 1,
               engines_failed: 0,
               engines_skipped: 0,
@@ -107,7 +116,7 @@ async function uploadGraph(page: Page) {
       if (response.status !== 202) throw new Error(`ingest: ${response.status}`);
       return (await response.json()).scan_run_id as string;
     },
-    { org: server.orgSlug, project: server.projectSlug, graph },
+    { org: server.orgSlug, project: server.projectSlug, graph, findings: scaFindings },
   );
   await expect
     .poll(async () =>
@@ -121,6 +130,7 @@ test("the dependency tree expands, searches, filters vulnerabilities and opens a
 }) => {
   await login(page);
   await uploadGraph(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto(`${server.baseUrl}/?org=${server.orgSlug}&project=${server.projectSlug}`);
   const projectHeader = page.getByTestId("command-center-workbench").locator("main > header");
   await expect(projectHeader.getByTestId("project-view-dependencies")).toHaveCount(0);
@@ -141,7 +151,9 @@ test("the dependency tree expands, searches, filters vulnerabilities and opens a
   const tree = page.getByRole("tree", { name: "Arbre des dépendances" });
   const rows = tree.getByRole("treeitem");
   const row = (label: string) => rows.filter({ hasText: label });
-  await expect(page.getByTestId("dependency-summary")).toContainText("5 paquet(s) · 1 vulnérable(s)");
+  await expect(page.getByTestId("dependency-summary")).toContainText(
+    "1497 paquet(s) · 1 vulnérable(s)",
+  );
   await expect(row("fastapi@0.115.0")).toContainText("direct");
   await expect(row("starlette@0.41.0")).toHaveCount(0);
 
@@ -165,6 +177,9 @@ test("the dependency tree expands, searches, filters vulnerabilities and opens a
   await expect(row("fastapi@0.115.0")).toHaveCount(0);
 
   await row("urllib3@2.2.3").click();
+  const dependencyDetails = page.getByTestId("dependency-details");
+  await expect(dependencyDetails.locator(".cc-dep-details-vuln")).toHaveCount(32);
+  await expect(dependencyDetails).toBeInViewport({ ratio: 1 });
   await expect(page.getByTestId("dependency-paths")).toContainText(
     "requests@2.32.3 › urllib3@2.2.3",
   );
@@ -174,7 +189,11 @@ test("the dependency tree expands, searches, filters vulnerabilities and opens a
     "Upgrade urllib3",
   );
   await expect(alertInspector.getByTestId("inspector-fixed-version")).toContainText("2.3.1");
-  await page.getByTestId("dependency-open-alert").click();
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: "CVE-2025-4812" })
+    .getByTestId("dependency-open-alert")
+    .click();
   await expect(alertInspector).toContainText("CVE-2025-4812");
 
   await page.getByRole("button", { name: "Fermer le détail de l'alerte" }).click();

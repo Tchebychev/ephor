@@ -1510,6 +1510,7 @@ label.cc-wizard-field > span:first-child,
   display: flex;
   flex: 1 0 420px;
   flex-direction: column;
+  min-height: 0;
   font-size: 12.5px;
 }
 
