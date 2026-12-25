@@ -168,8 +168,14 @@ test("the dependency tree expands, searches, filters vulnerabilities and opens a
   await expect(page.getByTestId("dependency-paths")).toContainText(
     "requests@2.32.3 › urllib3@2.2.3",
   );
+  const alertInspector = page.getByTestId("alert-inspector");
+  await expect(alertInspector).toContainText("CVE-2025-4812");
+  await expect(alertInspector.getByTestId("inspector-remediation-card")).toContainText(
+    "Upgrade urllib3",
+  );
+  await expect(alertInspector.getByTestId("inspector-fixed-version")).toContainText("2.3.1");
   await page.getByTestId("dependency-open-alert").click();
-  await expect(page.getByTestId("alert-inspector")).toContainText("CVE-2025-4812");
+  await expect(alertInspector).toContainText("CVE-2025-4812");
 
   await page.getByRole("button", { name: "Fermer le détail de l'alerte" }).click();
   await page.setViewportSize({ width: 320, height: 640 });

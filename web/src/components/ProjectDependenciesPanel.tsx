@@ -52,6 +52,14 @@ function packageLabel(pkg: DependencyPackage): string {
   return pkg.version ? `${pkg.name}@${pkg.version}` : pkg.name;
 }
 
+function mostSevereVulnerability(
+  vulnerabilities: readonly DependencyVulnerability[],
+): DependencyVulnerability | undefined {
+  return [...vulnerabilities].sort(
+    (a, b) => (SEVERITY_RANK[a.severity] ?? 5) - (SEVERITY_RANK[b.severity] ?? 5),
+  )[0];
+}
+
 /** Maven type and classifier, such as `test-jar, tests`. */
 function packageQualifiers(pkg: DependencyPackage): string {
   return [pkg.type, pkg.classifier].filter(Boolean).join(", ");
@@ -168,6 +176,10 @@ export function ProjectDependenciesPanel({
       toggle(row, !row.expanded);
     } else {
       setSelected({ graph: row.graph, pkg: row.pkg });
+      const vulnerability = mostSevereVulnerability(
+        vulnerabilities.get(`${row.graph}:${row.pkg}`) ?? [],
+      );
+      if (vulnerability) onOpenAlert(vulnerability.alert_id);
     }
   }
 
@@ -298,9 +310,7 @@ export function ProjectDependenciesPanel({
             const row = rows[item.index];
             const pkg = row.pkg === null ? null : graphs[row.graph].packages[row.pkg];
             const found = row.pkg === null ? [] : (vulnerabilities.get(`${row.graph}:${row.pkg}`) ?? []);
-            const worst = [...found].sort(
-              (a, b) => (SEVERITY_RANK[a.severity] ?? 5) - (SEVERITY_RANK[b.severity] ?? 5),
-            )[0];
+            const worst = mostSevereVulnerability(found);
             const isSelected = selected?.graph === row.graph && selected.pkg === row.pkg;
             return (
               <div
