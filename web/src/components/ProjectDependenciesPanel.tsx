@@ -28,7 +28,7 @@ interface ProjectDependenciesPanelProps {
   organization: Organization;
   project: ProjectResponse;
   gitRef: string | null;
-  onSelectAlert: (alertId: string | null) => void;
+  onOpenAlert: (alertId: string) => void;
 }
 
 const SEVERITY_RANK: Record<string, number> = {
@@ -82,7 +82,7 @@ export function ProjectDependenciesPanel({
   organization,
   project,
   gitRef,
-  onSelectAlert,
+  onOpenAlert,
 }: ProjectDependenciesPanelProps) {
   const query = useQuery({
     queryKey: ["project-dependencies", organization.slug, project.slug, gitRef],
@@ -179,7 +179,7 @@ export function ProjectDependenciesPanel({
       const vulnerability = mostSevereVulnerability(
         vulnerabilities.get(`${row.graph}:${row.pkg}`) ?? [],
       );
-      onSelectAlert(vulnerability?.alert_id ?? null);
+      if (vulnerability) onOpenAlert(vulnerability.alert_id);
     }
   }
 
@@ -400,7 +400,7 @@ export function ProjectDependenciesPanel({
           paths={pathsFromDirect(indexes[selected.graph], selected.pkg)}
           isDirect={indexes[selected.graph].direct.has(selected.pkg)}
           vulnerabilities={vulnerabilities.get(`${selected.graph}:${selected.pkg}`) ?? []}
-          onSelectAlert={onSelectAlert}
+          onOpenAlert={onOpenAlert}
           onClose={() => setSelected(null)}
         />
       )}
@@ -414,7 +414,7 @@ function PackageDetails({
   paths,
   isDirect,
   vulnerabilities,
-  onSelectAlert,
+  onOpenAlert,
   onClose,
 }: {
   graph: DependencyGraph;
@@ -422,7 +422,7 @@ function PackageDetails({
   paths: number[][];
   isDirect: boolean;
   vulnerabilities: DependencyVulnerability[];
-  onSelectAlert: (alertId: string | null) => void;
+  onOpenAlert: (alertId: string) => void;
   onClose: () => void;
 }) {
   const target = graph.packages[pkg];
@@ -472,7 +472,7 @@ function PackageDetails({
                   type="button"
                   className="cc-btn"
                   data-testid="dependency-open-alert"
-                  onClick={() => onSelectAlert(vulnerability.alert_id)}
+                  onClick={() => onOpenAlert(vulnerability.alert_id)}
                 >
                   <ExternalLink size={12} /> Ouvrir l’alerte
                 </button>

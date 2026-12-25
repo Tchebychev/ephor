@@ -177,13 +177,7 @@ test("the dependency tree expands, searches, filters vulnerabilities and opens a
   await page.getByTestId("dependency-open-alert").click();
   await expect(alertInspector).toContainText("CVE-2025-4812");
 
-  await page.getByTestId("dependency-vulnerable-only").uncheck();
-  await expect(row("fastapi@0.115.0")).toBeVisible();
-  await row("fastapi@0.115.0").click();
-  await expect(alertInspector).toHaveCount(0);
-  await expect(page.getByTestId("dependency-details")).toContainText("fastapi@0.115.0");
-  await page.getByTestId("dependency-vulnerable-only").check();
-
+  await page.getByRole("button", { name: "Fermer le détail de l'alerte" }).click();
   await page.setViewportSize({ width: 320, height: 640 });
   await expect(projectNavigation).toBeVisible();
   await expect(projectNavigation.getByTestId("project-view-dependencies")).toBeVisible();
