@@ -179,6 +179,34 @@ test("the dependency tree expands, searches, filters vulnerabilities and opens a
   await expect(row("urllib3@2.2.3")).toBeVisible();
 });
 
+test("project section links are shareable and restored after login", async ({ page }) => {
+  await login(page);
+  await page.goto(
+    `${server.baseUrl}/?org=${server.orgSlug}&project=${server.projectSlug}`,
+  );
+  const navigation = page.getByRole("navigation", { name: "Sections du projet" });
+  await expect(navigation).toBeVisible();
+
+  for (const section of ["dependencies", "server-scans", "git-references"] as const) {
+    await navigation.getByTestId(`project-view-${section}`).click();
+    const sharedUrl = new URL(page.url());
+    expect(sharedUrl.searchParams.get("section")).toBe(section);
+
+    await page.context().clearCookies();
+    await page.goto(sharedUrl.toString());
+    await page.getByTestId("login-email-input").fill(server.adminEmail);
+    await page.getByTestId("login-password-input").fill(server.adminPassword);
+    await page.getByTestId("login-submit-btn").click();
+
+    await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+    await expect(
+      page
+        .getByRole("navigation", { name: "Sections du projet" })
+        .getByTestId(`project-view-${section}`),
+    ).toHaveAttribute("aria-pressed", "true");
+  }
+});
+
 test("an administrator configures a private registry without ever reading its password", async ({
   page,
 }) => {
