@@ -366,6 +366,7 @@ pub async fn run_worker_loop(
                         worker_id = %config.worker_id,
                         failed_payloads_purged = report.failed_payloads_purged,
                         ephemeral_scan_runs_deleted = report.ephemeral_scan_runs_deleted,
+                        scan_job_logs_deleted = report.scan_job_logs_deleted,
                         fixed_alerts_deleted = report.fixed_alerts_deleted,
                         audit_logs_deleted = report.audit_logs_deleted,
                         revoked_api_tokens_deleted = report.revoked_api_tokens_deleted,

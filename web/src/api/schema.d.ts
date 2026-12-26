@@ -913,6 +913,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{org}/projects/{project}/scan-jobs/{job_id}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Streams persisted log events for a single `ScanJob` using Server-Sent Events (`Viewer+`).
+         * @description The stream replays retained events on connect and honors `Last-Event-ID` when `EventSource`
+         *     reconnects. A `complete` event is sent after the `ScanJob` is terminal and all retained logs
+         *     have been delivered. The event names are `log`, `complete`, and `stream_error`.
+         */
+        get: operations["stream_scan_job_logs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{org}/projects/{project}/scan-schedules": {
         parameters: {
             query?: never;
@@ -3425,6 +3447,25 @@ export interface components {
          * @enum {string}
          */
         ScanFormat: "ephor_json" | "sarif";
+        /**
+         * @description Severity of a persisted `ScanJob` execution log entry.
+         * @enum {string}
+         */
+        ScanJobLogLevel: "info" | "warning" | "error";
+        /** @description Public representation of one structured `ScanJob` execution log entry. */
+        ScanJobLogResponse: {
+            /**
+             * Format: date-time
+             * @description UTC timestamp when the entry was persisted.
+             */
+            created_at: string;
+            /** @description Per-ScanJob cursor used to resume the live stream. */
+            id: string;
+            /** @description Entry severity. */
+            level: components["schemas"]["ScanJobLogLevel"];
+            /** @description One-line, sanitized progress message. */
+            message: string;
+        };
         /** @description Public API representation of a `ScanJob`. */
         ScanJobResponse: {
             /**
@@ -7625,6 +7666,72 @@ export interface operations {
             };
             /** @description ScanJob is already succeeded or failed */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    stream_scan_job_logs: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Last received log ID used to resume the stream */
+                "Last-Event-ID"?: string | null;
+            };
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Project slug or UUID */
+                project: string;
+                /** @description ScanJob UUID */
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read-only Server-Sent Events log stream */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Invalid Last-Event-ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires Viewer+ role on project */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization, project, or ScanJob not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

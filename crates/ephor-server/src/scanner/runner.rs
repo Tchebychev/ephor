@@ -9,7 +9,7 @@ use std::time::Instant;
 use ephor_core::dependencies::{mark_unanalyzed, DependencyGraph};
 use ephor_core::exclude::ExcludeMatcher;
 use ephor_core::model::Pillar;
-use ephor_core::runner::{RunOptions, Runner};
+use ephor_core::runner::{RunOptions, Runner, RunnerEvent, RunnerEventStatus};
 use ephor_core::scanner::{ScanMode, ScanRequest};
 use ephor_engines::sca::osv::missing_databases;
 use serde_json::{json, Value};
@@ -29,6 +29,7 @@ use crate::net::OutboundHttpClient;
 use crate::observability::record_scan_job_finished;
 use crate::registries::{load_registry_access, registry_client, RegistryAccess};
 use crate::scanner::git_fetch::{fetch_repo_reference, resolve_scm_git_target, GitFetchError};
+use crate::scanner::logs::{self, ScanJobLogLevel};
 use crate::scanner::osv_sync::{record_existing_osv_db_freshness, run_periodic_osv_sync};
 use crate::scanner::safe_config::load_safe_repo_config;
 use crate::scanner::{ScanJobRow, ScannerContext, JOB_TYPE_EXECUTE_SCAN_JOB};
@@ -191,6 +192,14 @@ async fn handle_claimed_scanner_job(
             tracing::warn!(%scan_job_id, error = %reason, "transient error running ScanJob; scheduling retry");
             if queue_job.attempts >= queue_job.max_attempts {
                 let _ = mark_scan_job_failed(&pool, scan_job_id, &reason).await;
+            } else {
+                append_progress_log(
+                    &pool,
+                    scan_job_id,
+                    ScanJobLogLevel::Warning,
+                    "Incident temporaire lors de l’analyse ; une nouvelle tentative sera effectuée.",
+                )
+                .await;
             }
             let _ =
                 fail_claimed_job(&pool, &queue_job, ctx.config.base_retry_backoff, &reason).await;
@@ -318,6 +327,13 @@ async fn execute_scan_job(
     .map_err(|err| {
         ScanJobExecError::Transient(format!("failed marking scan_job running: {err}"))
     })?;
+    append_progress_log(
+        pool,
+        scan_job.id,
+        ScanJobLogLevel::Info,
+        "Analyse serveur démarrée.",
+    )
+    .await;
 
     let timeout_cancel = cancel.child_token();
     let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -474,6 +490,13 @@ async fn run_scan_pipeline(
         ));
     }
 
+    append_progress_log(
+        pool,
+        scan_job.id,
+        ScanJobLogLevel::Info,
+        "Récupération du dépôt et de la référence demandée.",
+    )
+    .await;
     let target = resolve_scm_git_target(pool, ctx, scan_job.organization_id, scan_job.project_id)
         .await
         .map_err(ScanJobExecError::Permanent)?;
@@ -502,6 +525,13 @@ async fn run_scan_pipeline(
         }
     })?;
 
+    append_progress_log(
+        pool,
+        scan_job.id,
+        ScanJobLogLevel::Info,
+        "Dépôt récupéré et vérifié ; préparation des moteurs.",
+    )
+    .await;
     if cancel.is_cancelled() {
         return Err(ScanJobExecError::Cancelled);
     }
@@ -513,6 +543,16 @@ async fn run_scan_pipeline(
     .bind(&fetched.commit_sha)
     .execute(pool)
     .await;
+
+    if pillars.contains(&Pillar::Sca) {
+        append_progress_log(
+            pool,
+            scan_job.id,
+            ScanJobLogLevel::Info,
+            "Analyse des dépendances en cours.",
+        )
+        .await;
+    }
 
     let engine_provider = Arc::clone(&ctx.engine_provider);
     let commit_sha = fetched.commit_sha.clone();
@@ -528,6 +568,13 @@ async fn run_scan_pipeline(
         (None, Vec::new())
     };
     let runtime = Handle::current();
+    let scan_job_id = scan_job.id;
+    let (progress_sender, progress_receiver) = tokio::sync::mpsc::unbounded_channel();
+    let progress_task = tokio::spawn(persist_runner_events(
+        progress_receiver,
+        pool.clone(),
+        scan_job_id,
+    ));
 
     let mut blocking_handle = tokio::task::spawn_blocking(move || {
         let ws_guard = ws_for_blocking;
@@ -559,10 +606,19 @@ async fn run_scan_pipeline(
             baseline: safe_cfg.baseline,
             today_ymd: None,
         };
-        let mut out = Runner.run_cancellable(
+        let progress_scan_job_id = scan_job_id;
+        let mut out = Runner.run_cancellable_with_events(
             &scanners,
             &options,
             Some(engine_cancel_for_blocking.as_ref()),
+            move |event| {
+                if progress_sender.send(event).is_err() {
+                    tracing::warn!(
+                        %progress_scan_job_id,
+                        "ScanJob engine progress writer stopped before the runner completed"
+                    );
+                }
+            },
         );
         if let Some((graphs, warnings)) = dependencies {
             out.dependency_graphs = Some(graphs);
@@ -584,14 +640,28 @@ async fn run_scan_pipeline(
             // Always wait for cooperative engine termination so child processes exit and
             // `TempWorkspace` is purged before releasing the concurrency semaphore permit.
             let _ = blocking_handle.await;
+            if let Err(error) = progress_task.await {
+                tracing::error!(%scan_job_id, error = %error, "ScanJob engine progress writer task failed");
+            }
             return Err(ScanJobExecError::Cancelled);
         }
         res = &mut blocking_handle => {
-            res.map_err(|err| {
-                ScanJobExecError::Permanent(format!("scanner engine task panicked: {err}"))
-            })?
+            match res {
+                Ok(report) => report,
+                Err(error) => {
+                    if let Err(task_error) = progress_task.await {
+                        tracing::error!(%scan_job_id, error = %task_error, "ScanJob engine progress writer task failed");
+                    }
+                    return Err(ScanJobExecError::Permanent(format!(
+                        "scanner engine task panicked: {error}"
+                    )));
+                }
+            }
         }
     };
+    if let Err(error) = progress_task.await {
+        tracing::error!(%scan_job_id, error = %error, "ScanJob engine progress writer task failed");
+    }
 
     if cancel.is_cancelled() {
         return Err(ScanJobExecError::Cancelled);
@@ -670,6 +740,21 @@ async fn run_scan_pipeline(
     .await
     .map_err(|err| ScanJobExecError::Transient(format!("failed enqueueing ingest_scan: {err}")))?;
 
+    let completion_message = format!(
+        "Analyse terminée : {} résultat(s) actif(s), {} ignoré(s).",
+        report.summary.total_active, report.summary.total_suppressed
+    );
+    logs::append_scan_job_log_tx(
+        &mut tx,
+        scan_job.id,
+        ScanJobLogLevel::Info,
+        &completion_message,
+    )
+    .await
+    .map_err(|err| {
+        ScanJobExecError::Transient(format!("failed recording ScanJob completion log: {err}"))
+    })?;
+
     sqlx::query(
         "UPDATE scan_jobs
          SET status = 'succeeded',
@@ -702,7 +787,8 @@ async fn mark_scan_job_failed(
     reason: &str,
 ) -> Result<(), sqlx::Error> {
     let truncated: String = reason.chars().take(1024).collect();
-    sqlx::query(
+    let mut tx = pool.begin().await?;
+    let result = sqlx::query(
         "UPDATE scan_jobs
          SET status = 'failed',
              error_message = $2,
@@ -712,13 +798,24 @@ async fn mark_scan_job_failed(
     )
     .bind(scan_job_id)
     .bind(&truncated)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    if result.rows_affected() > 0 {
+        logs::append_scan_job_log_tx(
+            &mut tx,
+            scan_job_id,
+            ScanJobLogLevel::Error,
+            "Analyse serveur échouée.",
+        )
+        .await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
 async fn mark_scan_job_cancelled(pool: &PgPool, scan_job_id: Uuid) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    let mut tx = pool.begin().await?;
+    let result = sqlx::query(
         "UPDATE scan_jobs
          SET status = 'cancelled',
              cancel_requested_at = COALESCE(cancel_requested_at, now()),
@@ -727,8 +824,18 @@ async fn mark_scan_job_cancelled(pool: &PgPool, scan_job_id: Uuid) -> Result<(),
          WHERE id = $1 AND status IN ('queued', 'running', 'cancelled')",
     )
     .bind(scan_job_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    if result.rows_affected() > 0 {
+        logs::append_scan_job_log_tx(
+            &mut tx,
+            scan_job_id,
+            ScanJobLogLevel::Warning,
+            "Analyse serveur annulée.",
+        )
+        .await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -746,4 +853,77 @@ async fn requeue_scan_job_for_shutdown(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+fn runner_event_log(event: RunnerEvent) -> (ScanJobLogLevel, String) {
+    match event {
+        RunnerEvent::ScannerStarted { engine, pillar } => (
+            ScanJobLogLevel::Info,
+            format!("Moteur {engine} ({pillar}) démarré."),
+        ),
+        RunnerEvent::ScannerFinished {
+            engine,
+            pillar,
+            status,
+            duration_ms,
+            ..
+        } => match status {
+            RunnerEventStatus::Succeeded => (
+                ScanJobLogLevel::Info,
+                format!("Moteur {engine} ({pillar}) terminé en {duration_ms} ms."),
+            ),
+            RunnerEventStatus::Failed => (
+                ScanJobLogLevel::Error,
+                format!("Le moteur {engine} ({pillar}) a échoué après {duration_ms} ms."),
+            ),
+            RunnerEventStatus::Skipped => (
+                ScanJobLogLevel::Warning,
+                format!("Moteur {engine} ({pillar}) ignoré."),
+            ),
+        },
+    }
+}
+
+async fn append_progress_log(
+    pool: &PgPool,
+    scan_job_id: Uuid,
+    level: ScanJobLogLevel,
+    message: &str,
+) {
+    if let Err(error) = logs::append_scan_job_log(pool, scan_job_id, level, message).await {
+        tracing::warn!(%scan_job_id, error = %error, "failed to persist ScanJob progress log");
+    }
+}
+
+async fn persist_runner_events(
+    mut events: tokio::sync::mpsc::UnboundedReceiver<RunnerEvent>,
+    pool: PgPool,
+    scan_job_id: Uuid,
+) {
+    while let Some(event) = events.recv().await {
+        let (level, message) = runner_event_log(event);
+        append_progress_log(&pool, scan_job_id, level, &message).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::runner_event_log;
+    use crate::scanner::logs::ScanJobLogLevel as PersistedLogLevel;
+    use ephor_core::model::Pillar;
+    use ephor_core::runner::{RunnerEvent, RunnerEventStatus};
+
+    #[test]
+    fn failed_engine_progress_log_omits_raw_error_details() {
+        let (level, message) = runner_event_log(RunnerEvent::ScannerFinished {
+            engine: "semgrep".to_string(),
+            pillar: Pillar::Sast,
+            status: RunnerEventStatus::Failed,
+            findings_count: 0,
+            duration_ms: 17,
+        });
+
+        assert_eq!(level, PersistedLogLevel::Error);
+        assert_eq!(message, "Le moteur semgrep (sast) a échoué après 17 ms.");
+    }
 }

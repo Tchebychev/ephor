@@ -79,6 +79,8 @@ pub struct RetentionSweepReport {
     pub failed_payloads_purged: u64,
     /// Number of expired ephemeral/PR `scan_runs` deleted.
     pub ephemeral_scan_runs_deleted: u64,
+    /// Number of completed `ScanJob` log entries deleted after organization scan retention.
+    pub scan_job_logs_deleted: u64,
     /// Number of expired `Fixed` `alerts` deleted (active alerts are NEVER deleted).
     pub fixed_alerts_deleted: u64,
     /// Number of expired `audit_logs` deleted under controlled retention purge.
@@ -98,6 +100,7 @@ impl RetentionSweepReport {
     pub const fn total_affected(&self) -> u64 {
         self.failed_payloads_purged
             + self.ephemeral_scan_runs_deleted
+            + self.scan_job_logs_deleted
             + self.fixed_alerts_deleted
             + self.audit_logs_deleted
             + self.revoked_api_tokens_deleted
@@ -313,6 +316,10 @@ async fn sweep_organization_retention(
         .ephemeral_scan_runs_deleted
         .saturating_add(deleted_scans);
 
+    report.scan_job_logs_deleted = report.scan_job_logs_deleted.saturating_add(
+        delete_expired_scan_job_logs(tx, org.id, org.ephemeral_scan_retention_days).await?,
+    );
+
     // 3. Purge ONLY confirmed `fixed` alerts past fixed_alert_retention_days.
     // Active alerts (`open`, `suppressed_in_code`, or active triage) are NEVER deleted.
     let deleted_alerts = sqlx::query(
@@ -375,4 +382,26 @@ async fn sweep_organization_retention(
         .saturating_add(deleted_revoked_tokens);
 
     Ok(())
+}
+
+async fn delete_expired_scan_job_logs(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    organization_id: Uuid,
+    retention_days: i32,
+) -> Result<u64, sqlx::Error> {
+    let deleted = sqlx::query(
+        "DELETE FROM scan_job_logs l
+         USING scan_jobs sj, projects p
+         WHERE l.scan_job_id = sj.id
+           AND sj.project_id = p.id
+           AND p.organization_id = $1
+           AND sj.finished_at IS NOT NULL
+           AND sj.finished_at < now() - ($2::int * INTERVAL '1 day')",
+    )
+    .bind(organization_id)
+    .bind(retention_days)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    Ok(deleted)
 }

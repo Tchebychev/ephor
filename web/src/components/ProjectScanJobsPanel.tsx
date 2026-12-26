@@ -6,12 +6,14 @@ import {
   Loader2,
   Play,
   RefreshCw,
+  Terminal,
   X,
   XCircle,
 } from "lucide-react";
 
 import { api, ApiClientError } from "../api/client";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { ScanJobLogsDialog } from "./ScanJobLogsDialog";
 import { ProjectScanSchedulesSection } from "./ProjectScanSchedulesSection";
 import type {
   AuthMeResponse,
@@ -91,6 +93,7 @@ export function ProjectScanJobsPanel({
   });
   const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [jobToCancel, setJobToCancel] = useState<ScanJobResponse | null>(null);
+  const [jobWithOpenLogs, setJobWithOpenLogs] = useState<ScanJobResponse | null>(null);
 
   const handleTabKeyDown = (
     event: KeyboardEvent<HTMLButtonElement>,
@@ -203,6 +206,9 @@ export function ProjectScanJobsPanel({
 
   const jobs: ScanJobResponse[] = jobsQuery.data ?? [];
   const activeCount = jobs.filter((j) => j.status === "queued" || j.status === "running").length;
+  const jobForOpenLogs = jobWithOpenLogs
+    ? jobs.find((job) => job.id === jobWithOpenLogs.id) ?? jobWithOpenLogs
+    : null;
 
   return (
     <section
@@ -246,23 +252,8 @@ export function ProjectScanJobsPanel({
           )}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          {canTrigger && project.server_scan_eligible ? (
-            <button
-              type="button"
-              className="cc-btn cc-btn-primary"
-              data-testid="trigger-server-scan-btn"
-              disabled={triggerMutation.isPending}
-              onClick={() => {
-                setFeedback(null);
-                triggerMutation.mutate();
-              }}
-              style={{ padding: "4px 10px", fontSize: 12 }}
-            >
-              <Play size={12} />
-              {triggerMutation.isPending ? "Déclenchement…" : "Analyser maintenant"}
-            </button>
-          ) : (
+        {(!canTrigger || !project.server_scan_eligible) && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <span
               data-testid="server-scan-unavailable-hint"
               style={{ fontSize: 11.5, color: "var(--text-muted)" }}
@@ -271,8 +262,8 @@ export function ProjectScanJobsPanel({
                 ? "Lecture seule (rôle Developer requis pour lancer une analyse)"
                 : "Analyse serveur non activée sur ce projet (mode Push CI)"}
             </span>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       <div
@@ -521,6 +512,17 @@ export function ProjectScanJobsPanel({
                         </td>
                         <td style={{ padding: "6px 8px", fontSize: 11.5 }}>
                           <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            <button
+                              type="button"
+                              className="cc-btn"
+                              data-testid={`scan-job-logs-${job.id}`}
+                              aria-label={`Afficher les logs de l’analyse sur ${gitReferenceLabel(job.git_ref)}`}
+                              onClick={() => setJobWithOpenLogs(job)}
+                              style={{ padding: "2px 7px", fontSize: 11 }}
+                            >
+                              <Terminal size={10} aria-hidden="true" />
+                              Logs
+                            </button>
                             {job.status === "failed" && job.error_message ? (
                               <span style={{ color: "var(--st-open-fg)" }}>{job.error_message}</span>
                             ) : job.status === "succeeded" && onSelectGitRef ? (
@@ -605,6 +607,15 @@ export function ProjectScanJobsPanel({
           if (jobToCancel) cancelMutation.mutate(jobToCancel.id);
         }}
       />
+      {jobForOpenLogs && (
+        <ScanJobLogsDialog
+          key={`${organization.id}/${project.id}/${jobForOpenLogs.id}`}
+          organizationSlug={organization.slug}
+          projectSlug={project.slug}
+          job={jobForOpenLogs}
+          onClose={() => setJobWithOpenLogs(null)}
+        />
+      )}
     </section>
   );
 }

@@ -13,6 +13,7 @@ pub mod organizations;
 pub mod projects;
 pub mod registries;
 pub mod retention;
+pub mod scan_job_logs;
 pub mod scan_jobs;
 pub mod scan_schedules;
 pub mod scans;

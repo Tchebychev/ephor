@@ -2,6 +2,7 @@
 //! Git fetch, and unified `ScanRun` ingestion; ADR 0008).
 
 pub mod git_fetch;
+pub mod logs;
 pub mod osv_sync;
 pub mod runner;
 pub mod safe_config;
@@ -99,7 +100,7 @@ impl FromStr for ScanJobStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanJobTrigger {
-    /// Manually triggered via API or Web Console ("Analyser maintenant").
+    /// Manually triggered via API or Web Console ("Lancer l’analyse").
     Manual,
     /// Triggered automatically by a periodic cron `ScanSchedule`.
     Schedule,
@@ -579,6 +580,13 @@ pub async fn create_or_deduplicate_scan_job(
     .await?;
 
     if let Some(job) = inserted {
+        logs::append_scan_job_log_tx(
+            &mut tx,
+            job.id,
+            logs::ScanJobLogLevel::Info,
+            "Analyse serveur ajoutée à la file.",
+        )
+        .await?;
         enqueue_job_in_queue_tx(
             &mut tx,
             JOB_QUEUE_SCANNER,
@@ -717,6 +725,13 @@ pub async fn cancel_scan_job(
             .fetch_one(&mut *tx)
             .await?;
 
+            logs::append_scan_job_log_tx(
+                &mut tx,
+                job_id,
+                logs::ScanJobLogLevel::Warning,
+                "Analyse serveur annulée avant son démarrage.",
+            )
+            .await?;
             sqlx::query(
                 "UPDATE jobs
                  SET status = 'completed',
@@ -749,6 +764,13 @@ pub async fn cancel_scan_job(
             .fetch_one(&mut *tx)
             .await?;
 
+            logs::append_scan_job_log_tx(
+                &mut tx,
+                job_id,
+                logs::ScanJobLogLevel::Warning,
+                "Demande d’annulation transmise au scanner.",
+            )
+            .await?;
             tx.commit().await?;
             Ok(updated)
         }
