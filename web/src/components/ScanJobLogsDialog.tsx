@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type UIEvent } from "react";
-import { LockKeyhole, Terminal, X } from "lucide-react";
+import { LockKeyhole, X } from "lucide-react";
 
 import type { ScanJobResponse } from "../types/domain";
 import { formatTimestamp, gitReferenceLabel } from "../types/domain";
@@ -57,7 +57,7 @@ export function ScanJobLogsDialog({
   return (
     <dialog
       ref={dialogRef}
-      className="cc-dialog cc-scan-job-logs-dialog"
+      className="cc-dialog cc-scan-job-logs-dialog cc-scan-job-logs-drawer"
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
@@ -70,16 +70,26 @@ export function ScanJobLogsDialog({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="cc-scan-job-logs-panel">
-        <header className="cc-scan-job-terminal-bar" data-testid="scan-job-logs-terminal-bar">
-          <span className="cc-scan-job-terminal-controls" aria-hidden="true">
-            <span className="is-close" />
-            <span className="is-minimize" />
-            <span className="is-maximize" />
-          </span>
-          <span className="cc-scan-job-terminal-app">
-            <Terminal size={14} aria-hidden="true" />
-            ephor · sortie d’analyse
+      <section
+        className="cc-scan-job-logs-panel"
+        data-testid="scan-job-logs-compact-stream"
+      >
+        <header className="cc-scan-job-logs-compact-header">
+          <div className="cc-scan-job-logs-compact-title">
+            <p className="cc-scan-job-logs-eyebrow">LIVE OUTPUT</p>
+            <h2 id={titleId}>ScanJob · {gitReferenceLabel(job.git_ref)}</h2>
+          </div>
+          <span
+            className="cc-scan-job-logs-compact-connection"
+            role={streamState.kind === "error" ? "alert" : "status"}
+            aria-live="polite"
+            data-testid="scan-job-logs-connection"
+          >
+            <span
+              className={`cc-scan-job-logs-indicator is-${streamState.kind}`}
+              aria-hidden="true"
+            />
+            {connectionText}
           </span>
           <span className="cc-scan-job-logs-readonly">
             <LockKeyhole size={12} aria-hidden="true" />
@@ -97,54 +107,27 @@ export function ScanJobLogsDialog({
           </button>
         </header>
 
-        <div className="cc-scan-job-terminal-heading">
-          <div>
-            <h2 id={titleId}>Logs de l’analyse serveur</h2>
-            <p>
-              <span className="cc-scan-job-terminal-ref">REF</span>
-              <code>{gitReferenceLabel(job.git_ref)}</code>
-            </p>
-          </div>
-        </div>
-
-        <p
-          className="cc-scan-job-logs-connection"
-          role={streamState.kind === "error" ? "alert" : "status"}
-          aria-live="polite"
-          data-testid="scan-job-logs-connection"
-        >
-          <span className={`cc-scan-job-logs-indicator is-${streamState.kind}`} aria-hidden="true" />
-          {connectionText}
-        </p>
-
         <div
           ref={logListRef}
           className="cc-scan-job-log-list"
           role="log"
-          aria-label="Événements de l’analyse"
+          aria-label="Flux compact des logs"
           aria-live="polite"
           aria-relevant="additions"
           onScroll={handleLogScroll}
         >
-          {entries.map((entry, index) => {
+          {entries.map((entry) => {
             const levelLabel = entry.level === "warning" ? "WARN" : entry.level.toUpperCase();
             return (
               <div
                 key={entry.id}
-                className="cc-scan-job-log-entry"
+                className="cc-scan-job-logs-compact-entry"
                 data-level={entry.level}
                 data-testid="scan-job-log-entry"
               >
-                <span
-                  className="cc-scan-job-log-line-number"
-                  data-testid="scan-job-log-line-number"
-                  aria-hidden="true"
-                >
-                  {String(index + 1).padStart(3, "0")}
-                </span>
                 <time dateTime={entry.created_at}>{formatTimestamp(entry.created_at)}</time>
                 <span className="cc-scan-job-log-level" data-testid="scan-job-log-level">
-                  [{levelLabel}]
+                  {levelLabel}
                 </span>
                 <span className="cc-scan-job-log-message">{entry.message}</span>
               </div>
@@ -158,18 +141,11 @@ export function ScanJobLogsDialog({
           )}
         </div>
 
-        <footer className="cc-scan-job-logs-footer">
-          <span className="cc-scan-job-terminal-prompt" aria-hidden="true">
-            &gt;
-          </span>
-          <span className="cc-scan-job-terminal-footer-text">
-            Flux structuré en lecture seule · sorties brutes masquées.
-          </span>
-          <button type="button" className="cc-btn" onClick={onClose}>
-            Fermer
-          </button>
+        <footer className="cc-scan-job-logs-compact-footer">
+          <span>{entries.length} événements</span>
+          <span>lecture seule</span>
         </footer>
-      </div>
+      </section>
     </dialog>
   );
 }
