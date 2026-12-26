@@ -1,5 +1,11 @@
 use chrono::{DateTime, Utc};
-use ephor_server::integrations::rate_limit::{parse_rate_limit_headers, parse_retry_after};
+use ephor_server::integrations::rate_limit::{
+    host_cooldown_until, is_rate_limited_response, list_host_rate_limits, parse_rate_limit_headers,
+    parse_retry_after, rate_limit_delay_secs, record_host_rate_limit, record_host_success,
+    release_host_lease, renew_host_lease, try_acquire_host_lease, HostRateLimitKey,
+    RateLimitChannel, RateLimitHeaders, RateLimitScope, ScmRateLimitHost,
+};
+use ephor_server::test_harness::TestDb;
 use http::{HeaderMap, HeaderValue};
 
 #[test]
@@ -78,4 +84,143 @@ fn malformed_rate_limit_values_are_ignored_without_panicking() {
     assert_eq!(parsed.limit, None);
     assert_eq!(parsed.remaining, None);
     assert_eq!(parsed.reset_at, None);
+}
+
+#[test]
+fn rate_limit_delay_respects_provider_retry_after_and_reset() {
+    let now = DateTime::parse_from_rfc2822("Wed, 21 Oct 2015 07:27:00 GMT")
+        .unwrap()
+        .with_timezone(&Utc);
+    let provider_delay = RateLimitHeaders {
+        retry_after_secs: Some(86_400),
+        ..RateLimitHeaders::default()
+    };
+    assert_eq!(rate_limit_delay_secs(&provider_delay, now, 1), 86_400);
+
+    let reset_delay = RateLimitHeaders {
+        remaining: Some(0),
+        reset_at: Some(now + chrono::Duration::minutes(10)),
+        ..RateLimitHeaders::default()
+    };
+    assert_eq!(rate_limit_delay_secs(&reset_delay, now, 1), 600);
+}
+
+#[test]
+fn rate_limit_delay_uses_a_bounded_exponential_default() {
+    let now = Utc::now();
+    let headers = RateLimitHeaders::default();
+
+    assert_eq!(rate_limit_delay_secs(&headers, now, 1), 60);
+    assert_eq!(rate_limit_delay_secs(&headers, now, 2), 120);
+    assert_eq!(rate_limit_delay_secs(&headers, now, 20), 3600);
+}
+
+#[test]
+fn distinguishes_provider_limits_from_permission_denials_and_graphql_errors() {
+    let now = Utc::now();
+    let mut exhausted = HeaderMap::new();
+    exhausted.insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
+
+    assert!(is_rate_limited_response(
+        403,
+        &exhausted,
+        "API rate limit exceeded",
+        now
+    ));
+    assert!(is_rate_limited_response(
+        200,
+        &exhausted,
+        "API rate limit exceeded",
+        now
+    ));
+    assert!(!is_rate_limited_response(
+        403,
+        &HeaderMap::new(),
+        "Resource not accessible by integration",
+        now
+    ));
+}
+
+#[tokio::test]
+async fn provider_cooldowns_and_leases_are_shared_in_postgres() {
+    let Some(db) = TestDb::with_migrations().await else {
+        return;
+    };
+    let pool = db.pool();
+    let key = HostRateLimitKey {
+        host: ScmRateLimitHost::GitHub,
+        scope: RateLimitScope::Anonymous,
+        channel: RateLimitChannel::Api,
+    };
+
+    let first = try_acquire_host_lease(pool, key, 1, 60)
+        .await
+        .expect("acquire first host lease")
+        .expect("first lease should be available");
+    assert!(
+        try_acquire_host_lease(pool, key, 1, 60)
+            .await
+            .expect("check second host lease")
+            .is_none(),
+        "concurrency limit is enforced across database clients"
+    );
+    assert!(renew_host_lease(pool, first, 60)
+        .await
+        .expect("renew host lease"));
+    release_host_lease(pool, first)
+        .await
+        .expect("release first host lease");
+    assert!(try_acquire_host_lease(pool, key, 1, 60)
+        .await
+        .expect("acquire host lease after release")
+        .is_some());
+
+    let headers = RateLimitHeaders {
+        limit: Some(60),
+        remaining: Some(0),
+        retry_after_secs: Some(60),
+        ..RateLimitHeaders::default()
+    };
+    let retry_at = record_host_rate_limit(pool, key, 429, &headers)
+        .await
+        .expect("record provider rate limit");
+    assert!(retry_at > Utc::now());
+    assert!(host_cooldown_until(pool, key)
+        .await
+        .expect("read shared cooldown")
+        .is_some());
+    assert_eq!(
+        list_host_rate_limits(pool)
+            .await
+            .expect("read host rate-limit state")
+            .len(),
+        1
+    );
+
+    sqlx::query(
+        "UPDATE outbound_host_rate_limits
+         SET cooldown_until = now() - INTERVAL '1 second'
+         WHERE host = 'github.com' AND auth_scope = 'anonymous' AND channel = 'api'",
+    )
+    .execute(pool)
+    .await
+    .expect("expire test cooldown");
+    record_host_success(
+        pool,
+        key,
+        200,
+        &RateLimitHeaders {
+            limit: Some(60),
+            remaining: Some(59),
+            ..RateLimitHeaders::default()
+        },
+    )
+    .await
+    .expect("record provider success");
+    assert!(host_cooldown_until(pool, key)
+        .await
+        .expect("read expired cooldown")
+        .is_none());
+
+    db.cleanup().await;
 }
