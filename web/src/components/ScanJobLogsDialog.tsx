@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type UIEvent } from "react";
-import { LockKeyhole, X } from "lucide-react";
+import { X } from "lucide-react";
 
 import type { ScanJobResponse } from "../types/domain";
 import { formatTimestamp, gitReferenceLabel } from "../types/domain";
@@ -91,10 +91,6 @@ export function ScanJobLogsDialog({
             />
             {connectionText}
           </span>
-          <span className="cc-scan-job-logs-readonly">
-            <LockKeyhole size={12} aria-hidden="true" />
-            Lecture seule
-          </span>
           <button
             ref={closeButtonRef}
             type="button"
@@ -143,7 +139,6 @@ export function ScanJobLogsDialog({
 
         <footer className="cc-scan-job-logs-compact-footer">
           <span>{entries.length} événements</span>
-          <span>lecture seule</span>
         </footer>
       </section>
     </dialog>

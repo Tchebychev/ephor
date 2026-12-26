@@ -217,7 +217,7 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await expect(logsDialog.getByTestId("scan-job-logs-compact-stream")).toBeVisible();
   await expect(logsDialog).toContainText("LIVE OUTPUT");
   await expect(logsDialog).toContainText("Analyse serveur ajoutée à la file.");
-  await expect(logsDialog).toContainText("Lecture seule");
+  await expect(logsDialog).not.toContainText(/lecture seule/i);
   await expect(logsDialog.getByTestId("scan-job-log-entry").first()).toContainText("INFO");
   await expect(logsDialog.getByTestId("scan-job-log-line-number")).toHaveCount(0);
   await expect(logsDialog.locator("input, textarea, [contenteditable='true']")).toHaveCount(0);
