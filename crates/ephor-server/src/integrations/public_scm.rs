@@ -1,7 +1,21 @@
 //! Public-cloud repository identity and URL normalization.
 
+use chrono::Utc;
+use reqwest::header::{ACCEPT, AUTHORIZATION, ETAG, IF_NONE_MATCH, LAST_MODIFIED};
+use serde::Deserialize;
 use thiserror::Error;
 use url::Url;
+
+use crate::git_refs::{GitRefKind, GitReference};
+use crate::integrations::github::client::GITHUB_API_VERSION;
+use crate::integrations::rate_limit::{
+    is_rate_limited_response, parse_rate_limit_headers, RateLimitHeaders,
+};
+use crate::net::OutboundHttpClient;
+
+const MAX_SCM_API_RESPONSE_BYTES: usize = 1024 * 1024;
+const GITHUB_API_BASE_URL: &str = "https://api.github.com";
+const GITLAB_API_BASE_URL: &str = "https://gitlab.com/api/v4";
 
 /// Supported public SCM providers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +47,498 @@ pub enum PublicRepositoryUrlError {
     /// URL syntax, scheme, host, userinfo, query, fragment, or path is unsupported.
     #[error("use a public github.com or gitlab.com repository URL")]
     InvalidUrl,
+}
+
+/// Provider API outcome when reading public repository metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PublicScmApiError {
+    /// Provider rate limit or secondary abuse throttle.
+    RateLimited {
+        /// HTTP status code or 200 for a GraphQL-style rate-limit error.
+        status: u16,
+        /// Provider-specified minimum delay.
+        retry_after_secs: Option<u64>,
+        /// Parsed quota headers for shared cooldown state.
+        rate_limit: RateLimitHeaders,
+    },
+    /// The configured credential is missing, invalid, or revoked.
+    InvalidCredentials,
+    /// The public project could not be found.
+    NotFound,
+    /// The repository is private or anonymous Git access is disabled.
+    NotPublic,
+    /// The token lacks a read permission required by the metadata API.
+    PermissionDenied,
+    /// The provider redirected the request; canonical host/path is required.
+    Redirect,
+    /// The API returned an invalid shape, ID, or repository path.
+    InvalidResponse,
+    /// Network, TLS, timeout, or provider 5xx failure.
+    Transient,
+}
+
+impl std::fmt::Display for PublicScmApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RateLimited { .. } => f.write_str("public SCM provider rate-limited the request"),
+            Self::InvalidCredentials => f.write_str("public SCM token is invalid or revoked"),
+            Self::NotFound => f.write_str("public repository was not found"),
+            Self::NotPublic => f.write_str("repository is not publicly accessible"),
+            Self::PermissionDenied => {
+                f.write_str("public SCM token lacks the required read permission")
+            }
+            Self::Redirect => f.write_str("public SCM API redirected the canonical URL"),
+            Self::InvalidResponse => {
+                f.write_str("public SCM API returned invalid repository metadata")
+            }
+            Self::Transient => f.write_str("public SCM API is temporarily unavailable"),
+        }
+    }
+}
+
+impl std::error::Error for PublicScmApiError {}
+
+/// Provider metadata required to bind a public `Project` to an immutable repository identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicRepositoryMetadata {
+    /// Provider returned repository ID, stored as text for cross-provider compatibility.
+    pub external_repo_id: String,
+    /// Canonical repository path returned by the provider.
+    pub repo_full_name: String,
+    /// Default branch, absent for an empty repository.
+    pub default_branch: Option<String>,
+    /// Canonical browser URL derived from the validated input URL.
+    pub web_url: String,
+    /// Provider quota headers.
+    pub rate_limit: RateLimitHeaders,
+    /// ETag returned by the metadata endpoint, if any.
+    pub etag: Option<String>,
+    /// Last-Modified validator returned by the metadata endpoint, if any.
+    pub last_modified: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum PublicScmApiJsonResponse<T> {
+    /// Fresh provider metadata.
+    Fresh(T),
+    /// The caller can reuse its cached metadata.
+    NotModified {
+        /// Current provider quota headers.
+        rate_limit: RateLimitHeaders,
+        /// Current ETag, if returned.
+        etag: Option<String>,
+        /// Current Last-Modified, if returned.
+        last_modified: Option<String>,
+    },
+}
+
+/// Authenticated provider identity used as the shared PAT quota scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicScmTokenIdentity {
+    /// Stable numeric ID assigned by GitHub or GitLab.
+    pub provider_user_id: i64,
+    /// Provider quota headers from the identity request.
+    pub rate_limit: RateLimitHeaders,
+}
+
+/// Public GitHub/GitLab metadata client. API base URLs are fixed to the two supported cloud hosts.
+#[derive(Debug, Clone)]
+pub struct PublicScmApiClient {
+    http: OutboundHttpClient,
+    github_api_base: String,
+    gitlab_api_base: String,
+}
+
+impl PublicScmApiClient {
+    /// Creates a client for GitHub.com and GitLab.com using the supplied SSRF-pinned HTTP client.
+    pub fn new(http: OutboundHttpClient) -> Self {
+        Self {
+            http,
+            github_api_base: GITHUB_API_BASE_URL.to_string(),
+            gitlab_api_base: GITLAB_API_BASE_URL.to_string(),
+        }
+    }
+
+    /// Creates a client with local API endpoints for the `test-support` integration suite.
+    #[cfg(feature = "test-support")]
+    pub fn with_test_api_bases(
+        http: OutboundHttpClient,
+        github_api_base: impl Into<String>,
+        gitlab_api_base: impl Into<String>,
+    ) -> Self {
+        Self {
+            http,
+            github_api_base: github_api_base.into(),
+            gitlab_api_base: gitlab_api_base.into(),
+        }
+    }
+
+    async fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &Url,
+        provider: PublicScmProvider,
+        token: Option<&str>,
+        etag: Option<&str>,
+    ) -> Result<PublicScmApiJsonResponse<ProviderApiData<T>>, PublicScmApiError> {
+        if token.is_some_and(|token| token.trim().is_empty()) {
+            return Err(PublicScmApiError::InvalidCredentials);
+        }
+        let mut request = self
+            .http
+            .request(reqwest::Method::GET, url.as_str())
+            .map_err(|_| PublicScmApiError::InvalidResponse)?
+            .header(ACCEPT, "application/json");
+        match provider {
+            PublicScmProvider::GitHub => {
+                request = request.header("X-GitHub-Api-Version", GITHUB_API_VERSION);
+                if let Some(token) = token {
+                    let header = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+                        .map_err(|_| PublicScmApiError::InvalidCredentials)?;
+                    request = request.header(AUTHORIZATION, header);
+                }
+            }
+            PublicScmProvider::GitLab => {
+                if let Some(token) = token {
+                    let header = reqwest::header::HeaderValue::from_str(token)
+                        .map_err(|_| PublicScmApiError::InvalidCredentials)?;
+                    request = request.header("PRIVATE-TOKEN", header);
+                }
+            }
+        }
+        if token.is_some() {
+            if let Some(etag) = etag {
+                let header = reqwest::header::HeaderValue::from_str(etag)
+                    .map_err(|_| PublicScmApiError::InvalidResponse)?;
+                request = request.header(IF_NONE_MATCH, header);
+            }
+        }
+
+        let mut response = self
+            .http
+            .execute(request)
+            .await
+            .map_err(|_| PublicScmApiError::Transient)?;
+        let status = response.status();
+        let rate_limit = parse_rate_limit_headers(response.headers(), Utc::now());
+        let response_etag = header_text(response.headers(), &ETAG);
+        let last_modified = header_text(response.headers(), &LAST_MODIFIED);
+
+        if status == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(PublicScmApiJsonResponse::NotModified {
+                rate_limit,
+                etag: response_etag,
+                last_modified,
+            });
+        }
+        if status.is_redirection() {
+            return Err(PublicScmApiError::Redirect);
+        }
+        if status.is_server_error() {
+            return Err(PublicScmApiError::Transient);
+        }
+        if is_rate_limited_response(status.as_u16(), response.headers(), "", Utc::now()) {
+            return Err(PublicScmApiError::RateLimited {
+                status: status.as_u16(),
+                retry_after_secs: rate_limit.retry_after_secs,
+                rate_limit,
+            });
+        }
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(if token.is_some() {
+                PublicScmApiError::InvalidCredentials
+            } else {
+                PublicScmApiError::NotPublic
+            });
+        }
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err(PublicScmApiError::NotFound);
+        }
+
+        let body = read_limited_response(&mut response).await?;
+        let error_message = safe_api_error_message(&body);
+        if is_rate_limited_response(
+            status.as_u16(),
+            response.headers(),
+            &error_message,
+            Utc::now(),
+        ) {
+            return Err(PublicScmApiError::RateLimited {
+                status: status.as_u16(),
+                retry_after_secs: rate_limit.retry_after_secs,
+                rate_limit,
+            });
+        }
+        if status == reqwest::StatusCode::FORBIDDEN {
+            return Err(PublicScmApiError::PermissionDenied);
+        }
+        if !status.is_success() {
+            return Err(PublicScmApiError::InvalidResponse);
+        }
+
+        let value =
+            serde_json::from_slice(&body).map_err(|_| PublicScmApiError::InvalidResponse)?;
+        Ok(PublicScmApiJsonResponse::Fresh(ProviderApiData {
+            value,
+            rate_limit,
+            etag: response_etag,
+            last_modified,
+        }))
+    }
+
+    fn repository_api_url(
+        &self,
+        repository: &PublicRepositoryUrl,
+    ) -> Result<Url, PublicScmApiError> {
+        let base = match repository.provider {
+            PublicScmProvider::GitHub => &self.github_api_base,
+            PublicScmProvider::GitLab => &self.gitlab_api_base,
+        };
+        let mut url = Url::parse(base).map_err(|_| PublicScmApiError::InvalidResponse)?;
+        let mut path = url
+            .path_segments_mut()
+            .map_err(|_| PublicScmApiError::InvalidResponse)?;
+        path.pop_if_empty();
+        match repository.provider {
+            PublicScmProvider::GitHub => {
+                let (owner, name) = repository
+                    .repo_full_name
+                    .split_once('/')
+                    .ok_or(PublicScmApiError::InvalidResponse)?;
+                path.push("repos").push(owner).push(name);
+            }
+            PublicScmProvider::GitLab => {
+                path.push("projects").push(&repository.repo_full_name);
+            }
+        }
+        drop(path);
+        Ok(url)
+    }
+
+    fn user_api_url(&self, provider: PublicScmProvider) -> Result<Url, PublicScmApiError> {
+        let base = match provider {
+            PublicScmProvider::GitHub => &self.github_api_base,
+            PublicScmProvider::GitLab => &self.gitlab_api_base,
+        };
+        let mut url = Url::parse(base).map_err(|_| PublicScmApiError::InvalidResponse)?;
+        url.path_segments_mut()
+            .map_err(|_| PublicScmApiError::InvalidResponse)?
+            .pop_if_empty()
+            .push("user");
+        Ok(url)
+    }
+}
+
+#[derive(Debug)]
+struct ProviderApiData<T> {
+    value: T,
+    rate_limit: RateLimitHeaders,
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProviderUserResponse {
+    id: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ProviderRepositoryResponse {
+    GitHub(GitHubRepositoryMetadata),
+    GitLab(GitLabRepositoryMetadata),
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubRepositoryMetadata {
+    id: i64,
+    full_name: String,
+    private: bool,
+    #[serde(default)]
+    default_branch: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabRepositoryMetadata {
+    id: i64,
+    path_with_namespace: String,
+    visibility: String,
+    #[serde(default)]
+    default_branch: Option<String>,
+    #[serde(default)]
+    repository_access_level: Option<String>,
+}
+
+impl PublicScmApiClient {
+    /// Parses the authenticated provider user ID and quota headers for a PAT.
+    pub async fn get_token_identity(
+        &self,
+        provider: PublicScmProvider,
+        token: &str,
+    ) -> Result<PublicScmTokenIdentity, PublicScmApiError> {
+        if token.trim().is_empty() {
+            return Err(PublicScmApiError::InvalidCredentials);
+        }
+        let url = self.user_api_url(provider)?;
+        let response = self
+            .get_json::<ProviderUserResponse>(&url, provider, Some(token), None)
+            .await?;
+        let user = match response {
+            PublicScmApiJsonResponse::Fresh(user) => user,
+            PublicScmApiJsonResponse::NotModified { .. } => {
+                return Err(PublicScmApiError::InvalidResponse);
+            }
+        };
+        if user.value.id <= 0 {
+            return Err(PublicScmApiError::InvalidResponse);
+        }
+        Ok(PublicScmTokenIdentity {
+            provider_user_id: user.value.id,
+            rate_limit: user.rate_limit,
+        })
+    }
+
+    /// Reads public repository ID, visibility, default branch, and quota headers.
+    pub async fn get_repository_metadata(
+        &self,
+        repository: &PublicRepositoryUrl,
+        token: Option<&str>,
+        etag: Option<&str>,
+    ) -> Result<PublicScmApiJsonResponse<PublicRepositoryMetadata>, PublicScmApiError> {
+        let url = self.repository_api_url(repository)?;
+        let response = self
+            .get_json::<ProviderRepositoryResponse>(&url, repository.provider, token, etag)
+            .await?;
+        let project = match response {
+            PublicScmApiJsonResponse::Fresh(project) => project,
+            PublicScmApiJsonResponse::NotModified {
+                rate_limit,
+                etag,
+                last_modified,
+            } => {
+                return Ok(PublicScmApiJsonResponse::NotModified {
+                    rate_limit,
+                    etag,
+                    last_modified,
+                });
+            }
+        };
+
+        let ProviderApiData {
+            value: project,
+            rate_limit,
+            etag,
+            last_modified,
+        } = project;
+        match project {
+            ProviderRepositoryResponse::GitHub(project) => {
+                if project.private {
+                    return Err(PublicScmApiError::NotPublic);
+                }
+                if project.id <= 0
+                    || !project
+                        .full_name
+                        .eq_ignore_ascii_case(&repository.repo_full_name)
+                {
+                    return Err(PublicScmApiError::InvalidResponse);
+                }
+                validate_default_branch(project.default_branch.as_deref())?;
+                Ok(PublicScmApiJsonResponse::Fresh(PublicRepositoryMetadata {
+                    external_repo_id: project.id.to_string(),
+                    repo_full_name: project.full_name,
+                    default_branch: project.default_branch,
+                    web_url: repository.web_url.clone(),
+                    rate_limit,
+                    etag,
+                    last_modified,
+                }))
+            }
+            ProviderRepositoryResponse::GitLab(project) => {
+                if !project.visibility.eq_ignore_ascii_case("public")
+                    || project
+                        .repository_access_level
+                        .as_deref()
+                        .is_some_and(|level| {
+                            level.eq_ignore_ascii_case("private")
+                                || level.eq_ignore_ascii_case("disabled")
+                        })
+                {
+                    return Err(PublicScmApiError::NotPublic);
+                }
+                if project.id <= 0
+                    || !project
+                        .path_with_namespace
+                        .eq_ignore_ascii_case(&repository.repo_full_name)
+                {
+                    return Err(PublicScmApiError::InvalidResponse);
+                }
+                validate_default_branch(project.default_branch.as_deref())?;
+                Ok(PublicScmApiJsonResponse::Fresh(PublicRepositoryMetadata {
+                    external_repo_id: project.id.to_string(),
+                    repo_full_name: project.path_with_namespace,
+                    default_branch: project.default_branch,
+                    web_url: repository.web_url.clone(),
+                    rate_limit,
+                    etag,
+                    last_modified,
+                }))
+            }
+        }
+    }
+}
+
+fn validate_default_branch(branch: Option<&str>) -> Result<(), PublicScmApiError> {
+    let Some(branch) = branch else {
+        return Ok(());
+    };
+    GitReference::new(GitRefKind::Branch, branch)
+        .map(|_| ())
+        .map_err(|_| PublicScmApiError::InvalidResponse)
+}
+
+async fn read_limited_response(
+    response: &mut reqwest::Response,
+) -> Result<Vec<u8>, PublicScmApiError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_SCM_API_RESPONSE_BYTES as u64)
+    {
+        return Err(PublicScmApiError::InvalidResponse);
+    }
+
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| PublicScmApiError::Transient)?
+    {
+        if body.len().saturating_add(chunk.len()) > MAX_SCM_API_RESPONSE_BYTES {
+            return Err(PublicScmApiError::InvalidResponse);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+fn safe_api_error_message(body: &[u8]) -> String {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return String::new();
+    };
+    value
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .map(|message| message.chars().take(256).collect())
+        .unwrap_or_default()
+}
+
+fn header_text(
+    headers: &reqwest::header::HeaderMap,
+    name: &reqwest::header::HeaderName,
+) -> Option<String> {
+    let value = headers.get(name)?.to_str().ok()?.trim();
+    if value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
+        return None;
+    }
+    Some(value.to_string())
 }
 
 /// Parses and canonicalizes a public GitHub.com or GitLab.com repository URL.
