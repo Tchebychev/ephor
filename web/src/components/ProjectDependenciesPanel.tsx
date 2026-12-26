@@ -24,7 +24,7 @@ import { formatTimestamp, gitReferenceLabel } from "../types/domain";
 import { ancestorsOf, indexGraph, pathsFromDirect, visibleRows, type TreeRow } from "../utils/dependencyTree";
 import { DependencyVulnerabilityLayoutsPrototype } from "./DependencyVulnerabilityLayoutsPrototype";
 import { SeverityBadge } from "./Badges";
-import type { DependencyPrototypeVariant } from "./DependencyVulnerabilityPrototypeSwitcher";
+import type { DependencyPrototypeVariant } from "./dependencyVulnerabilityPrototypeState";
 
 interface ProjectDependenciesPanelProps {
   organization: Organization;

@@ -25,9 +25,11 @@ import { ProjectScanJobsPanel } from "../components/ProjectScanJobsPanel";
 import { ProjectViewNavigation } from "../components/ProjectViewNavigation";
 import {
   DependencyVulnerabilityPrototypeSwitcher,
+} from "../components/DependencyVulnerabilityPrototypeSwitcher";
+import {
   readDependencyPrototypeVariant,
   type DependencyPrototypeVariant,
-} from "../components/DependencyVulnerabilityPrototypeSwitcher";
+} from "../components/dependencyVulnerabilityPrototypeState";
 
 export interface WorkbenchPageProps {
   me: AuthMeResponse;
