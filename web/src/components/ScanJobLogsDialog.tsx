@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, type UIEvent } from "react";
 import { X } from "lucide-react";
 
-import type { ScanJobResponse } from "../types/domain";
+import type { ScanJobResponse, ScanJobStatus } from "../types/domain";
 import { formatTimestamp, gitReferenceLabel } from "../types/domain";
 import { useScanJobLogs } from "./useScanJobLogs";
 
@@ -10,6 +10,43 @@ interface ScanJobLogsDialogProps {
   projectSlug: string;
   job: ScanJobResponse;
   onClose: () => void;
+}
+
+function jobStatusLabel(status: ScanJobStatus): string {
+  switch (status) {
+    case "queued":
+      return "En file";
+    case "running":
+      return "En cours";
+    case "succeeded":
+      return "Terminé";
+    case "failed":
+      return "Échec";
+    case "cancelled":
+      return "Annulé";
+    default:
+      return status;
+  }
+}
+
+function logConnectionLabel(
+  state: "connecting" | "live" | "reconnecting" | "complete" | "error",
+  errorText: string,
+): string {
+  switch (state) {
+    case "connecting":
+      return "Connexion au flux…";
+    case "live":
+      return "Flux en direct";
+    case "reconnecting":
+      return "Reconnexion du flux…";
+    case "complete":
+      return "Flux terminé";
+    case "error":
+      return errorText;
+    default:
+      return errorText;
+  }
 }
 
 export function ScanJobLogsDialog({
@@ -28,6 +65,9 @@ export function ScanJobLogsDialog({
     projectSlug,
     job.id,
   );
+  const effectiveStatus =
+    streamState.kind === "complete" ? streamState.status : job.status;
+  const displayedConnectionText = logConnectionLabel(streamState.kind, connectionText);
 
   useEffect(() => {
     const previousFocus =
@@ -80,6 +120,15 @@ export function ScanJobLogsDialog({
             <h2 id={titleId}>ScanJob · {gitReferenceLabel(job.git_ref)}</h2>
           </div>
           <span
+            className={`cc-scan-job-logs-job-status is-${effectiveStatus}`}
+            role="status"
+            aria-live="polite"
+            data-testid="scan-job-status"
+          >
+            <span className="cc-scan-job-logs-job-status-dot" aria-hidden="true" />
+            {jobStatusLabel(effectiveStatus)}
+          </span>
+          <span
             className="cc-scan-job-logs-compact-connection"
             role={streamState.kind === "error" ? "alert" : "status"}
             aria-live="polite"
@@ -89,7 +138,7 @@ export function ScanJobLogsDialog({
               className={`cc-scan-job-logs-indicator is-${streamState.kind}`}
               aria-hidden="true"
             />
-            {connectionText}
+            {displayedConnectionText}
           </span>
           <button
             ref={closeButtonRef}

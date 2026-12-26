@@ -216,6 +216,13 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await expect(logsDialog).toHaveClass(/cc-scan-job-logs-drawer/);
   await expect(logsDialog.getByTestId("scan-job-logs-compact-stream")).toBeVisible();
   await expect(logsDialog).toContainText("LIVE OUTPUT");
+  const jobStatus = logsDialog.getByTestId("scan-job-status");
+  await expect(jobStatus).toBeVisible();
+  await expect(jobStatus).toHaveClass(/cc-scan-job-logs-job-status/);
+  await expect(jobStatus).toContainText(/En file|En cours|Terminé|Échec|Annulé/);
+  await expect(logsDialog.getByTestId("scan-job-logs-connection")).toContainText(
+    /Flux en direct|Flux terminé|Connexion au flux|Reconnexion du flux/,
+  );
   await expect(logsDialog).toContainText("Analyse serveur ajoutée à la file.");
   await expect(logsDialog).not.toContainText(/lecture seule/i);
   await expect(logsDialog.getByTestId("scan-job-log-entry").first()).toContainText("INFO");

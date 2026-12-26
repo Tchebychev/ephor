@@ -206,6 +206,9 @@ export function ProjectScanJobsPanel({
 
   const jobs: ScanJobResponse[] = jobsQuery.data ?? [];
   const activeCount = jobs.filter((j) => j.status === "queued" || j.status === "running").length;
+  const jobForOpenLogs = jobWithOpenLogs
+    ? jobs.find((job) => job.id === jobWithOpenLogs.id) ?? jobWithOpenLogs
+    : null;
 
   return (
     <section
@@ -619,12 +622,12 @@ export function ProjectScanJobsPanel({
           if (jobToCancel) cancelMutation.mutate(jobToCancel.id);
         }}
       />
-      {jobWithOpenLogs && (
+      {jobForOpenLogs && (
         <ScanJobLogsDialog
-          key={`${organization.id}/${project.id}/${jobWithOpenLogs.id}`}
+          key={`${organization.id}/${project.id}/${jobForOpenLogs.id}`}
           organizationSlug={organization.slug}
           projectSlug={project.slug}
-          job={jobWithOpenLogs}
+          job={jobForOpenLogs}
           onClose={() => setJobWithOpenLogs(null)}
         />
       )}
