@@ -215,7 +215,7 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await expect(logsDialog).toBeVisible();
   await expect(logsDialog).toHaveClass(/cc-scan-job-logs-drawer/);
   await expect(logsDialog.getByTestId("scan-job-logs-compact-stream")).toBeVisible();
-  await expect(logsDialog).toContainText("LIVE OUTPUT");
+  await expect(logsDialog).not.toContainText("LIVE OUTPUT");
   const jobStatus = logsDialog.getByTestId("scan-job-status");
   await expect(jobStatus).toBeVisible();
   await expect(jobStatus).toHaveClass(/cc-scan-job-logs-job-status/);

@@ -1433,14 +1433,6 @@ label.cc-wizard-field > span:first-child,
   min-width: 0;
 }
 
-.cc-scan-job-logs-eyebrow {
-  margin: 0 0 0.4rem;
-  color: var(--scan-terminal-muted);
-  font-size: 0.625rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-}
-
 .cc-scan-job-logs-compact-title h2 {
   margin: 0;
   color: var(--scan-terminal-text);

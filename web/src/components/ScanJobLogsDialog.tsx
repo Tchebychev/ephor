@@ -116,7 +116,6 @@ export function ScanJobLogsDialog({
       >
         <header className="cc-scan-job-logs-compact-header">
           <div className="cc-scan-job-logs-compact-title">
-            <p className="cc-scan-job-logs-eyebrow">LIVE OUTPUT</p>
             <h2 id={titleId}>ScanJob · {gitReferenceLabel(job.git_ref)}</h2>
           </div>
           <span
