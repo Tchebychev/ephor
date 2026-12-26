@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type UIEvent } from "react";
-import { X } from "lucide-react";
+import { Loader2, X } from "lucide-react";
 
 import type { ScanJobResponse, ScanJobStatus } from "../types/domain";
 import { formatTimestamp, gitReferenceLabel } from "../types/domain";
@@ -86,7 +86,7 @@ export function ScanJobLogsDialog({
     if (shouldFollowLogsRef.current && logListRef.current) {
       logListRef.current.scrollTop = logListRef.current.scrollHeight;
     }
-  }, [entries]);
+  }, [entries, effectiveStatus]);
 
   const handleLogScroll = (event: UIEvent<HTMLDivElement>) => {
     const element = event.currentTarget;
@@ -179,9 +179,30 @@ export function ScanJobLogsDialog({
           })}
           {entries.length === 0 && streamState.kind !== "error" && (
             <p className="cc-scan-job-logs-empty">
-              Aucun log conservé pour cette analyse (rétention expirée ou analyse antérieure à cette
-              fonctionnalité).
+              {effectiveStatus === "queued" || effectiveStatus === "running"
+                ? "En attente du premier événement…"
+                : "Aucun log conservé pour cette analyse (rétention expirée ou analyse antérieure à cette fonctionnalité)."}
             </p>
+          )}
+          {effectiveStatus === "running" && (
+            <div
+              className="cc-scan-job-logs-progress"
+              role="status"
+              aria-live="polite"
+              aria-label="ScanJob en cours"
+              data-testid="scan-job-progress-line"
+            >
+              <span className="cc-scan-job-logs-progress-prompt" aria-hidden="true">
+                &gt;
+              </span>
+              <Loader2
+                className="cc-scan-job-logs-progress-spinner"
+                size={12}
+                aria-hidden="true"
+              />
+              <span>Analyse en cours</span>
+              <span className="cc-scan-job-logs-progress-cursor" aria-hidden="true" />
+            </div>
           )}
         </div>
 

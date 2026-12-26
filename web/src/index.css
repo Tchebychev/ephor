@@ -1595,6 +1595,56 @@ label.cc-wizard-field > span:first-child,
   }
 }
 
+.cc-scan-job-logs-progress {
+  display: flex;
+  min-width: 0;
+  min-height: 2rem;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.45rem 0;
+  border-top: 1px dashed rgba(148, 163, 184, 0.18);
+  color: var(--scan-terminal-green);
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.6875rem;
+}
+
+.cc-scan-job-logs-progress-prompt {
+  flex: none;
+  font-weight: 700;
+}
+
+.cc-scan-job-logs-progress-spinner {
+  flex: none;
+  animation: cc-scan-job-progress-spin 1s linear infinite;
+}
+
+.cc-scan-job-logs-progress-cursor {
+  width: 0.4rem;
+  height: 0.85rem;
+  flex: none;
+  background: currentColor;
+  animation: cc-scan-job-progress-cursor 0.9s steps(2, end) infinite;
+}
+
+@keyframes cc-scan-job-progress-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes cc-scan-job-progress-cursor {
+  50% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cc-scan-job-logs-progress-spinner,
+  .cc-scan-job-logs-progress-cursor {
+    animation: none;
+  }
+}
+
 .cc-wizard-advanced,
 .cc-wizard-mappings {
   padding: 0.75rem;

@@ -210,6 +210,27 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await expect(manualJobRow).toBeVisible();
   const openLogsButton = page.getByTestId(`scan-job-logs-${manualJob.id}`);
   await expect(openLogsButton).toBeVisible();
+  let visibleJobStatus: "running" | "succeeded" = "running";
+  const scanJobsListRoute = /\/projects\/payments-api-2\/scan-jobs(?:\?.*)?$/;
+  await page.route(scanJobsListRoute, async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+
+    const response = await route.fetch();
+    const scanJobs = (await response.json()) as Array<{ id: string; status: string }>;
+    await route.fulfill({
+      response,
+      json: scanJobs.map((scanJob) =>
+        scanJob.id === manualJob.id ? { ...scanJob, status: visibleJobStatus } : scanJob,
+      ),
+    });
+  });
+  const refreshJobsButton = page.getByRole("button", { name: "Actualiser" });
+  await expect(refreshJobsButton).toBeEnabled();
+  await refreshJobsButton.click();
+  await expect(manualJobRow).toContainText("En cours");
   await openLogsButton.click();
   const logsDialog = page.getByTestId("scan-job-logs-dialog");
   await expect(logsDialog).toBeVisible();
@@ -219,7 +240,10 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   const jobStatus = logsDialog.getByTestId("scan-job-status");
   await expect(jobStatus).toBeVisible();
   await expect(jobStatus).toHaveClass(/cc-scan-job-logs-job-status/);
-  await expect(jobStatus).toContainText(/En file|En cours|Terminé|Échec|Annulé/);
+  await expect(jobStatus).toContainText("En cours");
+  const progressLine = logsDialog.getByTestId("scan-job-progress-line");
+  await expect(progressLine).toBeVisible();
+  await expect(progressLine).toContainText("Analyse en cours");
   await expect(logsDialog.getByTestId("scan-job-logs-connection")).toContainText(
     /Flux en direct|Flux terminé|Connexion au flux|Reconnexion du flux/,
   );
@@ -235,9 +259,13 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   });
   expect(drawerFits).toBe(true);
   await page.setViewportSize({ width: 1440, height: 900 });
+  visibleJobStatus = "succeeded";
+  await expect(jobStatus).toContainText("Terminé");
+  await expect(progressLine).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(logsDialog).toBeHidden();
   await expect(openLogsButton).toBeFocused();
+  await page.unroute(scanJobsListRoute);
 
   await gitReferencesSection.click();
   await expect(page.getByTestId("git-reference-inventory-table")).toBeVisible();
