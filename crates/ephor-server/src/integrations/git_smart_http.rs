@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
 use reqwest::StatusCode;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
@@ -19,10 +20,32 @@ const MAX_REFERENCES: usize = 10_000;
 /// Discovered default branch and scannable remote references.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitSmartHttpInventory {
+    /// Git wire protocol used by the provider for this inventory.
+    pub protocol: GitSmartHttpProtocol,
     /// Symbolic HEAD target, if the remote advertises it.
     pub default_branch: Option<String>,
     /// Branches and tags only; pull/merge request refs are excluded.
     pub references: Vec<RemoteGitReference>,
+}
+
+/// Git Smart HTTP protocol that produced a reference inventory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitSmartHttpProtocol {
+    /// Protocol v0 advertisement.
+    V0,
+    /// Protocol v2 `ls-refs`.
+    V2,
+}
+
+impl GitSmartHttpProtocol {
+    /// Stable source label persisted with public reference inventories.
+    pub const fn source_mode(self) -> &'static str {
+        match self {
+            Self::V0 => "git_smart_http_v0",
+            Self::V2 => "git_smart_http_v2",
+        }
+    }
 }
 
 /// Failure while discovering references from a public Git Smart HTTP remote.
@@ -371,7 +394,7 @@ fn pkt_line(payload: &str) -> Vec<u8> {
 
 fn parse_v2_refs(body: &[u8]) -> Result<GitSmartHttpInventory, GitSmartHttpError> {
     let packets = parse_packets(body)?;
-    parse_ref_records(&packets, 0)
+    parse_ref_records(&packets, 0, GitSmartHttpProtocol::V2)
 }
 
 fn parse_v0_advertisement(body: &[u8]) -> Result<GitSmartHttpInventory, GitSmartHttpError> {
@@ -386,12 +409,13 @@ fn parse_v0_advertisement(body: &[u8]) -> Result<GitSmartHttpInventory, GitSmart
             start += 1;
         }
     }
-    parse_ref_records(&packets, start)
+    parse_ref_records(&packets, start, GitSmartHttpProtocol::V0)
 }
 
 fn parse_ref_records(
     packets: &[Packet<'_>],
     start: usize,
+    protocol: GitSmartHttpProtocol,
 ) -> Result<GitSmartHttpInventory, GitSmartHttpError> {
     if !matches!(packets.last(), Some(Packet::Flush)) {
         return Err(GitSmartHttpError::InvalidResponse);
@@ -501,6 +525,7 @@ fn parse_ref_records(
     });
 
     Ok(GitSmartHttpInventory {
+        protocol,
         default_branch,
         references,
     })

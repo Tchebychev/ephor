@@ -1,6 +1,7 @@
 //! External SCM and platform integrations for `ephor-server` (`GitHub`, `GitLab`, etc.).
 
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 
 use crate::git_refs::GitRefKind;
 
@@ -11,7 +12,7 @@ pub mod public_scm;
 pub mod rate_limit;
 
 /// A branch or tag returned by a connected SCM provider.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteGitReference {
     /// Short branch or tag name.
     pub name: String,

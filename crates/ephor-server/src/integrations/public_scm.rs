@@ -7,7 +7,9 @@ use thiserror::Error;
 use url::Url;
 
 use crate::git_refs::{GitRefKind, GitReference};
-use crate::integrations::git_smart_http::{GitSmartHttpClient, GitSmartHttpError};
+use crate::integrations::git_smart_http::{
+    GitSmartHttpClient, GitSmartHttpError, GitSmartHttpInventory, GitSmartHttpProtocol,
+};
 use crate::integrations::github::client::GITHUB_API_VERSION;
 use crate::integrations::rate_limit::{
     is_rate_limited_response, parse_rate_limit_headers, RateLimitHeaders,
@@ -516,6 +518,8 @@ pub struct PublicRepositoryProbe {
     pub external_repo_id: String,
     /// Branches and tags reachable over anonymous Git Smart HTTP.
     pub references: Vec<RemoteGitReference>,
+    /// Git protocol used to discover references.
+    pub git_protocol: GitSmartHttpProtocol,
     /// Default branch when confirmed by provider metadata or the Git `HEAD` symref.
     pub default_branch: Option<String>,
     /// Provider quota headers from the metadata check.
@@ -540,6 +544,17 @@ pub async fn probe_public_repository(
             return Err(PublicScmApiError::InvalidResponse.into());
         }
     };
+    Ok(assemble_public_repository_probe(
+        repository, inventory, metadata,
+    ))
+}
+
+/// Combines independently rate-limited Git references and provider metadata into one probe result.
+pub fn assemble_public_repository_probe(
+    repository: &PublicRepositoryUrl,
+    inventory: GitSmartHttpInventory,
+    metadata: PublicRepositoryMetadata,
+) -> PublicRepositoryProbe {
     let branch_exists = |name: &str| {
         inventory
             .references
@@ -559,7 +574,7 @@ pub async fn probe_public_repository(
                 .map(str::to_string)
         });
 
-    Ok(PublicRepositoryProbe {
+    PublicRepositoryProbe {
         provider: repository.provider,
         host: repository.host,
         web_url: repository.web_url.clone(),
@@ -567,11 +582,12 @@ pub async fn probe_public_repository(
         repo_full_name: metadata.repo_full_name,
         external_repo_id: metadata.external_repo_id,
         references: inventory.references,
+        git_protocol: inventory.protocol,
         default_branch,
         rate_limit: metadata.rate_limit,
         etag: metadata.etag,
         last_modified: metadata.last_modified,
-    })
+    }
 }
 
 fn validate_default_branch(branch: Option<&str>) -> Result<(), PublicScmApiError> {

@@ -173,6 +173,10 @@ async fn protocol_v2_lists_only_branches_and_tags_and_resolves_head_symref() {
 
     let inventory = test_client().list_references(&clone_url).await.unwrap();
 
+    assert_eq!(
+        inventory.protocol,
+        ephor_server::integrations::git_smart_http::GitSmartHttpProtocol::V2
+    );
     assert_eq!(inventory.default_branch.as_deref(), Some("main"));
     assert_eq!(inventory.references.len(), 3);
     assert!(inventory
@@ -194,6 +198,10 @@ async fn protocol_v0_fallback_filters_pull_refs_and_peeled_tags() {
 
     let inventory = test_client().list_references(&clone_url).await.unwrap();
 
+    assert_eq!(
+        inventory.protocol,
+        ephor_server::integrations::git_smart_http::GitSmartHttpProtocol::V0
+    );
     assert_eq!(inventory.default_branch.as_deref(), Some("main"));
     assert_eq!(inventory.references.len(), 3);
     assert_eq!(requests.lock().unwrap().len(), 1);
