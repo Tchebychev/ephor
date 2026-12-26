@@ -430,14 +430,7 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
 
   await page.getByTestId("project-scan-jobs-tab").click();
   await expect(manualJobRow).toContainText("Réussi");
-  const viewAlertsButton = manualJobRow.getByRole("button", { name: "Voir les alertes" });
-  await expect(viewAlertsButton).toBeVisible();
-  await viewAlertsButton.click();
-
-  await expect(page.getByTestId("project-view-alerts")).toHaveAttribute("aria-pressed", "true");
-  const alertsUrl = new URL(page.url());
-  expect(alertsUrl.searchParams.get("section")).toBeNull();
-  expect(alertsUrl.searchParams.get("ref")).toBe("refs/tags/v1.0.0");
-  await expect(page.getByTestId("workbench-filters-section")).toBeVisible();
+  await expect(manualJobRow.getByRole("button", { name: "Voir les alertes" })).toHaveCount(0);
+  await expect(manualJobRow).toContainText("sast, secrets");
   await page.unroute(scanJobsListRoute);
 });
