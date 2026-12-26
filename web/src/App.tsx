@@ -75,6 +75,12 @@ function buildWorkbenchSearch(state: DeepLinkState): string {
     params.set("section", state.projectView);
   }
   if (state.alertId) params.set("alert", state.alertId);
+  if (import.meta.env.DEV) {
+    const variant = new URLSearchParams(window.location.search).get("variant");
+    if (variant === "a" || variant === "b" || variant === "c") {
+      params.set("variant", variant);
+    }
+  }
   const qs = params.toString();
   return qs ? `?${qs}` : "";
 }

@@ -23,6 +23,11 @@ import { ProjectDependenciesPanel } from "../components/ProjectDependenciesPanel
 import { ProjectGitReferencesInventory } from "../components/ProjectGitReferencesInventory";
 import { ProjectScanJobsPanel } from "../components/ProjectScanJobsPanel";
 import { ProjectViewNavigation } from "../components/ProjectViewNavigation";
+import {
+  DependencyVulnerabilityPrototypeSwitcher,
+  readDependencyPrototypeVariant,
+  type DependencyPrototypeVariant,
+} from "../components/DependencyVulnerabilityPrototypeSwitcher";
 
 export interface WorkbenchPageProps {
   me: AuthMeResponse;
@@ -117,6 +122,8 @@ export function WorkbenchPage({
   const [pillar, setPillar] = useState<AlertPillar | "all">("all");
   const [severity, setSeverity] = useState<QualityGateSeverity | "all">("all");
   const [search, setSearch] = useState("");
+  const [dependencyPrototypeVariant, setDependencyPrototypeVariant] =
+    useState<DependencyPrototypeVariant | null>(readDependencyPrototypeVariant);
   const [filtersOpen, setFiltersOpen] = useState(
     () => !window.matchMedia("(max-width: 640px)").matches,
   );
@@ -216,6 +223,22 @@ export function WorkbenchPage({
     projectView === "server-scans" && selectedProject !== null && scopeMode === "global";
   const showGitReferences =
     projectView === "git-references" && selectedProject !== null && scopeMode === "global";
+  const showAlertInspector =
+    Boolean(selectedAlertId) &&
+    !(showDependencies && dependencyPrototypeVariant !== null && dependencyPrototypeVariant !== "a");
+
+  function changeDependencyPrototypeVariant(variant: DependencyPrototypeVariant) {
+    const url = new URL(window.location.href);
+    url.searchParams.set("variant", variant);
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${url.pathname}${url.search}${url.hash}`,
+    );
+    setDependencyPrototypeVariant(variant);
+    if (variant !== "a" && selectedAlertId) onSelectAlert(null);
+  }
+
   useEffect(() => {
     // The dependency tree may open an alert that the current list filters hide.
     if (showDependencies || showServerScans || showGitReferences) return;
@@ -288,7 +311,7 @@ export function WorkbenchPage({
 
   return (
     <div
-      className={selectedAlertId ? "cc-shell cc-shell-with-inspector" : "cc-shell"}
+      className={showAlertInspector ? "cc-shell cc-shell-with-inspector" : "cc-shell"}
       data-testid="command-center-workbench"
     >
       {/* Zone 1: Fixed Left Rail */}
@@ -466,6 +489,7 @@ export function WorkbenchPage({
                 organization={selectedOrg}
                 project={activeProjectObj}
                 gitRef={scopedRef}
+                prototypeVariant={dependencyPrototypeVariant}
                 onOpenAlert={onSelectAlert}
               />
             ) : showGitReferences && activeProjectObj ? (
@@ -683,12 +707,18 @@ export function WorkbenchPage({
         </div>
       </main>
 
-      {selectedAlertId && (
+      {showAlertInspector && selectedAlertId && (
         <AlertInspector
           me={me}
           organization={selectedOrg}
           alertId={selectedAlertId}
           onClose={closeInspector}
+        />
+      )}
+      {showDependencies && dependencyPrototypeVariant && (
+        <DependencyVulnerabilityPrototypeSwitcher
+          variant={dependencyPrototypeVariant}
+          onChange={changeDependencyPrototypeVariant}
         />
       )}
     </div>

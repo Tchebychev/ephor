@@ -22,12 +22,15 @@ import type {
 } from "../types/domain";
 import { formatTimestamp, gitReferenceLabel } from "../types/domain";
 import { ancestorsOf, indexGraph, pathsFromDirect, visibleRows, type TreeRow } from "../utils/dependencyTree";
+import { DependencyVulnerabilityLayoutsPrototype } from "./DependencyVulnerabilityLayoutsPrototype";
 import { SeverityBadge } from "./Badges";
+import type { DependencyPrototypeVariant } from "./DependencyVulnerabilityPrototypeSwitcher";
 
 interface ProjectDependenciesPanelProps {
   organization: Organization;
   project: ProjectResponse;
   gitRef: string | null;
+  prototypeVariant: DependencyPrototypeVariant | null;
   onOpenAlert: (alertId: string) => void;
 }
 
@@ -82,6 +85,7 @@ export function ProjectDependenciesPanel({
   organization,
   project,
   gitRef,
+  prototypeVariant,
   onOpenAlert,
 }: ProjectDependenciesPanelProps) {
   const query = useQuery({
@@ -179,7 +183,9 @@ export function ProjectDependenciesPanel({
       const vulnerability = mostSevereVulnerability(
         vulnerabilities.get(`${row.graph}:${row.pkg}`) ?? [],
       );
-      if (vulnerability) onOpenAlert(vulnerability.alert_id);
+      if (vulnerability && (prototypeVariant === null || prototypeVariant === "a")) {
+        onOpenAlert(vulnerability.alert_id);
+      }
     }
   }
 
@@ -255,9 +261,27 @@ export function ProjectDependenciesPanel({
   const vulnerableCount = vulnerabilities.size;
   const unlocated = data.vulnerabilities.filter((v) => v.graph == null).length;
   const messages = graphs.map(completenessMessage).filter((m): m is string => m !== null);
+  const selectedGraph = selected ? graphs[selected.graph] : null;
+  const selectedPackage =
+    selectedGraph && selected ? selectedGraph.packages[selected.pkg] : null;
+  const selectedDetails =
+    selected && selectedGraph && selectedPackage
+      ? {
+          graph: selectedGraph,
+          pkg: selected.pkg,
+          paths: pathsFromDirect(indexes[selected.graph], selected.pkg),
+          isDirect: indexes[selected.graph].direct.has(selected.pkg),
+          vulnerabilities: vulnerabilities.get(`${selected.graph}:${selected.pkg}`) ?? [],
+        }
+      : null;
+  const showFocusedPrototype = prototypeVariant === "c" && selectedDetails !== null;
 
   return (
-    <section className="cc-dep-panel" aria-label="Dépendances" data-testid="dependencies-panel">
+    <section
+      className={prototypeVariant ? "cc-dep-panel cc-dep-prototype-active" : "cc-dep-panel"}
+      aria-label="Dépendances"
+      data-testid="dependencies-panel"
+    >
       <div className="cc-dep-toolbar">
         <input
           type="search"
@@ -295,12 +319,15 @@ export function ProjectDependenciesPanel({
           )}
         </div>
       )}
-      {rows.length === 0 && (
+      {rows.length === 0 && !showFocusedPrototype && (
         <div className="cc-dep-state" role="status">
           <div className="cc-admin-empty-state">Aucun paquet ne correspond à ce filtre.</div>
         </div>
       )}
-      <div ref={scrollRef} className="cc-dep-scroll">
+      <div
+        ref={scrollRef}
+        className={showFocusedPrototype ? "cc-dep-scroll cc-dep-prototype-tree-hidden" : "cc-dep-scroll"}
+      >
         <div
           role="tree"
           aria-label="Arbre des dépendances"
@@ -309,7 +336,8 @@ export function ProjectDependenciesPanel({
           {virtualizer.getVirtualItems().map((item) => {
             const row = rows[item.index];
             const pkg = row.pkg === null ? null : graphs[row.graph].packages[row.pkg];
-            const found = row.pkg === null ? [] : (vulnerabilities.get(`${row.graph}:${row.pkg}`) ?? []);
+            const found =
+              row.pkg === null ? [] : (vulnerabilities.get(`${row.graph}:${row.pkg}`) ?? []);
             const worst = mostSevereVulnerability(found);
             const isSelected = selected?.graph === row.graph && selected.pkg === row.pkg;
             return (
@@ -393,16 +421,22 @@ export function ProjectDependenciesPanel({
           })}
         </div>
       </div>
-      {selected && graphs[selected.graph]?.packages[selected.pkg] && (
-        <PackageDetails
-          graph={graphs[selected.graph]}
-          pkg={selected.pkg}
-          paths={pathsFromDirect(indexes[selected.graph], selected.pkg)}
-          isDirect={indexes[selected.graph].direct.has(selected.pkg)}
-          vulnerabilities={vulnerabilities.get(`${selected.graph}:${selected.pkg}`) ?? []}
-          onOpenAlert={onOpenAlert}
-          onClose={() => setSelected(null)}
-        />
+      {selectedDetails && (
+        prototypeVariant ? (
+          <DependencyVulnerabilityLayoutsPrototype
+            key={`${selectedDetails.graph.manifest}:${selectedDetails.pkg}:${prototypeVariant}`}
+            variant={prototypeVariant}
+            {...selectedDetails}
+            onOpenAlert={onOpenAlert}
+            onClose={() => setSelected(null)}
+          />
+        ) : (
+          <PackageDetails
+            {...selectedDetails}
+            onOpenAlert={onOpenAlert}
+            onClose={() => setSelected(null)}
+          />
+        )
       )}
     </section>
   );
