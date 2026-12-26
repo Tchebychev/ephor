@@ -6,6 +6,7 @@ use crate::git_refs::GitRefKind;
 
 pub mod github;
 pub mod gitlab;
+pub mod rate_limit;
 
 /// A branch or tag returned by a connected SCM provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
