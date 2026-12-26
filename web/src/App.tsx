@@ -77,7 +77,13 @@ function buildWorkbenchSearch(state: DeepLinkState): string {
   if (state.alertId) params.set("alert", state.alertId);
   if (import.meta.env.DEV) {
     const variant = new URLSearchParams(window.location.search).get("variant");
-    if (variant === "a" || variant === "b" || variant === "c" || variant === "d") {
+    if (
+      variant === "a" ||
+      variant === "b" ||
+      variant === "c" ||
+      variant === "d" ||
+      variant === "e"
+    ) {
       params.set("variant", variant);
     }
   }
