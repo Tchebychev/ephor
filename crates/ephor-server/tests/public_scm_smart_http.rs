@@ -14,6 +14,8 @@ enum MockMode {
     V2,
     V0,
     RateLimited,
+    Redirect,
+    Oversized,
 }
 
 #[derive(Clone)]
@@ -45,6 +47,16 @@ async fn mock_git_http(State(state): State<MockState>, request: Request<Body>) -
                 .insert("retry-after", HeaderValue::from_static("45"));
             response
         }
+        (MockMode::Redirect, Method::GET) => {
+            let mut response = Response::new(Body::empty());
+            *response.status_mut() = StatusCode::MOVED_PERMANENTLY;
+            response.headers_mut().insert(
+                "location",
+                HeaderValue::from_static("https://example.com/repo.git"),
+            );
+            response
+        }
+        (MockMode::Oversized, Method::GET) => git_response(vec![b'x'; 16 * 1024 * 1024 + 1]),
         (MockMode::V2, Method::GET) => {
             assert_eq!(
                 headers
@@ -200,6 +212,27 @@ async fn git_http_rate_limit_preserves_retry_after() {
             retry_after_secs: Some(45)
         }
     ));
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn redirects_are_rejected_without_following_them() {
+    let (clone_url, requests, server) = start_mock(MockMode::Redirect).await;
+
+    let error = test_client().list_references(&clone_url).await.unwrap_err();
+    assert_eq!(error, GitSmartHttpError::Redirect);
+    assert_eq!(requests.lock().unwrap().len(), 1);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn response_body_is_bounded_even_when_content_length_is_not_trusted() {
+    let (clone_url, _requests, server) = start_mock(MockMode::Oversized).await;
+
+    let error = test_client().list_references(&clone_url).await.unwrap_err();
+    assert_eq!(error, GitSmartHttpError::ResponseTooLarge);
 
     server.abort();
 }
