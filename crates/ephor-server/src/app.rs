@@ -252,6 +252,10 @@ fn scan_jobs_router() -> Router<AppState> {
             get(routes::scan_jobs::get_scan_job),
         )
         .route(
+            "/api/v1/organizations/{org}/projects/{project}/scan-jobs/{job_id}/logs",
+            get(routes::scan_job_logs::stream_scan_job_logs),
+        )
+        .route(
             "/api/v1/organizations/{org}/projects/{project}/scan-jobs/{job_id}/cancel",
             post(routes::scan_jobs::cancel_scan_job),
         )

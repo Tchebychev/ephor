@@ -30,8 +30,8 @@ impl ScanJobLogLevel {
 /// Public representation of one structured `ScanJob` execution log entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ScanJobLogResponse {
-    /// Monotonic event identifier used to resume the live stream.
-    pub id: i64,
+    /// Per-ScanJob cursor used to resume the live stream.
+    pub id: String,
     /// UTC timestamp when the entry was persisted.
     pub created_at: DateTime<Utc>,
     /// Entry severity.
@@ -63,7 +63,7 @@ impl TryFrom<ScanJobLogRow> for ScanJobLogResponse {
             }
         };
         Ok(Self {
-            id: row.id,
+            id: row.id.to_string(),
             created_at: row.created_at,
             level,
             message: row.message,
@@ -143,9 +143,14 @@ pub async fn list_scan_job_logs_after(
     limit: i64,
 ) -> Result<Vec<ScanJobLogResponse>, sqlx::Error> {
     let rows: Vec<ScanJobLogRow> = sqlx::query_as(
-        "SELECT id, created_at, level, message
-         FROM scan_job_logs
-         WHERE scan_job_id = $1 AND id > $2
+        "WITH ordered_logs AS (
+            SELECT row_number() OVER (ORDER BY id) AS id, created_at, level, message
+            FROM scan_job_logs
+            WHERE scan_job_id = $1
+         )
+         SELECT id, created_at, level, message
+         FROM ordered_logs
+         WHERE id > $2
          ORDER BY id ASC
          LIMIT $3",
     )
@@ -157,6 +162,19 @@ pub async fn list_scan_job_logs_after(
     rows.into_iter().map(ScanJobLogResponse::try_from).collect()
 }
 
+/// Returns the current status while keeping the log stream scoped to the owning project.
+pub async fn scan_job_status(
+    pool: &PgPool,
+    project_id: Uuid,
+    scan_job_id: Uuid,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT status FROM scan_jobs WHERE id = $1 AND project_id = $2")
+        .bind(scan_job_id)
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::sanitize_message;
@@ -165,6 +183,6 @@ mod tests {
     fn scan_job_log_message_is_one_line_and_bounded() {
         assert_eq!(sanitize_message("phase\r\nnext"), "phase  next");
         assert_eq!(sanitize_message(&"x".repeat(2050)).len(), 2048);
-        assert!(sanitize_message(" \n\t ").is_empty());
+        assert_eq!(sanitize_message(" \n\t "), "");
     }
 }
