@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0](https://github.com/Tchebychev/ephor/compare/0.3.0...0.4.0) - 2026-12-26
+
+### Added
+
+- *(deps)* add the recursive dependency tree of projects ([#106](https://github.com/Tchebychev/ephor/pull/106))
+- *(server)* implement ephor Server AppSec web platform ([#65](https://github.com/Tchebychev/ephor/pull/65))
+
 ### Added
 
 - *(security gates)* support nested `AND`/`OR` condition groups in one policy
