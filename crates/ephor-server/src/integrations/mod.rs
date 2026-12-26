@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 
 use crate::git_refs::GitRefKind;
 
+pub mod git_smart_http;
 pub mod github;
 pub mod gitlab;
 pub mod rate_limit;
