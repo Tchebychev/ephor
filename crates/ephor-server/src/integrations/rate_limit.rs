@@ -10,6 +10,12 @@ use crate::error::{ServerError, ServerResult};
 const DEFAULT_RETRY_DELAY_SECS: u64 = 60;
 const MAX_EXPONENTIAL_BACKOFF_SECS: u64 = 60 * 60;
 const MAX_PROVIDER_RETRY_SECS: u64 = 7 * 24 * 60 * 60;
+/// Conservative pacing for anonymous API calls under the documented 60/hour provider limit.
+pub const ANONYMOUS_API_MIN_INTERVAL_SECS: u64 = 72;
+/// Authenticated API pacing stays below GitLab Free's 100/minute burst ceiling.
+pub const AUTHENTICATED_API_MIN_INTERVAL_SECS: u64 = 1;
+/// Avoid bursts against public Git HTTP endpoints even when API quotas do not apply.
+pub const PUBLIC_GIT_MIN_INTERVAL_SECS: u64 = 1;
 
 /// Rate-limit state exposed by GitHub REST/GraphQL and GitLab API responses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -264,6 +270,71 @@ pub async fn host_cooldown_until(
     .fetch_optional(pool)
     .await?;
     Ok(cooldown_until)
+}
+
+/// Reserves one provider request slot. `Ok(Some(time))` means the caller must wait until `time`.
+pub async fn reserve_host_request(
+    pool: &PgPool,
+    key: HostRateLimitKey,
+    min_interval_secs: u64,
+) -> ServerResult<Option<DateTime<Utc>>> {
+    if !(1..=86_400).contains(&min_interval_secs) {
+        return Err(ServerError::Config(
+            "provider request interval must be between 1 second and 86400 seconds".to_string(),
+        ));
+    }
+    let interval_secs = i64::try_from(min_interval_secs).map_err(|_| {
+        ServerError::Config("provider request interval is out of range".to_string())
+    })?;
+    let (host, auth_scope, channel) = key.parts()?;
+    let mut tx = pool.begin().await?;
+    lock_rate_limit_bucket(&mut tx, key).await?;
+    let state: Option<HostRequestState> = sqlx::query_as(
+        "SELECT cooldown_until, next_request_at,
+                rate_limit_remaining, rate_limit_reset_at
+         FROM outbound_host_rate_limits
+         WHERE host = $1 AND auth_scope = $2 AND channel = $3",
+    )
+    .bind(host)
+    .bind(&auth_scope)
+    .bind(channel)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let now = Utc::now();
+
+    if let Some(state) = state {
+        let provider_reset = if state.rate_limit_remaining == Some(0) {
+            state.rate_limit_reset_at.filter(|reset| *reset > now)
+        } else {
+            None
+        };
+        let retry_at = [state.cooldown_until, state.next_request_at, provider_reset]
+            .into_iter()
+            .flatten()
+            .filter(|time| *time > now)
+            .max();
+        if retry_at.is_some() {
+            tx.rollback().await?;
+            return Ok(retry_at);
+        }
+    }
+
+    sqlx::query(
+        "INSERT INTO outbound_host_rate_limits
+            (host, auth_scope, channel, next_request_at)
+         VALUES ($1, $2, $3, now() + ($4::bigint * interval '1 second'))
+         ON CONFLICT (host, auth_scope, channel) DO UPDATE SET
+            next_request_at = EXCLUDED.next_request_at,
+            updated_at = now()",
+    )
+    .bind(host)
+    .bind(auth_scope)
+    .bind(channel)
+    .bind(interval_secs)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(None)
 }
 
 /// Records successful provider quota headers without clearing an unexpired cooldown.
@@ -522,4 +593,12 @@ async fn lock_rate_limit_bucket(
         .execute(&mut **tx)
         .await?;
     Ok(())
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct HostRequestState {
+    cooldown_until: Option<DateTime<Utc>>,
+    next_request_at: Option<DateTime<Utc>>,
+    rate_limit_remaining: Option<i64>,
+    rate_limit_reset_at: Option<DateTime<Utc>>,
 }

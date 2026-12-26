@@ -33,6 +33,22 @@ fn public_scm_identity_and_lease_migration_is_registered() {
     );
 }
 
+#[test]
+fn public_scm_request_budget_migration_is_registered() {
+    let migrations = MIGRATOR
+        .iter()
+        .map(|migration| (migration.version, migration.description.as_ref()))
+        .collect::<Vec<_>>();
+    assert!(
+        migrations
+            .iter()
+            .any(|(version, description)| {
+                *version == 32 && *description == "public scm request budget and probe inventory"
+            }),
+        "expected public SCM request budget migration 0032 to be embedded; discovered {migrations:?}"
+    );
+}
+
 #[tokio::test]
 async fn concurrent_migrations_succeed_idempotently_via_advisory_lock() {
     let Some(db) = TestDb::connect_or_skip().await else {

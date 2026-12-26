@@ -2,8 +2,8 @@ use chrono::{DateTime, Utc};
 use ephor_server::integrations::rate_limit::{
     host_cooldown_until, is_rate_limited_response, list_host_rate_limits, parse_rate_limit_headers,
     parse_retry_after, rate_limit_delay_secs, record_host_rate_limit, record_host_success,
-    release_host_lease, renew_host_lease, try_acquire_host_lease, HostRateLimitKey,
-    RateLimitChannel, RateLimitHeaders, RateLimitScope, ScmRateLimitHost,
+    release_host_lease, renew_host_lease, reserve_host_request, try_acquire_host_lease,
+    HostRateLimitKey, RateLimitChannel, RateLimitHeaders, RateLimitScope, ScmRateLimitHost,
 };
 use ephor_server::test_harness::TestDb;
 use http::{HeaderMap, HeaderValue};
@@ -223,4 +223,65 @@ async fn provider_cooldowns_and_leases_are_shared_in_postgres() {
         .is_none());
 
     db.cleanup().await;
+}
+
+#[tokio::test]
+async fn api_request_spacing_is_shared_across_provider_clients() {
+    let Some(db) = TestDb::with_migrations().await else {
+        return;
+    };
+    let pool = db.pool();
+    let key = HostRateLimitKey {
+        host: ScmRateLimitHost::GitHub,
+        scope: RateLimitScope::Anonymous,
+        channel: RateLimitChannel::Api,
+    };
+
+    let (first, second) = tokio::join!(
+        reserve_host_request(pool, key, 72),
+        reserve_host_request(pool, key, 72)
+    );
+    let first = first.expect("reserve first API request");
+    let second = second.expect("reserve concurrent API request");
+    assert_ne!(
+        first.is_some(),
+        second.is_some(),
+        "exactly one concurrent request reserves the shared slot"
+    );
+    let retry_at = first.or(second).expect("one request must wait");
+    assert!(retry_at > Utc::now());
+
+    sqlx::query(
+        "UPDATE outbound_host_rate_limits
+         SET next_request_at = now() - INTERVAL '1 second'
+         WHERE host = 'github.com' AND auth_scope = 'anonymous' AND channel = 'api'",
+    )
+    .execute(pool)
+    .await
+    .expect("expire API request spacing");
+    assert!(reserve_host_request(pool, key, 72)
+        .await
+        .expect("reserve after interval")
+        .is_none());
+
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn api_request_spacing_rejects_unsafe_intervals_without_database_access() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/ephor_test")
+        .expect("construct lazy pool");
+    let key = HostRateLimitKey {
+        host: ScmRateLimitHost::GitHub,
+        scope: RateLimitScope::Anonymous,
+        channel: RateLimitChannel::Api,
+    };
+
+    for interval in [0, 86_401] {
+        assert!(
+            reserve_host_request(&pool, key, interval).await.is_err(),
+            "interval {interval} must be rejected before attempting a database connection"
+        );
+    }
 }
