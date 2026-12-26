@@ -205,6 +205,19 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
     ref_name: "v1.0.0",
     pillars: ["sast", "secrets"],
   });
+  const manualJob = (await triggerResp.json()) as { id: string };
+  const manualJobRow = page.getByTestId(`scan-job-row-${manualJob.id}`);
+  await expect(manualJobRow).toBeVisible();
+  const openLogsButton = page.getByTestId(`scan-job-logs-${manualJob.id}`);
+  await expect(openLogsButton).toBeVisible();
+  await openLogsButton.click();
+  const logsDialog = page.getByTestId("scan-job-logs-dialog");
+  await expect(logsDialog).toBeVisible();
+  await expect(logsDialog).toContainText("Analyse serveur ajoutée à la file.");
+  await expect(logsDialog).toContainText("Lecture seule");
+  await expect(logsDialog.locator("input, textarea, [contenteditable='true']")).toHaveCount(0);
+  await page.getByTestId("scan-job-logs-close").click();
+  await expect(logsDialog).toBeHidden();
 
   await gitReferencesSection.click();
   await expect(page.getByTestId("git-reference-inventory-table")).toBeVisible();

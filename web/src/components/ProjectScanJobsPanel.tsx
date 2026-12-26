@@ -6,12 +6,14 @@ import {
   Loader2,
   Play,
   RefreshCw,
+  Terminal,
   X,
   XCircle,
 } from "lucide-react";
 
 import { api, ApiClientError } from "../api/client";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { ScanJobLogsDialog } from "./ScanJobLogsDialog";
 import { ProjectScanSchedulesSection } from "./ProjectScanSchedulesSection";
 import type {
   AuthMeResponse,
@@ -91,6 +93,7 @@ export function ProjectScanJobsPanel({
   });
   const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [jobToCancel, setJobToCancel] = useState<ScanJobResponse | null>(null);
+  const [jobWithOpenLogs, setJobWithOpenLogs] = useState<ScanJobResponse | null>(null);
 
   const handleTabKeyDown = (
     event: KeyboardEvent<HTMLButtonElement>,
@@ -521,6 +524,17 @@ export function ProjectScanJobsPanel({
                         </td>
                         <td style={{ padding: "6px 8px", fontSize: 11.5 }}>
                           <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            <button
+                              type="button"
+                              className="cc-btn"
+                              data-testid={`scan-job-logs-${job.id}`}
+                              aria-label={`Afficher les logs de l’analyse sur ${gitReferenceLabel(job.git_ref)}`}
+                              onClick={() => setJobWithOpenLogs(job)}
+                              style={{ padding: "2px 7px", fontSize: 11 }}
+                            >
+                              <Terminal size={10} aria-hidden="true" />
+                              Logs
+                            </button>
                             {job.status === "failed" && job.error_message ? (
                               <span style={{ color: "var(--st-open-fg)" }}>{job.error_message}</span>
                             ) : job.status === "succeeded" && onSelectGitRef ? (
@@ -605,6 +619,15 @@ export function ProjectScanJobsPanel({
           if (jobToCancel) cancelMutation.mutate(jobToCancel.id);
         }}
       />
+      {jobWithOpenLogs && (
+        <ScanJobLogsDialog
+          key={`${organization.id}/${project.id}/${jobWithOpenLogs.id}`}
+          organizationSlug={organization.slug}
+          projectSlug={project.slug}
+          job={jobWithOpenLogs}
+          onClose={() => setJobWithOpenLogs(null)}
+        />
+      )}
     </section>
   );
 }
