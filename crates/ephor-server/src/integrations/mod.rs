@@ -7,6 +7,7 @@ use crate::git_refs::GitRefKind;
 pub mod git_smart_http;
 pub mod github;
 pub mod gitlab;
+pub mod public_scm;
 pub mod rate_limit;
 
 /// A branch or tag returned by a connected SCM provider.
