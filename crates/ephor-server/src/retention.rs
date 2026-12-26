@@ -316,24 +316,9 @@ async fn sweep_organization_retention(
         .ephemeral_scan_runs_deleted
         .saturating_add(deleted_scans);
 
-    // 3. Purge logs for completed server-side ScanJobs past the organization's scan retention.
-    let deleted_scan_job_logs = sqlx::query(
-        "DELETE FROM scan_job_logs l
-         USING scan_jobs sj, projects p
-         WHERE l.scan_job_id = sj.id
-           AND sj.project_id = p.id
-           AND p.organization_id = $1
-           AND sj.finished_at IS NOT NULL
-           AND sj.finished_at < now() - ($2::int * INTERVAL '1 day')",
-    )
-    .bind(org.id)
-    .bind(org.ephemeral_scan_retention_days)
-    .execute(&mut **tx)
-    .await?
-    .rows_affected();
-    report.scan_job_logs_deleted = report
-        .scan_job_logs_deleted
-        .saturating_add(deleted_scan_job_logs);
+    report.scan_job_logs_deleted = report.scan_job_logs_deleted.saturating_add(
+        delete_expired_scan_job_logs(tx, org.id, org.ephemeral_scan_retention_days).await?,
+    );
 
     // 3. Purge ONLY confirmed `fixed` alerts past fixed_alert_retention_days.
     // Active alerts (`open`, `suppressed_in_code`, or active triage) are NEVER deleted.
@@ -397,4 +382,26 @@ async fn sweep_organization_retention(
         .saturating_add(deleted_revoked_tokens);
 
     Ok(())
+}
+
+async fn delete_expired_scan_job_logs(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    organization_id: Uuid,
+    retention_days: i32,
+) -> Result<u64, sqlx::Error> {
+    let deleted = sqlx::query(
+        "DELETE FROM scan_job_logs l
+         USING scan_jobs sj, projects p
+         WHERE l.scan_job_id = sj.id
+           AND sj.project_id = p.id
+           AND p.organization_id = $1
+           AND sj.finished_at IS NOT NULL
+           AND sj.finished_at < now() - ($2::int * INTERVAL '1 day')",
+    )
+    .bind(organization_id)
+    .bind(retention_days)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    Ok(deleted)
 }
