@@ -170,6 +170,8 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await expect(gitReferencesSection).toContainText("Références Git");
   await projectSections.getByTestId("project-view-server-scans").click();
   await expect(page.getByTestId("project-scan-jobs-panel")).toBeVisible();
+  await expect(page.getByTestId("trigger-server-scan-btn")).toHaveCount(0);
+  await expect(page.getByTestId("scan-job-submit-btn")).toHaveText("Lancer l’analyse");
 
   const initialRow = page.getByTestId(`scan-job-row-${initJobId}`);
   await expect(initialRow).toBeVisible();
@@ -412,7 +414,8 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
       .getByTestId("project-view-server-scans")
       .click();
     await expect(devPage.getByTestId("project-scan-jobs-panel")).toBeVisible();
-    await expect(devPage.getByTestId("trigger-server-scan-btn")).toBeVisible();
+    await expect(devPage.getByTestId("trigger-server-scan-btn")).toHaveCount(0);
+    await expect(devPage.getByTestId("scan-job-submit-btn")).toHaveText("Lancer l’analyse");
     await devPage.getByTestId("project-scan-schedules-tab").click();
     await expect(devPage.getByTestId(`scan-schedule-row-${sched.id}`)).toBeVisible();
     await expect(devPage.getByTestId("create-scan-schedule-form")).toHaveCount(0);

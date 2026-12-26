@@ -36,7 +36,7 @@ Required scopes and permissions on external providers:
 
 ### Opt-in server-side scanning (`--role scanner`)
 
-By default, `ephor-server` runs in **Push CI** mode with zero repository read permissions and a minimal distroless API image (`packaging/docker/Dockerfile.server`). To enable manual (**Analyser maintenant**), post-import, and 5-field POSIX cron scheduled (**ScanSchedule**, IANA timezones, ≥ 1 hour minimum interval) server-side scans (see [ADR 0008](./adr/0008-opt-in-server-side-scanning.md)):
+By default, `ephor-server` runs in **Push CI** mode with zero repository read permissions and a minimal distroless API image (`packaging/docker/Dockerfile.server`). To enable manual (**Lancer l’analyse**), post-import, and 5-field POSIX cron scheduled (**ScanSchedule**, IANA timezones, ≥ 1 hour minimum interval) server-side scans (see [ADR 0008](./adr/0008-opt-in-server-side-scanning.md)):
 
 1. Deploy the dedicated non-root `ephor-scanner` OCI image (`packaging/docker/Dockerfile.scanner`, bundling `ephor-server`, `git`, `opengrep`, `osv-scanner`, curated rules, and pre-synced offline OSV databases):
    ```bash

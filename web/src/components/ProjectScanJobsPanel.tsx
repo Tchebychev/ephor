@@ -252,23 +252,8 @@ export function ProjectScanJobsPanel({
           )}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          {canTrigger && project.server_scan_eligible ? (
-            <button
-              type="button"
-              className="cc-btn cc-btn-primary"
-              data-testid="trigger-server-scan-btn"
-              disabled={triggerMutation.isPending}
-              onClick={() => {
-                setFeedback(null);
-                triggerMutation.mutate();
-              }}
-              style={{ padding: "4px 10px", fontSize: 12 }}
-            >
-              <Play size={12} />
-              {triggerMutation.isPending ? "Déclenchement…" : "Analyser maintenant"}
-            </button>
-          ) : (
+        {(!canTrigger || !project.server_scan_eligible) && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <span
               data-testid="server-scan-unavailable-hint"
               style={{ fontSize: 11.5, color: "var(--text-muted)" }}
@@ -277,8 +262,8 @@ export function ProjectScanJobsPanel({
                 ? "Lecture seule (rôle Developer requis pour lancer une analyse)"
                 : "Analyse serveur non activée sur ce projet (mode Push CI)"}
             </span>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       <div

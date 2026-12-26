@@ -100,7 +100,7 @@ impl FromStr for ScanJobStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanJobTrigger {
-    /// Manually triggered via API or Web Console ("Analyser maintenant").
+    /// Manually triggered via API or Web Console ("Lancer l’analyse").
     Manual,
     /// Triggered automatically by a periodic cron `ScanSchedule`.
     Schedule,
