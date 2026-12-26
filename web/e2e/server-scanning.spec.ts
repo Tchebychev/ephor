@@ -213,11 +213,15 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await openLogsButton.click();
   const logsDialog = page.getByTestId("scan-job-logs-dialog");
   await expect(logsDialog).toBeVisible();
+  await expect(logsDialog.getByTestId("scan-job-logs-terminal-bar")).toBeVisible();
   await expect(logsDialog).toContainText("Analyse serveur ajoutée à la file.");
   await expect(logsDialog).toContainText("Lecture seule");
+  await expect(logsDialog.getByTestId("scan-job-log-line-number").first()).toHaveText("001");
+  await expect(logsDialog.getByTestId("scan-job-log-level").first()).toContainText("[INFO]");
   await expect(logsDialog.locator("input, textarea, [contenteditable='true']")).toHaveCount(0);
-  await page.getByTestId("scan-job-logs-close").click();
+  await page.keyboard.press("Escape");
   await expect(logsDialog).toBeHidden();
+  await expect(openLogsButton).toBeFocused();
 
   await gitReferencesSection.click();
   await expect(page.getByTestId("git-reference-inventory-table")).toBeVisible();

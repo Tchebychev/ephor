@@ -71,16 +71,16 @@ export function ScanJobLogsDialog({
       }}
     >
       <div className="cc-scan-job-logs-panel">
-        <header className="cc-scan-job-logs-header">
-          <div className="cc-scan-job-logs-title">
-            <span className="cc-scan-job-logs-icon" aria-hidden="true">
-              <Terminal size={16} />
-            </span>
-            <div>
-              <h2 id={titleId}>Logs de l’analyse serveur</h2>
-              <p>{gitReferenceLabel(job.git_ref)}</p>
-            </div>
-          </div>
+        <header className="cc-scan-job-terminal-bar" data-testid="scan-job-logs-terminal-bar">
+          <span className="cc-scan-job-terminal-controls" aria-hidden="true">
+            <span className="is-close" />
+            <span className="is-minimize" />
+            <span className="is-maximize" />
+          </span>
+          <span className="cc-scan-job-terminal-app">
+            <Terminal size={14} aria-hidden="true" />
+            ephor · sortie d’analyse
+          </span>
           <span className="cc-scan-job-logs-readonly">
             <LockKeyhole size={12} aria-hidden="true" />
             Lecture seule
@@ -96,6 +96,16 @@ export function ScanJobLogsDialog({
             <X size={14} aria-hidden="true" />
           </button>
         </header>
+
+        <div className="cc-scan-job-terminal-heading">
+          <div>
+            <h2 id={titleId}>Logs de l’analyse serveur</h2>
+            <p>
+              <span className="cc-scan-job-terminal-ref">REF</span>
+              <code>{gitReferenceLabel(job.git_ref)}</code>
+            </p>
+          </div>
+        </div>
 
         <p
           className="cc-scan-job-logs-connection"
@@ -116,18 +126,30 @@ export function ScanJobLogsDialog({
           aria-relevant="additions"
           onScroll={handleLogScroll}
         >
-          {entries.map((entry) => (
-            <div
-              key={entry.id}
-              className="cc-scan-job-log-entry"
-              data-level={entry.level}
-              data-testid="scan-job-log-entry"
-            >
-              <time dateTime={entry.created_at}>{formatTimestamp(entry.created_at)}</time>
-              <span className="cc-scan-job-log-level">{entry.level.toUpperCase()}</span>
-              <span className="cc-scan-job-log-message">{entry.message}</span>
-            </div>
-          ))}
+          {entries.map((entry, index) => {
+            const levelLabel = entry.level === "warning" ? "WARN" : entry.level.toUpperCase();
+            return (
+              <div
+                key={entry.id}
+                className="cc-scan-job-log-entry"
+                data-level={entry.level}
+                data-testid="scan-job-log-entry"
+              >
+                <span
+                  className="cc-scan-job-log-line-number"
+                  data-testid="scan-job-log-line-number"
+                  aria-hidden="true"
+                >
+                  {String(index + 1).padStart(3, "0")}
+                </span>
+                <time dateTime={entry.created_at}>{formatTimestamp(entry.created_at)}</time>
+                <span className="cc-scan-job-log-level" data-testid="scan-job-log-level">
+                  [{levelLabel}]
+                </span>
+                <span className="cc-scan-job-log-message">{entry.message}</span>
+              </div>
+            );
+          })}
           {entries.length === 0 && streamState.kind !== "error" && (
             <p className="cc-scan-job-logs-empty">
               Aucun log conservé pour cette analyse (rétention expirée ou analyse antérieure à cette
@@ -137,7 +159,12 @@ export function ScanJobLogsDialog({
         </div>
 
         <footer className="cc-scan-job-logs-footer">
-          <span>Les sorties brutes des moteurs ne sont pas affichées.</span>
+          <span className="cc-scan-job-terminal-prompt" aria-hidden="true">
+            &gt;
+          </span>
+          <span className="cc-scan-job-terminal-footer-text">
+            Flux structuré en lecture seule · sorties brutes masquées.
+          </span>
           <button type="button" className="cc-btn" onClick={onClose}>
             Fermer
           </button>
