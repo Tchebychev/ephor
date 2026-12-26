@@ -19,6 +19,20 @@ fn public_scm_migration_is_registered() {
     );
 }
 
+#[test]
+fn public_scm_identity_and_lease_migration_is_registered() {
+    let migrations = MIGRATOR
+        .iter()
+        .map(|migration| (migration.version, migration.description.as_ref()))
+        .collect::<Vec<_>>();
+    assert!(
+        migrations.iter().any(|(version, description)| {
+            *version == 31 && *description == "public scm identity and leases"
+        }),
+        "expected public SCM identity migration 0031 to be embedded; discovered {migrations:?}"
+    );
+}
+
 #[tokio::test]
 async fn concurrent_migrations_succeed_idempotently_via_advisory_lock() {
     let Some(db) = TestDb::connect_or_skip().await else {
@@ -155,6 +169,77 @@ async fn public_scm_migration_defaults_to_disabled_and_bounds_cache_ttl() {
         .expect("public SCM table existence query should succeed");
         assert!(exists, "expected public SCM table `{table}`");
     }
+
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn public_scm_identity_schema_requires_repository_ids_and_scopes_leases() {
+    let Some(db) = TestDb::with_migrations().await else {
+        return;
+    };
+    let pool = db.pool();
+    let organization = bootstrap_default_organization(
+        pool,
+        "public-scm-identity-test",
+        "Public SCM Identity Test",
+    )
+    .await
+    .expect("bootstrap public SCM identity test organization");
+
+    let max_active_jobs: i16 = sqlx::query_scalar(
+        "INSERT INTO organization_public_scm_settings (organization_id)
+         VALUES ($1)
+         RETURNING max_active_scan_jobs",
+    )
+    .bind(organization.id)
+    .fetch_one(pool)
+    .await
+    .expect("insert public SCM settings with safe scan concurrency default");
+    assert_eq!(max_active_jobs, 1);
+
+    let project_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO projects (organization_id, slug, name, default_branch)
+         VALUES ($1, 'public-project', 'Public project', 'main')
+         RETURNING id",
+    )
+    .bind(organization.id)
+    .fetch_one(pool)
+    .await
+    .expect("create project for public SCM link");
+
+    assert!(
+        sqlx::query(
+            "INSERT INTO public_project_links
+                (project_id, provider, host, repo_full_name, clone_url, web_url)
+             VALUES ($1, 'github', 'github.com', 'octo/repo',
+                     'https://github.com/octo/repo.git', 'https://github.com/octo/repo')",
+        )
+        .bind(project_id)
+        .execute(pool)
+        .await
+        .is_err(),
+        "a public link must not be created without its immutable provider repository ID"
+    );
+
+    sqlx::query(
+        "INSERT INTO public_project_links
+            (project_id, provider, host, repo_full_name, clone_url, web_url, external_repo_id)
+         VALUES ($1, 'github', 'github.com', 'octo/repo',
+                 'https://github.com/octo/repo.git', 'https://github.com/octo/repo', '12345')",
+    )
+    .bind(project_id)
+    .execute(pool)
+    .await
+    .expect("create identity-bound public repository link");
+
+    sqlx::query(
+        "INSERT INTO outbound_host_rate_limits (host, auth_scope, channel)
+         VALUES ('github.com', 'user:42', 'api')",
+    )
+    .execute(pool)
+    .await
+    .expect("store provider-user scoped rate-limit state");
 
     db.cleanup().await;
 }
