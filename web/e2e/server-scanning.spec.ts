@@ -267,7 +267,6 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await page.keyboard.press("Escape");
   await expect(logsDialog).toBeHidden();
   await expect(openLogsButton).toBeFocused();
-  await page.unroute(scanJobsListRoute);
 
   await gitReferencesSection.click();
   await expect(page.getByTestId("git-reference-inventory-table")).toBeVisible();
@@ -428,4 +427,17 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await expect(dialog).toBeVisible();
   await dialog.getByTestId("confirm-dialog-confirm").click();
   await expect(schedRow).toHaveCount(0);
+
+  await page.getByTestId("project-scan-jobs-tab").click();
+  await expect(manualJobRow).toContainText("Réussi");
+  const viewAlertsButton = manualJobRow.getByRole("button", { name: "Voir les alertes" });
+  await expect(viewAlertsButton).toBeVisible();
+  await viewAlertsButton.click();
+
+  await expect(page.getByTestId("project-view-alerts")).toHaveAttribute("aria-pressed", "true");
+  const alertsUrl = new URL(page.url());
+  expect(alertsUrl.searchParams.get("section")).toBeNull();
+  expect(alertsUrl.searchParams.get("ref")).toBe("refs/tags/v1.0.0");
+  await expect(page.getByTestId("workbench-filters-section")).toBeVisible();
+  await page.unroute(scanJobsListRoute);
 });

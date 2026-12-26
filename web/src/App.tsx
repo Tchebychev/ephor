@@ -249,9 +249,10 @@ export function App() {
     setDeepLinkAlertId(null);
   }
 
-  function handleSelectGitRef(reference: string) {
+  function handleSelectGitRef(reference: string, nextProjectView: ProjectView = projectView) {
     if (!selectedOrg || !selectedProject) return;
     setGitRef(reference);
+    setProjectView(nextProjectView);
     handleSelectAlert(null);
     syncPathForView(
       { kind: "workbench" },
@@ -261,10 +262,14 @@ export function App() {
         scopeMode: "global",
         prNumber: null,
         gitRef: reference,
-        projectView,
+        projectView: nextProjectView,
         alertId: null,
       }),
     );
+  }
+
+  function handleViewScanJobAlerts(reference: string) {
+    handleSelectGitRef(reference, "alerts");
   }
 
   function handleSelectProjectView(view: ProjectView) {
@@ -447,6 +452,7 @@ export function App() {
       onChangeScope={handleChangeScope}
       gitRef={gitRef}
       onSelectGitRef={handleSelectGitRef}
+      onViewScanJobAlerts={handleViewScanJobAlerts}
       onResolveGitRef={setGitRef}
       bucket={bucket}
       onSelectBucket={setBucket}

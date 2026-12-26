@@ -38,6 +38,7 @@ export interface WorkbenchPageProps {
   onChangeScope: (mode: "global" | "pr", prNumber: number | null) => void;
   gitRef: string | null;
   onSelectGitRef: (ref: string) => void;
+  onViewScanJobAlerts: (ref: string) => void;
   onResolveGitRef: (ref: string) => void;
   bucket: AlertBucketFilter;
   onSelectBucket: (bucket: AlertBucketFilter) => void;
@@ -100,6 +101,7 @@ export function WorkbenchPage({
   onChangeScope,
   gitRef,
   onSelectGitRef,
+  onViewScanJobAlerts,
   onResolveGitRef,
   bucket,
   onSelectBucket,
@@ -458,7 +460,7 @@ export function WorkbenchPage({
                 me={me}
                 organization={selectedOrg}
                 project={activeProjectObj}
-                onSelectGitRef={onSelectGitRef}
+                onViewAlerts={onViewScanJobAlerts}
               />
             ) : showDependencies && activeProjectObj ? (
               <ProjectDependenciesPanel
