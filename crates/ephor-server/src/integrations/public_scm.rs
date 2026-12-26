@@ -7,10 +7,12 @@ use thiserror::Error;
 use url::Url;
 
 use crate::git_refs::{GitRefKind, GitReference};
+use crate::integrations::git_smart_http::{GitSmartHttpClient, GitSmartHttpError};
 use crate::integrations::github::client::GITHUB_API_VERSION;
 use crate::integrations::rate_limit::{
     is_rate_limited_response, parse_rate_limit_headers, RateLimitHeaders,
 };
+use crate::integrations::RemoteGitReference;
 use crate::net::OutboundHttpClient;
 
 const MAX_SCM_API_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -484,6 +486,92 @@ impl PublicScmApiClient {
             }
         }
     }
+}
+
+/// Errors while proving that a provider URL identifies a publicly accessible repository.
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
+pub enum PublicScmProbeError {
+    /// Provider metadata API failure.
+    #[error(transparent)]
+    Api(#[from] PublicScmApiError),
+    /// Anonymous Git Smart HTTP failure.
+    #[error(transparent)]
+    Git(#[from] GitSmartHttpError),
+}
+
+/// Public repository identity and its anonymously discovered branches/tags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicRepositoryProbe {
+    /// Validated canonical URL.
+    pub provider: PublicScmProvider,
+    /// Canonical provider host.
+    pub host: &'static str,
+    /// Canonical browser URL.
+    pub web_url: String,
+    /// Canonical anonymous Git clone URL.
+    pub clone_url: String,
+    /// Canonical repository path.
+    pub repo_full_name: String,
+    /// Immutable provider repository ID and provider metadata.
+    pub external_repo_id: String,
+    /// Branches and tags reachable over anonymous Git Smart HTTP.
+    pub references: Vec<RemoteGitReference>,
+    /// Default branch when confirmed by provider metadata or the Git `HEAD` symref.
+    pub default_branch: Option<String>,
+    /// Provider quota headers from the metadata check.
+    pub rate_limit: RateLimitHeaders,
+    /// ETag from the provider metadata endpoint, if available.
+    pub etag: Option<String>,
+    /// Last-Modified validator from the provider metadata endpoint, if available.
+    pub last_modified: Option<String>,
+}
+
+/// Verifies anonymous Git access first, then resolves immutable provider identity and metadata.
+pub async fn probe_public_repository(
+    api: &PublicScmApiClient,
+    git: &GitSmartHttpClient,
+    repository: &PublicRepositoryUrl,
+    token: Option<&str>,
+) -> Result<PublicRepositoryProbe, PublicScmProbeError> {
+    let inventory = git.list_references(&repository.clone_url).await?;
+    let metadata = match api.get_repository_metadata(repository, token, None).await? {
+        PublicScmApiJsonResponse::Fresh(metadata) => metadata,
+        PublicScmApiJsonResponse::NotModified { .. } => {
+            return Err(PublicScmApiError::InvalidResponse.into());
+        }
+    };
+    let branch_exists = |name: &str| {
+        inventory
+            .references
+            .iter()
+            .any(|reference| reference.kind == GitRefKind::Branch && reference.name == name)
+    };
+    let default_branch = metadata
+        .default_branch
+        .as_deref()
+        .filter(|name| branch_exists(name))
+        .map(str::to_string)
+        .or_else(|| {
+            inventory
+                .default_branch
+                .as_deref()
+                .filter(|name| branch_exists(name))
+                .map(str::to_string)
+        });
+
+    Ok(PublicRepositoryProbe {
+        provider: repository.provider,
+        host: repository.host,
+        web_url: repository.web_url.clone(),
+        clone_url: repository.clone_url.clone(),
+        repo_full_name: metadata.repo_full_name,
+        external_repo_id: metadata.external_repo_id,
+        references: inventory.references,
+        default_branch,
+        rate_limit: metadata.rate_limit,
+        etag: metadata.etag,
+        last_modified: metadata.last_modified,
+    })
 }
 
 fn validate_default_branch(branch: Option<&str>) -> Result<(), PublicScmApiError> {
