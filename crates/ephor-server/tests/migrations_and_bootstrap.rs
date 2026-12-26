@@ -5,6 +5,20 @@ use ephor_server::test_harness::TestDb;
 use sqlx::{migrate::Migrator, PgPool};
 use uuid::Uuid;
 
+#[test]
+fn public_scm_migration_is_registered() {
+    let migrations = MIGRATOR
+        .iter()
+        .map(|migration| (migration.version, migration.description.as_ref()))
+        .collect::<Vec<_>>();
+    assert!(
+        migrations.iter().any(|(version, description)| {
+            *version == 30 && *description == "public repositories and rate limits"
+        }),
+        "expected public SCM migration 0030 to be embedded; discovered {migrations:?}"
+    );
+}
+
 #[tokio::test]
 async fn concurrent_migrations_succeed_idempotently_via_advisory_lock() {
     let Some(db) = TestDb::connect_or_skip().await else {
@@ -80,6 +94,67 @@ async fn concurrent_migrations_succeed_idempotently_via_advisory_lock() {
         index_exists,
         "expected an index covering (status, run_at) on `jobs`"
     );
+
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn public_scm_migration_defaults_to_disabled_and_bounds_cache_ttl() {
+    let Some(db) = TestDb::with_migrations().await else {
+        return;
+    };
+
+    let organization =
+        bootstrap_default_organization(db.pool(), "public-scm-test", "Public SCM Test")
+            .await
+            .expect("bootstrap public SCM test organization");
+
+    let (enabled, cache_ttl_secs): (bool, i32) = sqlx::query_as(
+        "INSERT INTO organization_public_scm_settings (organization_id)
+         VALUES ($1)
+         RETURNING enabled, inventory_cache_ttl_secs",
+    )
+    .bind(organization.id)
+    .fetch_one(db.pool())
+    .await
+    .expect("insert organization public SCM settings with defaults");
+
+    assert!(!enabled, "public repository support must be opt-in");
+    assert_eq!(
+        cache_ttl_secs, 600,
+        "inventory cache defaults to ten minutes"
+    );
+
+    let invalid_ttl = sqlx::query(
+        "UPDATE organization_public_scm_settings
+         SET inventory_cache_ttl_secs = 59
+         WHERE organization_id = $1",
+    )
+    .bind(organization.id)
+    .execute(db.pool())
+    .await;
+    assert!(
+        invalid_ttl.is_err(),
+        "cache TTL below 60 seconds must be rejected"
+    );
+
+    for table in [
+        "public_project_links",
+        "outbound_host_rate_limits",
+        "remote_reference_inventory_cache",
+    ] {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = $1
+            )",
+        )
+        .bind(table)
+        .fetch_one(db.pool())
+        .await
+        .expect("public SCM table existence query should succeed");
+        assert!(exists, "expected public SCM table `{table}`");
+    }
 
     db.cleanup().await;
 }
