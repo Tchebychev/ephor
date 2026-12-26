@@ -9,9 +9,10 @@ import {
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ChevronDown, ChevronRight, ExternalLink, X } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 
 import { api } from "../api/client";
+import { ProjectDependencyFocusView } from "./ProjectDependencyFocusView";
 import type {
   DependencyGraph,
   DependencyPackage,
@@ -28,7 +29,6 @@ interface ProjectDependenciesPanelProps {
   organization: Organization;
   project: ProjectResponse;
   gitRef: string | null;
-  onOpenAlert: (alertId: string) => void;
 }
 
 const SEVERITY_RANK: Record<string, number> = {
@@ -38,8 +38,6 @@ const SEVERITY_RANK: Record<string, number> = {
   low: 3,
   info: 4,
 };
-
-const MAX_PATHS = 20;
 
 const ORIGIN_LABELS: Record<string, string> = {
   private_registry: "privé",
@@ -74,7 +72,6 @@ export function ProjectDependenciesPanel({
   organization,
   project,
   gitRef,
-  onOpenAlert,
 }: ProjectDependenciesPanelProps) {
   const query = useQuery({
     queryKey: ["project-dependencies", organization.slug, project.slug, gitRef],
@@ -243,10 +240,23 @@ export function ProjectDependenciesPanel({
   const vulnerableCount = vulnerabilities.size;
   const unlocated = data.vulnerabilities.filter((v) => v.graph == null).length;
   const messages = graphs.map(completenessMessage).filter((m): m is string => m !== null);
+  const selectedGraph = selected ? graphs[selected.graph] : undefined;
+  const selectedPackage =
+    selected && selectedGraph ? selectedGraph.packages[selected.pkg] : undefined;
+  const selectedDetails =
+    selected && selectedGraph && selectedPackage
+      ? {
+          graph: selectedGraph,
+          pkg: selected.pkg,
+          paths: pathsFromDirect(indexes[selected.graph], selected.pkg),
+          isDirect: indexes[selected.graph].direct.has(selected.pkg),
+          vulnerabilities: vulnerabilities.get(`${selected.graph}:${selected.pkg}`) ?? [],
+        }
+      : null;
 
   return (
     <section className="cc-dep-panel" aria-label="Dépendances" data-testid="dependencies-panel">
-      <div className="cc-dep-toolbar">
+      <div className={selectedDetails ? "cc-dep-toolbar cc-dep-hidden" : "cc-dep-toolbar"}>
         <input
           type="search"
           className="cc-input"
@@ -271,7 +281,7 @@ export function ProjectDependenciesPanel({
           {formatTimestamp(data.collected_at)}
         </span>
       </div>
-      {(messages.length > 0 || unlocated > 0) && (
+      {!selectedDetails && (messages.length > 0 || unlocated > 0) && (
         <div className="cc-dep-banner" role="note" data-testid="dependency-banner">
           {messages.map((message) => (
             <div key={message}>{message}</div>
@@ -283,12 +293,15 @@ export function ProjectDependenciesPanel({
           )}
         </div>
       )}
-      {rows.length === 0 && (
+      {!selectedDetails && rows.length === 0 && (
         <div className="cc-dep-state" role="status">
           <div className="cc-admin-empty-state">Aucun paquet ne correspond à ce filtre.</div>
         </div>
       )}
-      <div ref={scrollRef} className="cc-dep-scroll">
+      <div
+        ref={scrollRef}
+        className={selectedDetails ? "cc-dep-scroll cc-dep-hidden" : "cc-dep-scroll"}
+      >
         <div
           role="tree"
           aria-label="Arbre des dépendances"
@@ -383,94 +396,15 @@ export function ProjectDependenciesPanel({
           })}
         </div>
       </div>
-      {selected && graphs[selected.graph]?.packages[selected.pkg] && (
-        <PackageDetails
-          graph={graphs[selected.graph]}
-          pkg={selected.pkg}
-          paths={pathsFromDirect(indexes[selected.graph], selected.pkg)}
-          isDirect={indexes[selected.graph].direct.has(selected.pkg)}
-          vulnerabilities={vulnerabilities.get(`${selected.graph}:${selected.pkg}`) ?? []}
-          onOpenAlert={onOpenAlert}
-          onClose={() => setSelected(null)}
+      {selectedDetails && (
+        <ProjectDependencyFocusView
+          {...selectedDetails}
+          onBack={() => {
+            focusRequested.current = true;
+            setSelected(null);
+          }}
         />
       )}
     </section>
-  );
-}
-
-function PackageDetails({
-  graph,
-  pkg,
-  paths,
-  isDirect,
-  vulnerabilities,
-  onOpenAlert,
-  onClose,
-}: {
-  graph: DependencyGraph;
-  pkg: number;
-  paths: number[][];
-  isDirect: boolean;
-  vulnerabilities: DependencyVulnerability[];
-  onOpenAlert: (alertId: string) => void;
-  onClose: () => void;
-}) {
-  const target = graph.packages[pkg];
-  return (
-    <aside className="cc-dep-details" aria-label={`Détails de ${target.name}`} data-testid="dependency-details">
-      <div className="cc-dep-details-header">
-        <h2 className="font-mono">{packageLabel(target)}</h2>
-        <button type="button" className="cc-btn" aria-label="Fermer les détails" onClick={onClose}>
-          <X size={13} />
-        </button>
-      </div>
-      <div className="cc-dep-muted">
-        {graph.manifest}
-        {packageQualifiers(target) ? ` · ${packageQualifiers(target)}` : ""}
-        {target.registry_host ? ` · ${target.registry_host}` : ""}
-        {target.scope ? ` · ${target.scope}` : ""}
-      </div>
-      {target.problem && <div className="cc-dep-problem">{target.problem}</div>}
-      <h3>Chemins depuis les dépendances directes</h3>
-      {paths.length === 0 ? (
-        <p className="cc-dep-muted">
-          {isDirect ? "Dépendance directe." : "Aucun chemin connu vers ce paquet."}
-        </p>
-      ) : (
-        <ul data-testid="dependency-paths">
-          {paths.slice(0, MAX_PATHS).map((path) => (
-            <li key={path.join("/")} className="font-mono">
-              {path.map((i) => packageLabel(graph.packages[i])).join(" › ")}
-            </li>
-          ))}
-          {paths.length > MAX_PATHS && <li>… et {paths.length - MAX_PATHS} autres</li>}
-        </ul>
-      )}
-      {vulnerabilities.length > 0 && (
-        <>
-          <h3>Vulnérabilités</h3>
-          <ul>
-            {vulnerabilities.map((vulnerability) => (
-              <li key={vulnerability.alert_id} className="cc-dep-details-vuln">
-                <SeverityBadge severity={vulnerability.severity as QualityGateSeverity} />
-                <span>{vulnerability.title}</span>
-                {vulnerability.fixed_version && (
-                  <span className="cc-dep-muted">corrigé en {vulnerability.fixed_version}</span>
-                )}
-                {vulnerability.triaged && <span className="cc-dep-muted">triée</span>}
-                <button
-                  type="button"
-                  className="cc-btn"
-                  data-testid="dependency-open-alert"
-                  onClick={() => onOpenAlert(vulnerability.alert_id)}
-                >
-                  <ExternalLink size={12} /> Ouvrir l’alerte
-                </button>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-    </aside>
   );
 }

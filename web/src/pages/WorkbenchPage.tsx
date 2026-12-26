@@ -216,8 +216,13 @@ export function WorkbenchPage({
     projectView === "server-scans" && selectedProject !== null && scopeMode === "global";
   const showGitReferences =
     projectView === "git-references" && selectedProject !== null && scopeMode === "global";
+  const showAlertInspector = Boolean(selectedAlertId) && !showDependencies;
   useEffect(() => {
-    // The dependency tree may open an alert that the current list filters hide.
+    if (showDependencies && selectedAlertId !== null) onSelectAlert(null);
+  }, [showDependencies, selectedAlertId, onSelectAlert]);
+
+  useEffect(() => {
+    // Only reconcile the selection while the alert list is active.
     if (showDependencies || showServerScans || showGitReferences) return;
     if (selectedAlertId === null) {
       expandedDeepLinkRef.current = null;
@@ -288,7 +293,7 @@ export function WorkbenchPage({
 
   return (
     <div
-      className={selectedAlertId ? "cc-shell cc-shell-with-inspector" : "cc-shell"}
+      className={showAlertInspector ? "cc-shell cc-shell-with-inspector" : "cc-shell"}
       data-testid="command-center-workbench"
     >
       {/* Zone 1: Fixed Left Rail */}
@@ -466,7 +471,6 @@ export function WorkbenchPage({
                 organization={selectedOrg}
                 project={activeProjectObj}
                 gitRef={scopedRef}
-                onOpenAlert={onSelectAlert}
               />
             ) : showGitReferences && activeProjectObj ? (
               <ProjectGitReferencesInventory
@@ -683,7 +687,7 @@ export function WorkbenchPage({
         </div>
       </main>
 
-      {selectedAlertId && (
+      {showAlertInspector && selectedAlertId && (
         <AlertInspector
           me={me}
           organization={selectedOrg}
