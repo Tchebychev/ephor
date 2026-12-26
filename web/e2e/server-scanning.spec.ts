@@ -267,7 +267,6 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await page.keyboard.press("Escape");
   await expect(logsDialog).toBeHidden();
   await expect(openLogsButton).toBeFocused();
-  await page.unroute(scanJobsListRoute);
 
   await gitReferencesSection.click();
   await expect(page.getByTestId("git-reference-inventory-table")).toBeVisible();
@@ -428,4 +427,10 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await expect(dialog).toBeVisible();
   await dialog.getByTestId("confirm-dialog-confirm").click();
   await expect(schedRow).toHaveCount(0);
+
+  await page.getByTestId("project-scan-jobs-tab").click();
+  await expect(manualJobRow).toContainText("Réussi");
+  await expect(manualJobRow.getByRole("button", { name: "Voir les alertes" })).toHaveCount(0);
+  await expect(manualJobRow).toContainText("sast, secrets");
+  await page.unroute(scanJobsListRoute);
 });

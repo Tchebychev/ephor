@@ -34,7 +34,6 @@ interface ProjectScanJobsPanelProps {
   me: AuthMeResponse;
   organization: Organization;
   project: ProjectResponse;
-  onSelectGitRef?: (gitRef: string) => void;
 }
 
 type ProjectScanJobsTab = "jobs" | "schedules";
@@ -71,7 +70,6 @@ export function ProjectScanJobsPanel({
   me,
   organization,
   project,
-  onSelectGitRef,
 }: ProjectScanJobsPanelProps) {
   const queryClient = useQueryClient();
   const projectRole = effectiveProjectRole(me, organization.id, project.id);
@@ -525,21 +523,6 @@ export function ProjectScanJobsPanel({
                             </button>
                             {job.status === "failed" && job.error_message ? (
                               <span style={{ color: "var(--st-open-fg)" }}>{job.error_message}</span>
-                            ) : job.status === "succeeded" && onSelectGitRef ? (
-                              <button
-                                type="button"
-                                className="cc-btn"
-                                style={{ padding: "2px 7px", fontSize: 11 }}
-                                onClick={() => {
-                                  onSelectGitRef(job.git_ref);
-                                  void queryClient.invalidateQueries({ queryKey: ["alerts"] });
-                                  void queryClient.invalidateQueries({
-                                    queryKey: ["project-git-refs", organization.slug, project.slug],
-                                  });
-                                }}
-                              >
-                                Voir les alertes
-                              </button>
                             ) : (
                               <span style={{ color: "var(--text-muted)" }}>
                                 {job.requested_pillars.join(", ")}

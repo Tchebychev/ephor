@@ -458,7 +458,6 @@ export function WorkbenchPage({
                 me={me}
                 organization={selectedOrg}
                 project={activeProjectObj}
-                onSelectGitRef={onSelectGitRef}
               />
             ) : showDependencies && activeProjectObj ? (
               <ProjectDependenciesPanel
