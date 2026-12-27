@@ -845,7 +845,8 @@ async fn mark_scan_job_failed(
     scan_job_id: Uuid,
     reason: &str,
 ) -> Result<(), sqlx::Error> {
-    let truncated: String = reason.chars().take(1024).collect();
+    let sanitized_reason = crate::ingestion::redaction::scrub_text_for_secrets(reason);
+    let truncated: String = sanitized_reason.chars().take(1024).collect();
     let mut tx = pool.begin().await?;
     let result = sqlx::query(
         "UPDATE scan_jobs
@@ -860,13 +861,9 @@ async fn mark_scan_job_failed(
     .execute(&mut *tx)
     .await?;
     if result.rows_affected() > 0 {
-        logs::append_scan_job_log_tx(
-            &mut tx,
-            scan_job_id,
-            ScanJobLogLevel::Error,
-            "Analyse serveur échouée.",
-        )
-        .await?;
+        let log_message = format!("Analyse serveur échouée : {truncated}");
+        logs::append_scan_job_log_tx(&mut tx, scan_job_id, ScanJobLogLevel::Error, &log_message)
+            .await?;
     }
     tx.commit().await?;
     Ok(())
@@ -1025,7 +1022,7 @@ async fn persist_runner_events(
 
 #[cfg(test)]
 mod tests {
-    use super::{defer_scan_job_for_rate_limit, runner_event_log};
+    use super::{defer_scan_job_for_rate_limit, mark_scan_job_failed, runner_event_log};
     use crate::scanner::logs::ScanJobLogLevel as PersistedLogLevel;
     use crate::scanner::{create_or_deduplicate_scan_job, ScanJobTrigger};
     use crate::test_harness::TestDb;
@@ -1047,6 +1044,34 @@ mod tests {
 
         assert_eq!(level, PersistedLogLevel::Error);
         assert_eq!(message, "Le moteur semgrep (sast) a échoué après 17 ms.");
+    }
+
+    #[tokio::test]
+    async fn failed_scan_job_log_includes_the_failure_reason() {
+        let Some((db, scan_job_id, _queue_job)) = running_public_scan_job_fixture().await else {
+            return;
+        };
+        let pool = db.pool();
+        let reason = "Workspace Git dépassant le quota autorisé (2149452417 octets > 2147483648 octets); password=example-only-not-a-real-secret";
+
+        mark_scan_job_failed(pool, scan_job_id, reason)
+            .await
+            .expect("mark ScanJob failed");
+
+        let message: String = sqlx::query_scalar(
+            "SELECT message FROM scan_job_logs
+             WHERE scan_job_id = $1 AND level = 'error'",
+        )
+        .bind(scan_job_id)
+        .fetch_one(pool)
+        .await
+        .expect("read failed ScanJob log");
+        assert_eq!(
+            message,
+            "Analyse serveur échouée : Workspace Git dépassant le quota autorisé (2149452417 octets > 2147483648 octets); password=[REDACTED]"
+        );
+
+        db.cleanup().await;
     }
 
     #[tokio::test]
@@ -1080,15 +1105,22 @@ mod tests {
         assert_eq!(deferrals, 1);
         assert!(last_limited.is_some());
 
-        let (queue_status, attempts, run_at): (String, i32, chrono::DateTime<Utc>) =
-            sqlx::query_as("SELECT status, attempts, run_at FROM jobs WHERE id = $1")
-                .bind(queue_job.id)
-                .fetch_one(pool)
-                .await
-                .expect("read deferred queue job");
+        let (queue_status, attempts, run_at, database_now): (
+            String,
+            i32,
+            chrono::DateTime<Utc>,
+            chrono::DateTime<Utc>,
+        ) = sqlx::query_as("SELECT status, attempts, run_at, now() FROM jobs WHERE id = $1")
+            .bind(queue_job.id)
+            .fetch_one(pool)
+            .await
+            .expect("read deferred queue job");
         assert_eq!(queue_status, "pending");
         assert_eq!(attempts, 0);
-        assert!(run_at >= retry_at);
+        assert!(
+            run_at.timestamp_micros() >= retry_at.timestamp_micros(),
+            "scheduled run_at {run_at} is before retry_at {retry_at}; database now is {database_now}"
+        );
 
         sqlx::query("UPDATE scan_jobs SET status = 'running' WHERE id = $1")
             .bind(scan_job_id)
