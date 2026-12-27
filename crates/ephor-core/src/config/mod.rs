@@ -140,12 +140,16 @@ impl Default for SastEngineConfig {
 pub struct ScaEngineConfig {
     #[serde(default = "default_sca_provider")]
     pub provider: String,
+    /// Additional globs excluded only from SCA dependency manifest discovery.
+    #[serde(default)]
+    pub exclude: Vec<String>,
 }
 
 impl Default for ScaEngineConfig {
     fn default() -> Self {
         Self {
             provider: default_sca_provider(),
+            exclude: Vec::new(),
         }
     }
 }
@@ -242,6 +246,29 @@ mod tests {
         assert_eq!(cfg.engines.sast.provider, "opengrep");
         assert_eq!(cfg.engines.sca.provider, "osv");
         assert_eq!(cfg.engines.secrets.provider, "native");
+    }
+
+    #[test]
+    fn preserves_sca_specific_exclusions_separately_from_global_exclusions() {
+        let cfg = Config::parse_toml(
+            r#"
+version = 1
+
+[scan]
+exclude = ["**/generated/**"]
+
+[engines.sca]
+exclude = ["**/tests/fixtures/**"]
+"#,
+        )
+        .expect("config with SCA-only exclusions must parse");
+
+        assert_eq!(cfg.scan.exclude, vec!["**/generated/**"]);
+        let serialized = toml::to_string(&cfg).expect("serialize config");
+        assert!(
+            serialized.contains("**/tests/fixtures/**"),
+            "SCA-only exclusions must survive config parsing"
+        );
     }
 
     #[test]

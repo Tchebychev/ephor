@@ -1,8 +1,8 @@
 //! Restricted, security-hardened `ephor.toml` loader for `--role scanner` (ADR 0008 / #69).
 //!
 //! Enforces the server-side trust boundary:
-//! - Honors ONLY the safe repository-scoped subset: `scan.exclude`, repository-confined
-//!   `scan.baseline` (zero `..`, zero absolute paths, zero symlinks), and
+//! - Honors ONLY the safe repository-scoped subset: `scan.exclude`, `engines.sca.exclude`,
+//!   repository-confined `scan.baseline` (zero `..`, zero absolute paths, zero symlinks), and
 //!   `suppressions.honor_legacy_ignores` (alongside inline `ephor:ignore[...]`).
 //! - Strictly ignores/rejects `[[plugins]]`, custom external rule/config paths, and `[server]`,
 //!   recording warnings in the `ScanReport` without ever executing repository-supplied commands.
@@ -20,6 +20,8 @@ use ephor_core::model::Pillar;
 pub struct SafeRepoConfig {
     /// Merged exclusion glob patterns (server defaults + repository `scan.exclude`).
     pub excludes: Vec<String>,
+    /// Additional exclusion glob patterns applied only to SCA manifest discovery.
+    pub sca_excludes: Vec<String>,
     /// Optional validated in-repository baseline.
     pub baseline: Option<Baseline>,
     /// Whether legacy inline ignore comments (`nosemgrep`, `gitleaks:allow`) are honored.
@@ -39,6 +41,18 @@ pub fn default_server_excludes() -> Vec<String> {
     ]
 }
 
+fn append_exclusion_patterns(
+    destination: &mut Vec<String>,
+    patterns: impl IntoIterator<Item = String>,
+) {
+    for pattern in patterns {
+        let trimmed = pattern.trim();
+        if !trimmed.is_empty() && !destination.iter().any(|existing| existing == trimmed) {
+            destination.push(trimmed.to_string());
+        }
+    }
+}
+
 /// Loads and sanitizes the repository's optional `ephor.toml` and baseline strictly confined
 /// inside `repo_root`.
 pub fn load_safe_repo_config(
@@ -47,6 +61,7 @@ pub fn load_safe_repo_config(
     server_pillars: &[Pillar],
 ) -> SafeRepoConfig {
     let mut excludes = default_server_excludes();
+    let mut sca_excludes = Vec::new();
     let mut warnings = Vec::new();
     let mut honor_legacy_ignores = false;
     let mut baseline: Option<Baseline> = None;
@@ -112,12 +127,8 @@ pub fn load_safe_repo_config(
                     );
                 }
 
-                for pattern in cfg.scan.exclude {
-                    let trimmed = pattern.trim();
-                    if !trimmed.is_empty() && !excludes.iter().any(|e| e == trimmed) {
-                        excludes.push(trimmed.to_string());
-                    }
-                }
+                append_exclusion_patterns(&mut excludes, cfg.scan.exclude);
+                append_exclusion_patterns(&mut sca_excludes, cfg.engines.sca.exclude);
                 honor_legacy_ignores = cfg.suppressions.honor_legacy_ignores;
                 configured_baseline_path = cfg.scan.baseline;
             }
@@ -145,6 +156,7 @@ pub fn load_safe_repo_config(
 
     SafeRepoConfig {
         excludes,
+        sca_excludes,
         baseline,
         honor_legacy_ignores,
         warnings,
@@ -236,4 +248,68 @@ fn resolve_confined_file(
     }
 
     Ok(Some(cursor))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_safe_repo_config;
+    use std::{fs, path::PathBuf};
+    use uuid::Uuid;
+
+    struct TempRepo(PathBuf);
+
+    impl TempRepo {
+        fn new() -> Self {
+            let path =
+                std::env::temp_dir().join(format!("ephor-safe-repo-config-{}", Uuid::new_v4()));
+            fs::create_dir(&path).expect("create temporary repository");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempRepo {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn keeps_sca_only_repository_excludes_separate_from_global_excludes() {
+        let repo = TempRepo::new();
+        fs::write(
+            repo.0.join("ephor.toml"),
+            r#"
+version = 1
+
+[scan]
+exclude = ["**/generated/**"]
+
+[engines.sca]
+exclude = ["**/tests/fixtures/**"]
+"#,
+        )
+        .expect("write repository configuration");
+
+        let config = load_safe_repo_config(&repo.0, &repo.0, &[]);
+
+        assert!(config.excludes.contains(&"**/generated/**".to_string()));
+        assert!(!config
+            .excludes
+            .contains(&"**/tests/fixtures/**".to_string()));
+        assert_eq!(config.sca_excludes, ["**/tests/fixtures/**"]);
+    }
+
+    #[test]
+    fn ephor_repository_excludes_test_fixtures_only_from_sca() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.ancestors().nth(2).expect("workspace root");
+        let config = load_safe_repo_config(repo_root, repo_root, &[]);
+
+        assert!(config
+            .sca_excludes
+            .contains(&"**/tests/fixtures/**".to_string()));
+        assert!(!config
+            .excludes
+            .contains(&"**/tests/fixtures/**".to_string()));
+    }
 }

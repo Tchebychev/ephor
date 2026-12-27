@@ -512,12 +512,18 @@ async fn registry_resolution(
 fn collect_dependencies(
     target: &Path,
     excludes: &[String],
+    sca_excludes: &[String],
     database: Option<&Path>,
     registries: Option<(RegistryAccess, OutboundHttpClient)>,
     runtime: &Handle,
     cancel: Arc<AtomicBool>,
 ) -> (Vec<DependencyGraph>, Vec<String>) {
-    let (matcher, mut warnings) = ExcludeMatcher::from_patterns(excludes);
+    let exclusion_patterns = excludes
+        .iter()
+        .chain(sca_excludes)
+        .cloned()
+        .collect::<Vec<_>>();
+    let (matcher, mut warnings) = ExcludeMatcher::from_patterns(&exclusion_patterns);
     let collected = ephor_lockfiles::collect(target, &matcher);
     let mut graphs = collected.graphs;
     warnings.extend(collected.warnings);
@@ -643,6 +649,7 @@ async fn run_scan_pipeline(
             collect_dependencies(
                 &scan_target,
                 &safe_cfg.excludes,
+                &safe_cfg.sca_excludes,
                 engine_provider.offline_database_dir().as_deref(),
                 registries,
                 &runtime,
@@ -1022,7 +1029,9 @@ async fn persist_runner_events(
 
 #[cfg(test)]
 mod tests {
-    use super::{defer_scan_job_for_rate_limit, mark_scan_job_failed, runner_event_log};
+    use super::{
+        collect_dependencies, defer_scan_job_for_rate_limit, mark_scan_job_failed, runner_event_log,
+    };
     use crate::scanner::logs::ScanJobLogLevel as PersistedLogLevel;
     use crate::scanner::{create_or_deduplicate_scan_job, ScanJobTrigger};
     use crate::test_harness::TestDb;
@@ -1030,6 +1039,8 @@ mod tests {
     use chrono::{Duration, Utc};
     use ephor_core::model::Pillar;
     use ephor_core::runner::{RunnerEvent, RunnerEventStatus};
+    use std::path::PathBuf;
+    use std::sync::{atomic::AtomicBool, Arc};
     use uuid::Uuid;
 
     #[test]
@@ -1211,6 +1222,49 @@ mod tests {
         assert_eq!(active_jobs, 2);
 
         db.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn sca_only_exclusions_skip_fixture_lockfiles() {
+        struct TempRepo(PathBuf);
+
+        impl Drop for TempRepo {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let repo =
+            TempRepo(std::env::temp_dir().join(format!("ephor-sca-exclude-{}", Uuid::new_v4())));
+        let fixtures = repo.0.join("tests").join("fixtures");
+        std::fs::create_dir_all(&fixtures).expect("create SCA fixture directory");
+        let lockfile = r#"version = 3
+
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = ["direct"]
+
+[[package]]
+name = "direct"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+        std::fs::write(repo.0.join("Cargo.lock"), lockfile).expect("write project lockfile");
+        std::fs::write(fixtures.join("Cargo.lock"), lockfile).expect("write fixture lockfile");
+
+        let (graphs, _) = collect_dependencies(
+            &repo.0,
+            &[],
+            &["**/tests/fixtures/**".to_string()],
+            None,
+            None,
+            &tokio::runtime::Handle::current(),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        assert_eq!(graphs.len(), 1);
+        assert_eq!(graphs[0].manifest, "Cargo.lock");
     }
 
     async fn running_public_scan_job_fixture() -> Option<(TestDb, Uuid, Job)> {

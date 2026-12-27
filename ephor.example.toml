@@ -30,6 +30,9 @@ rules = ["builtin:default"]
 
 [engines.sca]
 provider = "osv"
+# Optional SCA-only manifest/path exclusions. Unlike [scan].exclude, this does not
+# exclude matching files from SAST or secret scanning.
+# exclude = ["**/tests/fixtures/**"]
 
 [engines.secrets]
 # Built-in native Rust engine ("native" / "ephor-secrets"), or optional external "gitleaks".

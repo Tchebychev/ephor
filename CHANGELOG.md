@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - *(public SCM)* allow an unlimited ScanJob queue by default while keeping actual execution bounded by scanner workers
 - *(public SCM)* show the minimum GitHub and GitLab token permissions beside the optional token fields
+- *(SCA)* support repository-scoped SCA-only manifest exclusions, preserving other scan pillars
 
 ### Fixed
 
