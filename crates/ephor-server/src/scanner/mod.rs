@@ -104,7 +104,7 @@ pub enum ScanJobTrigger {
     Manual,
     /// Triggered automatically by a periodic cron `ScanSchedule`.
     Schedule,
-    /// Triggered automatically right after guided GitLab / GitHub import.
+    /// Triggered after a private or public SCM import when an initial scan was requested.
     Import,
 }
 
@@ -886,8 +886,7 @@ pub async fn cancel_scan_job(
     }
 }
 
-/// Enqueues optional initial post-import `ScanJob`s across freshly imported projects when
-/// `trigger_initial_scan` and the SCM integration's `server_scan_enabled` flag are both true.
+/// Enqueues optional initial post-import `ScanJob`s for imported projects that are server-scan eligible.
 pub async fn enqueue_post_import_scans(
     pool: &PgPool,
     organization_id: Uuid,

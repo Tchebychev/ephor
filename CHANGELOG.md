@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - *(admin UI)* separate public repository imports from private GitHub and GitLab integrations
+- *(public SCM)* optionally queue an initial server-side scan when importing a public repository
 - *(security gates)* support nested `AND`/`OR` condition groups in one policy
 
 ### Fixed

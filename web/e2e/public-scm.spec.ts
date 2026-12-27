@@ -70,6 +70,7 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
         url: "https://github.com/octo/ephor",
         slug: "open-source-ephor",
         name: "Ephor",
+        trigger_initial_scan: true,
       });
       await route.fulfill({
         status: 201,
@@ -79,6 +80,7 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
           provider: "github",
           external_repo_id: "12345",
           repo_full_name: "octo/ephor",
+          scan_job_ids: ["6ce0e7e8-6f8a-41f0-b73d-215ca877a4b9"],
         }),
       });
       return;
@@ -87,6 +89,7 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
       url: "https://gitlab.com/acme/platform",
       slug: "public-scm-platform",
       name: "Public SCM Platform",
+      trigger_initial_scan: false,
     });
     await route.fulfill({
       status: 201,
@@ -96,6 +99,7 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
         provider: "gitlab",
         external_repo_id: "67890",
         repo_full_name: "acme/platform",
+        scan_job_ids: [],
       }),
     });
   });
@@ -139,6 +143,10 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
     "octo/ephor",
   );
   await expect(githubDialog.getByTestId("public-repository-probe-result")).toContainText("12345");
+  const githubInitialScan = githubDialog.getByTestId("public-repository-initial-scan");
+  await expect(githubInitialScan).toBeVisible();
+  await expect(githubInitialScan).not.toBeChecked();
+  await githubInitialScan.check();
   await githubDialog.getByTestId("public-repository-project-name").fill("Ephor");
   await githubDialog.getByTestId("public-repository-project-slug").fill("open-source-ephor");
 
@@ -150,7 +158,7 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   await githubImportRequest;
   await expect(githubDialog).toBeHidden();
   await expect(page.getByTestId("public-scm-provider-github")).toContainText(
-    "Ephor (open-source-ephor) importé",
+    "1 analyse serveur initiale mise en file",
   );
 
   await page.getByTestId("admin-nav-gitlab").click();
@@ -177,6 +185,9 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   await expect(gitlabDialog.getByTestId("public-repository-probe-result")).toContainText(
     "acme/platform",
   );
+  const gitlabInitialScan = gitlabDialog.getByTestId("public-repository-initial-scan");
+  await expect(gitlabInitialScan).toBeVisible();
+  await expect(gitlabInitialScan).not.toBeChecked();
   await gitlabDialog.getByTestId("public-repository-project-name").fill("Public SCM Platform");
   await gitlabDialog.getByTestId("public-repository-project-slug").fill("public-scm-platform");
 

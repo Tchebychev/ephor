@@ -34,6 +34,7 @@ use crate::integrations::RemoteGitReference;
 use crate::middleware::SessionUser;
 use crate::rbac::{require_org_role, RbacRole};
 use crate::routes::projects::{hydrate_project, ProjectResponse, ProjectRow};
+use crate::scanner::enqueue_post_import_scans;
 use crate::state::AppState;
 
 const DEFAULT_INVENTORY_CACHE_TTL_SECS: i32 = 600;
@@ -133,6 +134,9 @@ pub struct ImportPublicRepositoryRequest {
     /// Optional monorepo subpath.
     #[serde(default)]
     pub subpath: Option<String>,
+    /// Queue an initial server `ScanJob` on the default branch after import.
+    #[serde(default)]
+    pub trigger_initial_scan: bool,
 }
 
 /// Imported project and its immutable public SCM identity.
@@ -146,6 +150,9 @@ pub struct ImportPublicRepositoryResponse {
     pub external_repo_id: String,
     /// Canonical provider repository path.
     pub repo_full_name: String,
+    /// `ScanJob` UUIDs enqueued when `trigger_initial_scan = true`.
+    #[serde(default)]
+    pub scan_job_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -690,6 +697,12 @@ pub async fn import_public_repository(
             "a fresh provider identity check is required before importing",
         ));
     }
+    if payload.trigger_initial_scan && probe.default_branch.is_none() {
+        return Err(ApiError::unprocessable(
+            "public_repository_no_default_branch",
+            "an initial server scan requires a default branch",
+        ));
+    }
     let project = create_public_project(
         &state.pool,
         &org,
@@ -699,6 +712,15 @@ pub async fn import_public_repository(
         &probe,
     )
     .await?;
+    let scan_job_ids = enqueue_public_import_scan(
+        &state.pool,
+        org.id,
+        project.id,
+        &project.default_branch,
+        session.user.id,
+        payload.trigger_initial_scan,
+    )
+    .await;
 
     Ok((
         StatusCode::CREATED,
@@ -707,8 +729,25 @@ pub async fn import_public_repository(
             provider: probe.provider,
             external_repo_id: probe.external_repo_id,
             repo_full_name: probe.repo_full_name,
+            scan_job_ids,
         }),
     ))
+}
+
+async fn enqueue_public_import_scan(
+    pool: &PgPool,
+    organization_id: Uuid,
+    project_id: Uuid,
+    default_branch: &str,
+    requested_by: Uuid,
+    trigger_initial_scan: bool,
+) -> Vec<Uuid> {
+    if !trigger_initial_scan {
+        return Vec::new();
+    }
+
+    let targets = [(project_id, default_branch)];
+    enqueue_post_import_scans(pool, organization_id, &targets, requested_by).await
 }
 
 struct NewPublicProject {
@@ -1464,9 +1503,9 @@ impl std::fmt::Debug for UpdatePublicScmSettingsRequest {
 mod tests {
     use super::{
         apply_public_scm_settings_values, cache_is_fresh, create_public_project,
-        validate_settings_patch, ImportPublicRepositoryRequest, PublicRepositoryProbeCacheRow,
-        PublicScmProbeResponse, PublicScmProvider, PublicScmSettingsRow,
-        UpdatePublicScmSettingsRequest,
+        enqueue_public_import_scan, validate_settings_patch, ImportPublicRepositoryRequest,
+        PublicRepositoryProbeCacheRow, PublicScmProbeResponse, PublicScmProvider,
+        PublicScmSettingsRow, UpdatePublicScmSettingsRequest,
     };
     use crate::error::ApiResult;
     use crate::integrations::RemoteGitReference;
@@ -1488,6 +1527,16 @@ mod tests {
         );
         assert!(validate_settings_patch(&request(json!({"max_active_scan_jobs": 5}))).is_err());
         assert!(validate_settings_patch(&request(json!({"github_token": "  "}))).is_err());
+    }
+
+    #[test]
+    fn public_import_initial_scan_is_opt_in_by_default() {
+        let payload: ImportPublicRepositoryRequest = serde_json::from_value(json!({
+            "url": "https://github.com/octo/ephor"
+        }))
+        .expect("deserialize public repository import");
+
+        assert!(!payload.trigger_initial_scan);
     }
 
     #[test]
@@ -1579,6 +1628,88 @@ mod tests {
         db.cleanup().await;
     }
 
+    #[tokio::test]
+    async fn public_import_initial_scan_checkbox_queues_an_import_scan() {
+        let Some(db) = crate::test_harness::TestDb::with_migrations().await else {
+            return;
+        };
+        let organization = crate::db::bootstrap_default_organization(
+            db.pool(),
+            "public-import-scan-test",
+            "Public import scan test",
+        )
+        .await
+        .expect("bootstrap public import scan test organization");
+        sqlx::query(
+            "INSERT INTO organization_public_scm_settings (
+                organization_id, max_active_scan_jobs
+             )
+             VALUES ($1, 1)",
+        )
+        .bind(organization.id)
+        .execute(db.pool())
+        .await
+        .expect("enable public scanning for the test organization");
+        let user = crate::auth::bootstrap_admin_user(
+            db.pool(),
+            organization.id,
+            "public-import-scan-admin@ephor.local",
+            "Public-Import-Scan-Admin-86!",
+            "Public Import Scan Admin",
+            false,
+        )
+        .await
+        .expect("bootstrap public import scan admin");
+        let (payload, probe) = public_repository_fixture();
+        let project = create_public_project(
+            db.pool(),
+            &organization,
+            Some(user.id),
+            &user.email,
+            &payload,
+            &probe,
+        )
+        .await
+        .expect("create project and immutable public SCM link");
+
+        let no_scan_ids = enqueue_public_import_scan(
+            db.pool(),
+            organization.id,
+            project.id,
+            &project.default_branch,
+            user.id,
+            false,
+        )
+        .await;
+        assert_eq!(no_scan_ids, Vec::<Uuid>::new());
+
+        let scan_job_ids = enqueue_public_import_scan(
+            db.pool(),
+            organization.id,
+            project.id,
+            &project.default_branch,
+            user.id,
+            true,
+        )
+        .await;
+
+        assert_eq!(scan_job_ids.len(), 1);
+        let job: (String, String, String, Option<Uuid>) = sqlx::query_as(
+            "SELECT trigger_kind, ref_kind, ref_short_name, requested_by
+             FROM scan_jobs WHERE id = $1",
+        )
+        .bind(scan_job_ids[0])
+        .fetch_one(db.pool())
+        .await
+        .expect("read initial public ScanJob");
+        assert_eq!(job.0, "import");
+        assert_eq!(job.1, "branch");
+        assert_eq!(job.2, "main");
+        assert_eq!(job.3, Some(user.id));
+
+        db.cleanup().await;
+    }
+
     fn public_repository_fixture() -> (ImportPublicRepositoryRequest, PublicScmProbeResponse) {
         let now = Utc::now();
         (
@@ -1587,6 +1718,7 @@ mod tests {
                 slug: None,
                 name: None,
                 subpath: None,
+                trigger_initial_scan: false,
             },
             PublicScmProbeResponse {
                 provider: PublicScmProvider::GitHub,

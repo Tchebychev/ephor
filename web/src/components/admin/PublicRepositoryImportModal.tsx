@@ -38,17 +38,22 @@ export function PublicRepositoryImportModal({
   const urlInputRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
   const descriptionId = useId();
+  const initialScanDescriptionId = useId();
   const [url, setUrl] = useState("");
   const [providerError, setProviderError] = useState<string | null>(null);
   const [projectSlug, setProjectSlug] = useState("");
   const [projectName, setProjectName] = useState("");
   const [subpath, setSubpath] = useState("");
+  const [triggerInitialScan, setTriggerInitialScan] = useState(false);
   const [probedUrl, setProbedUrl] = useState<string | null>(null);
 
   const probeMutation = useMutation({
     mutationFn: (payload: PublicScmProbeRequest) =>
       api.probePublicRepository(organization.slug, payload),
-    onSuccess: (_probe, payload) => setProbedUrl(payload.url.trim()),
+    onSuccess: (probe, payload) => {
+      setProbedUrl(payload.url.trim());
+      if (!probe.default_branch) setTriggerInitialScan(false);
+    },
   });
   const importMutation = useMutation({
     mutationFn: async () => {
@@ -71,11 +76,22 @@ export function PublicRepositoryImportModal({
         slug,
         name: displayName,
         subpath: subpath.trim() || null,
+        trigger_initial_scan: triggerInitialScan,
       });
     },
     onSuccess: (response) => {
+      const importedMessage = `${response.project.name} (${response.project.slug}) importé depuis ${response.repo_full_name}`;
+      const scanJobCount = response.scan_job_ids?.length ?? 0;
       onImported(
-        `${response.project.name} (${response.project.slug}) importé depuis ${response.repo_full_name}.`,
+        scanJobCount > 0
+          ? `${importedMessage}. ${
+              scanJobCount === 1
+                ? "1 analyse serveur initiale mise en file."
+                : `${scanJobCount} analyses serveur initiales mises en file.`
+            }`
+          : triggerInitialScan
+            ? `${importedMessage}, mais l’analyse serveur initiale n’a pas été mise en file. Vous pourrez la lancer depuis Analyses serveur.`
+            : `${importedMessage}.`,
       );
       void queryClient.invalidateQueries({ queryKey: ["projects", organization.slug] });
       void queryClient.invalidateQueries({ queryKey: ["public-scm-settings", organization.slug] });
@@ -200,6 +216,7 @@ export function PublicRepositoryImportModal({
           onUrlChange={(value) => {
             setUrl(value);
             setProbedUrl(null);
+            setTriggerInitialScan(false);
             setProviderError(null);
             probeMutation.reset();
             importMutation.reset();
@@ -209,6 +226,30 @@ export function PublicRepositoryImportModal({
           onProjectSlugChange={setProjectSlug}
           onSubpathChange={setSubpath}
         />
+
+        {probe && !probe.is_stale && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12 }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <input
+                type="checkbox"
+                data-testid="public-repository-initial-scan"
+                aria-describedby={initialScanDescriptionId}
+                checked={triggerInitialScan}
+                disabled={pending || !probe.default_branch}
+                onChange={(event) => setTriggerInitialScan(event.currentTarget.checked)}
+              />
+              Lancer une analyse serveur initiale sur la branche par défaut après l’import
+            </label>
+            <p
+              id={initialScanDescriptionId}
+              style={{ margin: 0, color: "var(--text-muted)" }}
+            >
+              {probe.default_branch
+                ? "Ephor la lancera sans dépendre d’un pipeline CI configuré dans le dépôt."
+                : "Aucune branche par défaut n’est disponible pour l’analyse serveur initiale."}
+            </p>
+          </div>
+        )}
 
         {providerError && (
           <p

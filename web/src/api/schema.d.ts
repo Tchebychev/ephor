@@ -2888,6 +2888,8 @@ export interface components {
             slug?: string | null;
             /** @description Optional monorepo subpath. */
             subpath?: string | null;
+            /** @description Queue an initial server `ScanJob` on the default branch after import. */
+            trigger_initial_scan?: boolean;
             /** @description Canonical repository URL on `github.com` or `gitlab.com`. */
             url: string;
         };
@@ -2901,6 +2903,8 @@ export interface components {
             provider: components["schemas"]["PublicScmProvider"];
             /** @description Canonical provider repository path. */
             repo_full_name: string;
+            /** @description `ScanJob` UUIDs enqueued when `trigger_initial_scan = true`. */
+            scan_job_ids?: string[];
         };
         /** @description Details of one imported GitLab project. */
         ImportedGitLabProjectResponse: {
