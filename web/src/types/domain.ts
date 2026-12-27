@@ -65,6 +65,10 @@ export type ImportGitLabProjectItem = components["schemas"]["ImportGitLabProject
 export type ImportGitLabProjectsRequest = components["schemas"]["ImportGitLabProjectsRequest"];
 export type ImportedGitLabProjectResponse = components["schemas"]["ImportedGitLabProjectResponse"];
 export type ImportGitLabProjectsResponse = components["schemas"]["ImportGitLabProjectsResponse"];
+export type ImportPublicRepositoryRequest =
+  components["schemas"]["ImportPublicRepositoryRequest"];
+export type ImportPublicRepositoryResponse =
+  components["schemas"]["ImportPublicRepositoryResponse"];
 export type LdapGroupMapping = components["schemas"]["LdapGroupMapping"];
 export type LdapLoginRequest = components["schemas"]["LdapLoginRequest"];
 export type LdapProviderResponse = components["schemas"]["LdapProviderResponse"];
@@ -77,6 +81,11 @@ export type OutboundWebhookResponse = components["schemas"]["OutboundWebhookResp
 export type PreviewScanScheduleRequest = components["schemas"]["PreviewScanScheduleRequest"];
 export type PreviewScanScheduleResponse = components["schemas"]["PreviewScanScheduleResponse"];
 export type ProjectResponse = components["schemas"]["ProjectResponse"];
+export type PublicScmProbeRequest = components["schemas"]["PublicScmProbeRequest"];
+export type PublicScmProbeResponse = components["schemas"]["PublicScmProbeResponse"];
+export type PublicScmProvider = components["schemas"]["PublicScmProvider"];
+export type PublicScmSettingsResponse = components["schemas"]["PublicScmSettingsResponse"];
+export type RemoteGitReference = components["schemas"]["RemoteGitReference"];
 export type PublicAuthProvider = components["schemas"]["PublicAuthProvider"];
 export type PublicLdapProvider = components["schemas"]["PublicLdapProvider"];
 export type QualityGateOverview = components["schemas"]["QualityGateOverview"];
@@ -113,6 +122,8 @@ export type UpdateOrganizationRequest = components["schemas"]["UpdateOrganizatio
 export type UpdateSecurityGateRequest = components["schemas"]["UpdateSecurityGateRequest"];
 export type UpdateOutboundWebhookRequest = components["schemas"]["UpdateOutboundWebhookRequest"];
 export type UpdateProjectRequest = components["schemas"]["UpdateProjectRequest"];
+export type UpdatePublicScmSettingsRequest =
+  components["schemas"]["UpdatePublicScmSettingsRequest"];
 export type UpdateScanScheduleRequest = components["schemas"]["UpdateScanScheduleRequest"];
 export type UpdatedOutboundWebhookResponse = components["schemas"]["UpdatedOutboundWebhookResponse"];
 export type UserSummary = components["schemas"]["UserSummary"];

@@ -37,6 +37,8 @@ import type {
   ImportGitHubRepositoriesResponse,
   ImportGitLabProjectsRequest,
   ImportGitLabProjectsResponse,
+  ImportPublicRepositoryRequest,
+  ImportPublicRepositoryResponse,
   IntegrationHealthResponse,
   LdapLoginRequest,
   LdapProviderResponse,
@@ -56,6 +58,9 @@ import type {
   UpdateRegistryRequest,
   PublicAuthProvider,
   PublicLdapProvider,
+  PublicScmProbeRequest,
+  PublicScmProbeResponse,
+  PublicScmSettingsResponse,
   QualityGateSeverity,
   RbacRole,
   ScanJobResponse,
@@ -72,6 +77,7 @@ import type {
   UpdateGitLabConnectionRequest,
   UpdateLdapProviderRequest,
   UpdateOrganizationRequest,
+  UpdatePublicScmSettingsRequest,
   UpdateOutboundWebhookRequest,
   UpdateProjectRequest,
   UpdateSecurityGateRequest,
@@ -489,6 +495,43 @@ export const api = {
     const payload: BulkDeleteProjectsRequest = { project_ids: projectIds };
     return apiRequest<BulkDeleteProjectsResponse>(
       `/api/v1/organizations/${encodeURIComponent(org)}/projects/bulk-delete`,
+      { method: "POST", body: payload },
+    );
+  },
+
+  // Public GitHub.com and GitLab.com repositories
+  getPublicScmSettings(org: string): Promise<PublicScmSettingsResponse> {
+    return apiRequest<PublicScmSettingsResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/public-scm`,
+    );
+  },
+
+  updatePublicScmSettings(
+    org: string,
+    payload: UpdatePublicScmSettingsRequest,
+  ): Promise<PublicScmSettingsResponse> {
+    return apiRequest<PublicScmSettingsResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/public-scm`,
+      { method: "PATCH", body: payload },
+    );
+  },
+
+  probePublicRepository(
+    org: string,
+    payload: PublicScmProbeRequest,
+  ): Promise<PublicScmProbeResponse> {
+    return apiRequest<PublicScmProbeResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/public-scm/probe`,
+      { method: "POST", body: payload },
+    );
+  },
+
+  importPublicRepository(
+    org: string,
+    payload: ImportPublicRepositoryRequest,
+  ): Promise<ImportPublicRepositoryResponse> {
+    return apiRequest<ImportPublicRepositoryResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/public-scm/import`,
       { method: "POST", body: payload },
     );
   },
