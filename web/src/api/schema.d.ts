@@ -3510,7 +3510,7 @@ export interface components {
             inventory_cache_ttl_secs: number;
             /**
              * Format: int32
-             * @description Maximum concurrent public `ScanJobs` for this organization.
+             * @description Maximum concurrent public `ScanJobs` for this organization; zero means unlimited.
              */
             max_active_scan_jobs: number;
             /** @description Provider quota/cooldown status for the scopes active in this organization. */
@@ -4374,7 +4374,7 @@ export interface components {
             inventory_cache_ttl_secs?: number | null;
             /**
              * Format: int32
-             * @description Concurrent public `ScanJob` limit (`1..=4`).
+             * @description Concurrent public `ScanJob` limit (`0..=4`, where zero means unlimited).
              */
             max_active_scan_jobs?: number | null;
         };

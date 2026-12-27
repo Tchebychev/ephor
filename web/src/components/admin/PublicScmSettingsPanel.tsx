@@ -25,7 +25,7 @@ export function PublicScmSettingsPanel({
 }) {
   const queryClient = useQueryClient();
   const [cacheTtl, setCacheTtl] = useState("600");
-  const [maxActiveJobs, setMaxActiveJobs] = useState("1");
+  const [maxActiveJobs, setMaxActiveJobs] = useState("0");
   const [githubToken, setGithubToken] = useState("");
   const [gitlabToken, setGitlabToken] = useState("");
   const [clearGithubToken, setClearGithubToken] = useState(false);
@@ -85,7 +85,8 @@ export function PublicScmSettingsPanel({
             Dépôts publics {provider === "github" ? "GitHub" : "GitLab"}
           </h2>
           <p style={{ margin: "5px 0 0", color: "var(--text-muted)", fontSize: 12 }}>
-            Le cache et la limite d’analyses sont partagés entre les deux fournisseurs. Le jeton
+            Les paramètres sont partagés entre GitHub et GitLab. Une limite de 0 signifie illimitée;
+            le nombre de scans réellement exécutés en parallèle dépend des workers. Le jeton
             facultatif ci-dessous sert uniquement aux appels API en lecture; les fetch Git restent
             anonymes.
           </p>

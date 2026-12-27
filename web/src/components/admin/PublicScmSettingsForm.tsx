@@ -50,7 +50,8 @@ export function PublicScmSettingsForm({
     cacheTtlValue >= 60 &&
     cacheTtlValue <= 86_400 &&
     Number.isInteger(maxActiveJobsValue) &&
-    maxActiveJobsValue >= 1 &&
+    maxActiveJobs.trim() !== "" &&
+    maxActiveJobsValue >= 0 &&
     maxActiveJobsValue <= 4;
 
   return (
@@ -79,17 +80,20 @@ export function PublicScmSettingsForm({
           />
         </label>
         <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12 }}>
-          Analyses publiques simultanées par organisation
+          Limite d’analyses publiques en attente ou en cours par organisation
           <input
             type="number"
             className="cc-input"
             data-testid="public-scm-max-active-jobs"
-            min={1}
+            min={0}
             max={4}
             step={1}
             value={maxActiveJobs}
             onChange={(event) => onMaxActiveJobsChange(event.currentTarget.value)}
           />
+          <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
+            0 = illimitée; les workers limitent le nombre de scans exécutés en parallèle.
+          </span>
         </label>
       </div>
 

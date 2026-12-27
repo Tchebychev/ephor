@@ -1158,6 +1158,61 @@ mod tests {
         db.cleanup().await;
     }
 
+    #[tokio::test]
+    async fn unlimited_public_scan_jobs_allow_another_job_while_one_is_running() {
+        let Some((db, active_scan_job_id, _queue_job)) = running_public_scan_job_fixture().await
+        else {
+            return;
+        };
+        let pool = db.pool();
+        let (organization_id, project_id): (Uuid, Uuid) =
+            sqlx::query_as("SELECT organization_id, project_id FROM scan_jobs WHERE id = $1")
+                .bind(active_scan_job_id)
+                .fetch_one(pool)
+                .await
+                .expect("read active public ScanJob owner");
+        sqlx::query(
+            "UPDATE organization_public_scm_settings
+             SET max_active_scan_jobs = 0
+             WHERE organization_id = $1",
+        )
+        .bind(organization_id)
+        .execute(pool)
+        .await
+        .expect("set unlimited public ScanJob concurrency");
+
+        let outcome = create_or_deduplicate_scan_job(
+            pool,
+            organization_id,
+            project_id,
+            None,
+            ScanJobTrigger::Manual,
+            GitRefKind::Branch,
+            "next",
+            &Pillar::all(),
+            None,
+        )
+        .await
+        .expect("queue public ScanJob without an organization limit");
+        assert!(outcome.created);
+        assert_eq!(outcome.job.status, "queued");
+
+        let active_jobs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)
+             FROM scan_jobs j
+             JOIN public_project_links l ON l.project_id = j.project_id
+             WHERE j.organization_id = $1
+               AND j.status IN ('queued', 'running')",
+        )
+        .bind(organization_id)
+        .fetch_one(pool)
+        .await
+        .expect("count active public ScanJobs");
+        assert_eq!(active_jobs, 2);
+
+        db.cleanup().await;
+    }
+
     async fn running_public_scan_job_fixture() -> Option<(TestDb, Uuid, Job)> {
         let db = TestDb::with_migrations().await?;
         let pool = db.pool();

@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(public SCM)* adapt API pacing to provider quota headers and reserve remaining requests for interactive probes
 - *(security gates)* support nested `AND`/`OR` condition groups in one policy
 
+### Changed
+
+- *(public SCM)* allow an unlimited ScanJob queue by default while keeping actual execution bounded by scanner workers
+
 ### Fixed
 
 - *(public SCM)* check API availability before fetching Git references and return distinct rate-limit causes with retry delays

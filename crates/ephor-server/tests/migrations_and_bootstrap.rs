@@ -272,7 +272,7 @@ async fn public_scm_identity_schema_requires_repository_ids_and_scopes_leases() 
     .fetch_one(pool)
     .await
     .expect("insert public SCM settings with safe scan concurrency default");
-    assert_eq!(max_active_jobs, 1);
+    assert_eq!(max_active_jobs, 0);
 
     let project_id: Uuid = sqlx::query_scalar(
         "INSERT INTO projects (organization_id, slug, name, default_branch)
@@ -338,6 +338,47 @@ async fn public_scm_identity_schema_requires_repository_ids_and_scopes_leases() 
         .expect("public SCM request-budget column query should succeed");
         assert!(exists, "expected `{table}.{column}` from migration 0032");
     }
+
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn public_scm_migration_makes_existing_scan_job_limits_unlimited() {
+    let Some(db) = TestDb::with_migrations().await else {
+        return;
+    };
+    let organization =
+        bootstrap_default_organization(db.pool(), "public-scm-unlimited", "Public SCM Unlimited")
+            .await
+            .expect("bootstrap organization with an existing public scan limit");
+    sqlx::query(
+        "INSERT INTO organization_public_scm_settings (organization_id, max_active_scan_jobs)
+         VALUES ($1, 3)",
+    )
+    .bind(organization.id)
+    .execute(db.pool())
+    .await
+    .expect("insert existing public scan limit");
+
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = $1")
+        .bind(34_i64)
+        .execute(db.pool())
+        .await
+        .expect("simulate the database before migration 0034");
+    run_migrations(db.pool())
+        .await
+        .expect("apply unlimited public scan job migration");
+
+    let max_active_jobs: i16 = sqlx::query_scalar(
+        "SELECT max_active_scan_jobs
+         FROM organization_public_scm_settings
+         WHERE organization_id = $1",
+    )
+    .bind(organization.id)
+    .fetch_one(db.pool())
+    .await
+    .expect("read migrated public scan limit");
+    assert_eq!(max_active_jobs, 0);
 
     db.cleanup().await;
 }

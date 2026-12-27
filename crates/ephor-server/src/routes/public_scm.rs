@@ -54,7 +54,7 @@ pub struct PublicScmSettingsResponse {
     pub has_gitlab_token: bool,
     /// Per-organization reference inventory cache duration, in seconds.
     pub inventory_cache_ttl_secs: i32,
-    /// Maximum concurrent public `ScanJobs` for this organization.
+    /// Maximum concurrent public `ScanJobs` for this organization; zero means unlimited.
     pub max_active_scan_jobs: i16,
     /// Provider quota/cooldown status for the scopes active in this organization.
     #[serde(default)]
@@ -110,7 +110,7 @@ pub struct UpdatePublicScmSettingsRequest {
     /// Reference inventory cache duration (`60..=86400` seconds).
     #[serde(default)]
     pub inventory_cache_ttl_secs: Option<i32>,
-    /// Concurrent public `ScanJob` limit (`1..=4`).
+    /// Concurrent public `ScanJob` limit (`0..=4`, where zero means unlimited).
     #[serde(default)]
     pub max_active_scan_jobs: Option<i16>,
 }
@@ -264,10 +264,10 @@ fn validate_settings_patch(payload: &UpdatePublicScmSettingsRequest) -> ApiResul
     }
     if payload
         .max_active_scan_jobs
-        .is_some_and(|limit| !(1..=4).contains(&limit))
+        .is_some_and(|limit| !(0..=4).contains(&limit))
     {
         return Err(ApiError::bad_request(
-            "max_active_scan_jobs must be between 1 and 4",
+            "max_active_scan_jobs must be between 0 and 4, where 0 means unlimited",
         ));
     }
     for (provider, token, clear) in [
@@ -1666,7 +1666,6 @@ mod tests {
     use crate::error::ApiResult;
     use crate::integrations::rate_limit::RateLimitRejectionReason;
     use crate::integrations::RemoteGitReference;
-    use axum::http::StatusCode;
     use chrono::{Duration, Utc};
     use serde_json::json;
     use sqlx::PgPool;
@@ -1684,6 +1683,11 @@ mod tests {
         );
         assert!(validate_settings_patch(&request(json!({"max_active_scan_jobs": 5}))).is_err());
         assert!(validate_settings_patch(&request(json!({"github_token": "  "}))).is_err());
+    }
+
+    #[test]
+    fn settings_patch_accepts_unlimited_public_scan_jobs() {
+        assert!(validate_settings_patch(&request(json!({"max_active_scan_jobs": 0}))).is_ok());
     }
 
     #[test]
@@ -1760,7 +1764,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn public_project_without_settings_is_scan_eligible_and_uses_default_limit() {
+    async fn public_project_without_settings_is_scan_eligible_and_unlimited_by_default() {
         let Some(db) = crate::test_harness::TestDb::with_migrations().await else {
             return;
         };
@@ -1783,7 +1787,14 @@ mod tests {
         assert!(project.server_scan_eligible);
 
         assert_public_link_and_inventory(db.pool(), project.id).await;
-        assert_public_scan_job_limit(db.pool(), &organization, project.id, &payload, &probe).await;
+        assert_public_scan_jobs_are_unlimited_by_default(
+            db.pool(),
+            &organization,
+            project.id,
+            &payload,
+            &probe,
+        )
+        .await;
 
         let duplicate =
             create_public_project(db.pool(), &organization, None, "test", &payload, &probe).await;
@@ -1938,7 +1949,7 @@ mod tests {
         assert_eq!(inventory_source, "git_smart_http");
     }
 
-    async fn assert_public_scan_job_limit(
+    async fn assert_public_scan_jobs_are_unlimited_by_default(
         pool: &PgPool,
         organization: &crate::db::Organization,
         project_id: Uuid,
@@ -1964,14 +1975,11 @@ mod tests {
             create_public_project(pool, organization, None, "test", &secondary_payload, probe)
                 .await
                 .expect("import a second monorepo subpath from the same public repository");
-        let over_limit =
-            create_test_public_scan_job(pool, organization.id, secondary_project.id).await;
-        assert!(
-            over_limit
-                .as_ref()
-                .is_err_and(|error| error.status == StatusCode::CONFLICT),
-            "concurrent public ScanJobs must respect the organization limit"
-        );
+        let secondary_scan =
+            create_test_public_scan_job(pool, organization.id, secondary_project.id)
+                .await
+                .expect("queue a second public ScanJob without a default organization cap");
+        assert!(secondary_scan.created);
     }
 
     #[test]
@@ -1982,7 +1990,7 @@ mod tests {
         apply_public_scm_settings_values(&payload, &mut settings);
 
         assert_eq!(settings.inventory_cache_ttl_secs, 3600);
-        assert_eq!(settings.max_active_scan_jobs, 1);
+        assert_eq!(settings.max_active_scan_jobs, 0);
     }
 
     async fn create_test_public_scan_job(

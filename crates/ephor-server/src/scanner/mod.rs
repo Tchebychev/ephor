@@ -591,20 +591,22 @@ async fn check_public_scan_job_limit(
         return Ok(existing);
     }
 
-    let active_public_jobs: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)
-         FROM scan_jobs j
-         JOIN public_project_links l ON l.project_id = j.project_id
-         WHERE j.organization_id = $1
-           AND j.status IN ('queued', 'running')",
-    )
-    .bind(organization_id)
-    .fetch_one(&mut **tx)
-    .await?;
-    if active_public_jobs >= i64::from(max_active_scan_jobs) {
-        return Err(ApiError::conflict(
-            "the organization's concurrent public ScanJob limit has been reached",
-        ));
+    if max_active_scan_jobs > 0 {
+        let active_public_jobs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)
+             FROM scan_jobs j
+             JOIN public_project_links l ON l.project_id = j.project_id
+             WHERE j.organization_id = $1
+               AND j.status IN ('queued', 'running')",
+        )
+        .bind(organization_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if active_public_jobs >= i64::from(max_active_scan_jobs) {
+            return Err(ApiError::conflict(
+                "the organization's concurrent public ScanJob limit has been reached",
+            ));
+        }
     }
     Ok(None)
 }

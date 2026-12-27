@@ -28,7 +28,7 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
         has_github_token: false,
         has_gitlab_token: false,
         inventory_cache_ttl_secs: 600,
-        max_active_scan_jobs: 1,
+        max_active_scan_jobs: 0,
         rate_limits: [
           {
             provider: "github",
@@ -182,6 +182,7 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   await expect(page.getByTestId("gh-installations-list")).toBeVisible();
   await page.getByTestId("scm-source-mode-public-github").click();
   await expect(page.getByTestId("public-scm-settings-card")).toBeVisible();
+  await expect(page.getByTestId("public-scm-max-active-jobs")).toHaveValue("0");
   await expect(page.getByTestId("public-scm-quota-card-github")).toContainText("58 / 60");
   await expect(page.getByTestId("public-scm-quota-card-github")).toContainText(
     "facultatif",

@@ -143,7 +143,7 @@ async fn public_scm_settings_are_always_available_and_patchable_by_admin() {
     assert_eq!(initial["has_github_token"], false);
     assert_eq!(initial["has_gitlab_token"], false);
     assert_eq!(initial["inventory_cache_ttl_secs"], 600);
-    assert_eq!(initial["max_active_scan_jobs"], 1);
+    assert_eq!(initial["max_active_scan_jobs"], 0);
     assert_eq!(initial["rate_limits"].as_array().map(Vec::len), Some(4));
 
     let disabled = client
@@ -174,6 +174,19 @@ async fn public_scm_settings_are_always_available_and_patchable_by_admin() {
     assert!(updated.get("enabled").is_none());
     assert_eq!(updated["inventory_cache_ttl_secs"], 3600);
     assert_eq!(updated["max_active_scan_jobs"], 2);
+
+    let unlimited = client
+        .patch(&url)
+        .header(COOKIE, &session.cookie)
+        .header(ORIGIN, server.base_url())
+        .header("X-CSRF-Token", &session.csrf_token)
+        .json(&json!({"max_active_scan_jobs": 0}))
+        .send()
+        .await
+        .expect("set unlimited public ScanJobs");
+    assert_eq!(unlimited.status(), StatusCode::OK);
+    let unlimited: Value = unlimited.json().await.expect("unlimited settings JSON");
+    assert_eq!(unlimited["max_active_scan_jobs"], 0);
 
     server.shutdown().await;
 }
