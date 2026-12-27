@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(admin UI)* separate public repository imports from private GitHub and GitLab integrations
 - *(security gates)* support nested `AND`/`OR` condition groups in one policy
 
+### Fixed
+
+- *(public SCM)* handle GitHub protocol-v2 reference advertisements during anonymous repository checks
+
 ## [0.3.0](https://github.com/Tchebychev/ephor/compare/0.2.0...0.3.0) - 2026-12-17
 
 ### Added

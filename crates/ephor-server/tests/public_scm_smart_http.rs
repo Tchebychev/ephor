@@ -15,6 +15,8 @@ type RequestLog = Arc<Mutex<Vec<RecordedRequest>>>;
 #[derive(Clone, Copy)]
 enum MockMode {
     V2,
+    V2ServicePreamble,
+    V2ResponseEnd,
     V0,
     RateLimited,
     Redirect,
@@ -60,19 +62,24 @@ async fn mock_git_http(State(state): State<MockState>, request: Request<Body>) -
             response
         }
         (MockMode::Oversized, Method::GET) => git_response(vec![b'x'; 16 * 1024 * 1024 + 1]),
-        (MockMode::V2, Method::GET) => {
+        (MockMode::V2 | MockMode::V2ServicePreamble | MockMode::V2ResponseEnd, Method::GET) => {
             assert_eq!(
                 headers
                     .get("git-protocol")
                     .and_then(|value| value.to_str().ok()),
                 Some("version=2")
             );
-            let mut body = pkt_line("version 2\n");
+            let mut body = Vec::new();
+            if matches!(state.mode, MockMode::V2ServicePreamble) {
+                body.extend(pkt_line("# service=git-upload-pack\n"));
+                body.extend_from_slice(b"0000");
+            }
+            body.extend(pkt_line("version 2\n"));
             body.extend(pkt_line("ls-refs\n"));
             body.extend(b"0000");
             git_response(body)
         }
-        (MockMode::V2, Method::POST) => {
+        (MockMode::V2 | MockMode::V2ServicePreamble | MockMode::V2ResponseEnd, Method::POST) => {
             assert!(uri.ends_with("/git-upload-pack"));
             assert!(headers
                 .get("content-type")
@@ -91,6 +98,9 @@ async fn mock_git_http(State(state): State<MockState>, request: Request<Body>) -
             body.extend(pkt_line(&format!("{OID_C} refs/tags/v1.0^{{}}\n")));
             body.extend(pkt_line(&format!("{OID_D} refs/pull/42/head\n")));
             body.extend(b"0000");
+            if matches!(state.mode, MockMode::V2ResponseEnd) {
+                body.extend(b"0002");
+            }
             git_response(body)
         }
         (MockMode::V0, Method::GET) => {
@@ -187,6 +197,32 @@ async fn protocol_v2_lists_only_branches_and_tags_and_resolves_head_symref() {
     assert_eq!(requests.lock().unwrap().len(), 2);
 
     server.abort();
+}
+
+#[tokio::test]
+async fn protocol_v2_accepts_response_end_after_the_reference_flush() {
+    let (clone_url, _requests, server) = start_mock(MockMode::V2ResponseEnd).await;
+
+    let result = test_client().list_references(&clone_url).await;
+
+    server.abort();
+    assert!(
+        result.is_ok(),
+        "valid Git protocol v2 response-end was rejected: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn protocol_v2_accepts_http_service_preamble_before_capabilities() {
+    let (clone_url, _requests, server) = start_mock(MockMode::V2ServicePreamble).await;
+
+    let result = test_client().list_references(&clone_url).await;
+
+    server.abort();
+    assert!(
+        result.is_ok(),
+        "valid GitHub-style protocol v2 preamble was rejected: {result:?}"
+    );
 }
 
 #[tokio::test]

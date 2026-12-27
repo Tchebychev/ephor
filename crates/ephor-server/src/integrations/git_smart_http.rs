@@ -350,7 +350,19 @@ fn parse_v2_capabilities(body: &[u8]) -> Result<Option<bool>, GitSmartHttpError>
     if !matches!(packets.last(), Some(Packet::Flush)) {
         return Err(GitSmartHttpError::InvalidResponse);
     }
-    let Some(Packet::Data(version)) = packets.first() else {
+    let version_index = if let Some(Packet::Data(first)) = packets.first() {
+        if trim_lf(first)? == "# service=git-upload-pack" {
+            if !matches!(packets.get(1), Some(Packet::Flush)) {
+                return Err(GitSmartHttpError::InvalidResponse);
+            }
+            2
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    let Some(Packet::Data(version)) = packets.get(version_index) else {
         return Ok(None);
     };
     if trim_lf(version)? != "version 2" {
@@ -358,7 +370,7 @@ fn parse_v2_capabilities(body: &[u8]) -> Result<Option<bool>, GitSmartHttpError>
     }
 
     let mut supports_ls_refs = false;
-    for packet in packets.iter().skip(1) {
+    for packet in packets.iter().skip(version_index + 1) {
         match packet {
             Packet::Data(capability) => {
                 let capability = trim_lf(capability)?;
@@ -418,7 +430,20 @@ fn parse_ref_records(
     start: usize,
     protocol: GitSmartHttpProtocol,
 ) -> Result<GitSmartHttpInventory, GitSmartHttpError> {
-    if !matches!(packets.last(), Some(Packet::Flush)) {
+    let response_packets = if protocol == GitSmartHttpProtocol::V2
+        && matches!(packets.last(), Some(Packet::ResponseEnd))
+    {
+        if !matches!(
+            packets.get(packets.len().saturating_sub(2)),
+            Some(Packet::Flush)
+        ) {
+            return Err(GitSmartHttpError::InvalidResponse);
+        }
+        &packets[..packets.len() - 1]
+    } else {
+        packets
+    };
+    if !matches!(response_packets.last(), Some(Packet::Flush)) {
         return Err(GitSmartHttpError::InvalidResponse);
     }
     let mut default_branch = None;
@@ -427,11 +452,11 @@ fn parse_ref_records(
     let mut branch_oids = Vec::new();
     let mut seen: HashSet<(&'static str, String)> = HashSet::new();
 
-    let ref_packets = packets.iter().skip(start);
+    let ref_packets = response_packets.iter().skip(start);
     for (index, packet) in ref_packets.enumerate() {
         let Packet::Data(payload) = packet else {
             if matches!(packet, Packet::Flush) {
-                if packets.get(start + index + 1).is_some() {
+                if response_packets.get(start + index + 1).is_some() {
                     return Err(GitSmartHttpError::InvalidResponse);
                 }
                 break;
