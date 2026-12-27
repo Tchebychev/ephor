@@ -15,6 +15,69 @@ test.afterAll(async () => {
 test("Admin manages public repositories from the matching SCM menu", async ({ page }) => {
   const organizationPath = `/api/v1/organizations/${encodeURIComponent(server.orgSlug)}/integrations/public-scm`;
   let probeRequests = 0;
+  await page.route(`**${organizationPath}`, async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    const now = Date.now();
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        has_github_token: false,
+        has_gitlab_token: false,
+        inventory_cache_ttl_secs: 600,
+        max_active_scan_jobs: 1,
+        rate_limits: [
+          {
+            provider: "github",
+            channel: "api",
+            is_authenticated: false,
+            limit: 60,
+            remaining: 58,
+            reset_at: new Date(now + 3_600_000).toISOString(),
+            cooldown_until: null,
+            next_request_at: new Date(now + 2_000).toISOString(),
+            updated_at: new Date(now).toISOString(),
+          },
+          {
+            provider: "github",
+            channel: "git",
+            is_authenticated: false,
+            limit: null,
+            remaining: null,
+            reset_at: null,
+            cooldown_until: null,
+            next_request_at: null,
+            updated_at: null,
+          },
+          {
+            provider: "gitlab",
+            channel: "api",
+            is_authenticated: false,
+            limit: 60,
+            remaining: 52,
+            reset_at: new Date(now + 3_600_000).toISOString(),
+            cooldown_until: null,
+            next_request_at: null,
+            updated_at: new Date(now).toISOString(),
+          },
+          {
+            provider: "gitlab",
+            channel: "git",
+            is_authenticated: false,
+            limit: null,
+            remaining: null,
+            reset_at: null,
+            cooldown_until: null,
+            next_request_at: null,
+            updated_at: null,
+          },
+        ],
+      }),
+    });
+  });
   await page.route(`**${organizationPath}/probe`, async (route) => {
     probeRequests += 1;
     const request = route.request().postDataJSON();
@@ -119,6 +182,10 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   await expect(page.getByTestId("gh-installations-list")).toBeVisible();
   await page.getByTestId("scm-source-mode-public-github").click();
   await expect(page.getByTestId("public-scm-settings-card")).toBeVisible();
+  await expect(page.getByTestId("public-scm-quota-card-github")).toContainText("58 / 60");
+  await expect(page.getByTestId("public-scm-quota-card-github")).toContainText(
+    "facultatif",
+  );
   await expect(page.getByTestId("public-scm-github-token")).toBeVisible();
   await expect(page.getByTestId("public-scm-gitlab-token")).toHaveCount(0);
   await expect(page.getByTestId("public-scm-enabled")).toHaveCount(0);
@@ -201,6 +268,85 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   await expect(page.getByTestId("public-scm-provider-gitlab")).toContainText(
     "Public SCM Platform (public-scm-platform) importé",
   );
+});
+
+test("public SCM local pacing errors explain their cause and retry delay", async ({ page }) => {
+  const organizationPath = `/api/v1/organizations/${encodeURIComponent(server.orgSlug)}/integrations/public-scm`;
+  let probeRequests = 0;
+  await page.route(`**${organizationPath}/probe`, async (route) => {
+    probeRequests += 1;
+    if (probeRequests === 1) {
+      await route.fulfill({
+        status: 429,
+        headers: { "Retry-After": "1" },
+        contentType: "application/json",
+        body: JSON.stringify({
+          error: "public_scm_local_pacing",
+          message: "public SCM request is delayed by Ephor's local pacing policy",
+          retry_after_secs: 3,
+        }),
+      });
+      return;
+    }
+    if (probeRequests === 2) {
+      await route.fulfill({
+        status: 429,
+        headers: { "Retry-After": "2" },
+        contentType: "application/json",
+        body: JSON.stringify({
+          error: "public_scm_provider_rate_limited",
+          message: "public SCM provider rate-limited this API request",
+        }),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        provider: "github",
+        repo_full_name: "octo/ephor",
+        external_repo_id: "12345",
+        web_url: "https://github.com/octo/ephor",
+        clone_url: "https://github.com/octo/ephor.git",
+        default_branch: "main",
+        references: [{ name: "main", kind: "branch", last_activity_at: null }],
+        source_mode: "git_smart_http_v2",
+        is_cached: false,
+        is_stale: false,
+        checked_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+      }),
+    });
+  });
+
+  await page.goto(server.baseUrl, { waitUntil: "networkidle" });
+  await page.getByTestId("login-email-input").fill(server.adminEmail);
+  await page.getByTestId("login-password-input").fill(server.adminPassword);
+  await page.getByTestId("login-submit-btn").click();
+  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await page.getByTestId("admin-nav-github").click();
+  await page.getByTestId("scm-source-mode-public-github").click();
+  await page.getByTestId("open-public-repository-import-github").click();
+
+  const dialog = page.getByTestId("public-repository-import-dialog");
+  await dialog.getByTestId("public-repository-url").fill("https://github.com/octo/ephor");
+  await dialog.getByTestId("public-repository-probe").click();
+  await expect(dialog.getByRole("alert")).toContainText("Ephor a temporairement ralenti");
+  const retry = dialog.getByTestId("public-scm-retry");
+  await expect(retry).toBeDisabled();
+  await expect(retry).toContainText("Réessayer dans 3 s");
+  await expect(retry).toBeEnabled({ timeout: 6_000 });
+  await retry.click();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "Le fournisseur SCM a réellement limité cette requête.",
+  );
+  await expect(retry).toBeDisabled();
+  await expect(retry).toContainText("Réessayer dans 2 s");
+  await expect(retry).toBeEnabled({ timeout: 6_000 });
+  await retry.click();
+  await expect(dialog.getByTestId("public-repository-probe-result")).toContainText("octo/ephor");
+  expect(probeRequests).toBe(3);
 });
 
 test("Admin can manage existing projects without creating an empty project", async ({ page }) => {

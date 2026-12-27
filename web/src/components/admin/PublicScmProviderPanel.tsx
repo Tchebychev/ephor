@@ -7,6 +7,7 @@ import type { AdminTabProps } from "../../extensions/registry";
 import type { PublicScmProvider } from "../../types/domain";
 import { effectiveOrgRole, roleSatisfies } from "../../types/domain";
 import { PublicRepositoryImportModal } from "./PublicRepositoryImportModal";
+import { PublicScmQuotaCard } from "./PublicScmQuotaCard";
 import { PublicScmSettingsPanel } from "./PublicScmSettingsPanel";
 
 const PROVIDER_LABELS: Record<PublicScmProvider, string> = {
@@ -30,6 +31,7 @@ export function PublicScmProviderPanel({
     queryFn: () => api.getPublicScmSettings(organization.slug),
     enabled: canImport,
     retry: false,
+    refetchInterval: 30_000,
   });
   const projectsQuery = useQuery({
     queryKey: ["projects", organization.slug],
@@ -46,6 +48,12 @@ export function PublicScmProviderPanel({
       style={{ display: "flex", flexDirection: "column", gap: 18 }}
       data-testid={`public-scm-provider-${provider}`}
     >
+      <PublicScmQuotaCard
+        provider={provider}
+        settings={settingsQuery.data}
+        isLoading={settingsQuery.isPending}
+        isError={settingsQuery.isError}
+      />
       {isAdmin && (
         <PublicScmSettingsPanel
           organization={organization}

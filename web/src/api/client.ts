@@ -106,16 +106,33 @@ export function getCsrfToken(): string | null {
 export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly retryAfterSecs: number | null;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    retryAfterSecs: number | null = null,
+  ) {
     super(message);
     this.name = "ApiClientError";
     this.status = status;
     this.code = code;
+    this.retryAfterSecs = retryAfterSecs;
   }
 }
 
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+function parseRetryAfterHeader(value: string | null): number | null {
+  if (!value) return null;
+  const seconds = Number(value.trim());
+  if (Number.isFinite(seconds)) return Math.max(0, Math.ceil(seconds));
+  const retryAt = Date.parse(value);
+  return Number.isNaN(retryAt)
+    ? null
+    : Math.max(0, Math.ceil((retryAt - Date.now()) / 1000));
+}
 
 interface RequestOptions {
   method?: string;
@@ -148,14 +165,22 @@ async function apiRequest<T>(path: string, options: RequestOptions = {}): Promis
   if (!response.ok) {
     let code = `http_${response.status}`;
     let message = response.statusText || "Request failed";
+    let retryAfterSecs = parseRetryAfterHeader(response.headers.get("Retry-After"));
     try {
       const errBody = (await response.json()) as Partial<ApiErrorBody>;
       if (typeof errBody.error === "string") code = errBody.error;
       if (typeof errBody.message === "string") message = errBody.message;
+      if (
+        typeof errBody.retry_after_secs === "number" &&
+        Number.isFinite(errBody.retry_after_secs) &&
+        errBody.retry_after_secs >= 0
+      ) {
+        retryAfterSecs = Math.ceil(errBody.retry_after_secs);
+      }
     } catch {
       // Ignore non-JSON error payloads.
     }
-    throw new ApiClientError(response.status, code, message);
+    throw new ApiClientError(response.status, code, message, retryAfterSecs);
   }
 
   if (options.responseType === "void" || response.status === 204) {

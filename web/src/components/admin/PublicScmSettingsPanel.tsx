@@ -30,19 +30,16 @@ export function PublicScmSettingsPanel({
   const [gitlabToken, setGitlabToken] = useState("");
   const [clearGithubToken, setClearGithubToken] = useState(false);
   const [clearGitlabToken, setClearGitlabToken] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; message: string } | null>(
     null,
   );
 
   useEffect(() => {
-    if (!settings) return;
+    if (!settings || isDirty) return;
     setCacheTtl(String(settings.inventory_cache_ttl_secs));
     setMaxActiveJobs(String(settings.max_active_scan_jobs));
-    setGithubToken("");
-    setGitlabToken("");
-    setClearGithubToken(false);
-    setClearGitlabToken(false);
-  }, [settings]);
+  }, [settings?.inventory_cache_ttl_secs, settings?.max_active_scan_jobs, isDirty]);
 
   const cacheTtlValue = Number(cacheTtl);
   const maxActiveJobsValue = Number(maxActiveJobs);
@@ -65,6 +62,7 @@ export function PublicScmSettingsPanel({
       setGitlabToken("");
       setClearGithubToken(false);
       setClearGitlabToken(false);
+      setIsDirty(false);
       queryClient.setQueryData(["public-scm-settings", organization.slug], updated);
       void queryClient.invalidateQueries({ queryKey: ["projects", organization.slug] });
     },
@@ -116,17 +114,31 @@ export function PublicScmSettingsPanel({
           clearGitlabToken={clearGitlabToken}
           feedback={feedback}
           pending={updateMutation.isPending || isLoading || isError}
-          onCacheTtlChange={setCacheTtl}
-          onMaxActiveJobsChange={setMaxActiveJobs}
-          onGithubTokenChange={setGithubToken}
-          onGitlabTokenChange={setGitlabToken}
+          onCacheTtlChange={(value) => {
+            setCacheTtl(value);
+            setIsDirty(true);
+          }}
+          onMaxActiveJobsChange={(value) => {
+            setMaxActiveJobs(value);
+            setIsDirty(true);
+          }}
+          onGithubTokenChange={(value) => {
+            setGithubToken(value);
+            setIsDirty(true);
+          }}
+          onGitlabTokenChange={(value) => {
+            setGitlabToken(value);
+            setIsDirty(true);
+          }}
           onClearGithubTokenChange={(clear) => {
             setClearGithubToken(clear);
             setGithubToken("");
+            setIsDirty(true);
           }}
           onClearGitlabTokenChange={(clear) => {
             setClearGitlabToken(clear);
             setGitlabToken("");
+            setIsDirty(true);
           }}
           onSubmit={(event) => {
             event.preventDefault();

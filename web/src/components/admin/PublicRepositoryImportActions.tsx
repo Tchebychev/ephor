@@ -2,12 +2,14 @@ export function PublicRepositoryImportActions({
   pending,
   importing,
   canImport,
+  retryBlocked,
   onCancel,
   onImport,
 }: {
   pending: boolean;
   importing: boolean;
   canImport: boolean;
+  retryBlocked: boolean;
   onCancel: () => void;
   onImport: () => void;
 }) {
@@ -20,7 +22,7 @@ export function PublicRepositoryImportActions({
         type="button"
         className="cc-btn cc-btn-primary"
         data-testid="public-repository-import"
-        disabled={!canImport}
+        disabled={!canImport || retryBlocked}
         onClick={onImport}
       >
         {importing ? "Import en cours…" : "Importer comme projet"}

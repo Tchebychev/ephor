@@ -12,6 +12,7 @@ export function PublicRepositoryProbePanel({
   url,
   pending,
   probing,
+  retryBlocked,
   probe,
   projectName,
   projectSlug,
@@ -27,6 +28,7 @@ export function PublicRepositoryProbePanel({
   url: string;
   pending: boolean;
   probing: boolean;
+  retryBlocked: boolean;
   probe: PublicScmProbeResponse | undefined;
   projectName: string;
   projectSlug: string;
@@ -73,7 +75,7 @@ export function PublicRepositoryProbePanel({
             type="submit"
             className="cc-btn"
             data-testid="public-repository-probe"
-            disabled={!url.trim() || pending}
+            disabled={!url.trim() || pending || retryBlocked}
           >
             {probe?.is_stale ? <RefreshCw size={12} /> : <Search size={12} />}
             {probing

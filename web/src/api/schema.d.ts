@@ -1895,6 +1895,11 @@ export interface components {
             error: string;
             /** @description Human-readable error message (never exposes secrets or internal SQL details). */
             message: string;
+            /**
+             * Format: int64
+             * @description Retry delay in seconds for rate-limited requests.
+             */
+            retry_after_secs?: number | null;
         };
         /**
          * @description Fine-grained capability granted to an API token.
@@ -3448,6 +3453,50 @@ export interface components {
          * @enum {string}
          */
         PublicScmProvider: "github" | "gitlab";
+        /**
+         * @description API or Git transport whose quota is being reported.
+         * @enum {string}
+         */
+        PublicScmQuotaChannel: "api" | "git";
+        /** @description Non-secret rate-limit status visible to authorized organization members. */
+        PublicScmQuotaStatus: {
+            /** @description Provider API or Git transport. */
+            channel: components["schemas"]["PublicScmQuotaChannel"];
+            /**
+             * Format: date-time
+             * @description Provider cooldown, if one is active.
+             */
+            cooldown_until?: string | null;
+            /** @description Whether this API quota uses the organization's verified provider token. */
+            is_authenticated: boolean;
+            /**
+             * Format: int64
+             * @description Provider quota limit for the current window.
+             */
+            limit?: number | null;
+            /**
+             * Format: date-time
+             * @description Ephor's next locally reserved request slot.
+             */
+            next_request_at?: string | null;
+            /** @description Public SCM provider. */
+            provider: components["schemas"]["PublicScmProvider"];
+            /**
+             * Format: int64
+             * @description Provider quota remaining, or Ephor's conservative estimate if the latest response omitted headers.
+             */
+            remaining?: number | null;
+            /**
+             * Format: date-time
+             * @description Provider's current quota-window reset time.
+             */
+            reset_at?: string | null;
+            /**
+             * Format: date-time
+             * @description Last time Ephor observed this quota state.
+             */
+            updated_at?: string | null;
+        };
         /** @description Non-secret public SCM configuration for one organization. */
         PublicScmSettingsResponse: {
             /** @description Whether an encrypted GitHub personal access token is configured. */
@@ -3464,6 +3513,8 @@ export interface components {
              * @description Maximum concurrent public `ScanJobs` for this organization.
              */
             max_active_scan_jobs: number;
+            /** @description Provider quota/cooldown status for the scopes active in this organization. */
+            rate_limits?: components["schemas"]["PublicScmQuotaStatus"][];
         };
         /** @description Current Security Gate evaluation summary for the queried scope (PR delta, branch, or org). */
         QualityGateOverview: {

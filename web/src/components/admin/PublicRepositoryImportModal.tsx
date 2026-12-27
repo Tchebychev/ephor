@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Globe2, X } from "lucide-react";
 
-import { api } from "../../api/client";
+import { api, ApiClientError } from "../../api/client";
 import type {
   Organization,
   PublicScmProvider,
@@ -46,6 +46,8 @@ export function PublicRepositoryImportModal({
   const [subpath, setSubpath] = useState("");
   const [triggerInitialScan, setTriggerInitialScan] = useState(false);
   const [probedUrl, setProbedUrl] = useState<string | null>(null);
+  const [retryDeadline, setRetryDeadline] = useState<number | null>(null);
+  const [retryAfterRemaining, setRetryAfterRemaining] = useState<number | null>(null);
 
   const probeMutation = useMutation({
     mutationFn: (payload: PublicScmProbeRequest) =>
@@ -114,11 +116,34 @@ export function PublicRepositoryImportModal({
   const probe = probedUrl === url.trim() ? probeMutation.data : undefined;
   const pending = probeMutation.isPending || importMutation.isPending;
   const error = importMutation.error ?? probeMutation.error;
+  useEffect(() => {
+    const retryAfterSecs = error instanceof ApiClientError ? error.retryAfterSecs : null;
+    if (retryAfterSecs === null) {
+      setRetryDeadline(null);
+      setRetryAfterRemaining(null);
+      return;
+    }
+
+    const deadline = Date.now() + retryAfterSecs * 1000;
+    setRetryDeadline(deadline);
+    setRetryAfterRemaining(retryAfterSecs);
+  }, [error]);
+  useEffect(() => {
+    if (retryDeadline === null) return;
+    const updateRemaining = () => {
+      setRetryAfterRemaining(Math.max(0, Math.ceil((retryDeadline - Date.now()) / 1000)));
+    };
+    updateRemaining();
+    const timer = window.setInterval(updateRemaining, 1000);
+    return () => window.clearInterval(timer);
+  }, [retryDeadline]);
+  const retryBlocked = retryAfterRemaining !== null && retryAfterRemaining > 0;
   const providerName = provider === "github" ? "GitHub" : "GitLab";
   const canImport =
     Boolean(probe) &&
     probe?.is_stale === false &&
     !pending &&
+    !retryBlocked &&
     !projectsLoading &&
     !projectsError &&
     existingProjectSlugs !== null;
@@ -208,6 +233,7 @@ export function PublicRepositoryImportModal({
           url={url}
           pending={pending}
           probing={probeMutation.isPending}
+          retryBlocked={retryBlocked}
           probe={probe}
           projectName={projectName}
           projectSlug={projectSlug}
@@ -264,12 +290,21 @@ export function PublicRepositoryImportModal({
           error={error}
           projectsLoading={projectsLoading}
           projectsError={projectsError}
+          retryAfterRemaining={retryAfterRemaining}
+          onRetry={() => {
+            if (importMutation.isError) {
+              importMutation.mutate();
+            } else {
+              startProbe(false);
+            }
+          }}
         />
 
         <PublicRepositoryImportActions
           pending={pending}
           importing={importMutation.isPending}
           canImport={canImport}
+          retryBlocked={retryBlocked}
           onCancel={closeIfIdle}
           onImport={() => importMutation.mutate()}
         />
