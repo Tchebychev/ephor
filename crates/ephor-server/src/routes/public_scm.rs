@@ -47,8 +47,6 @@ const PUBLIC_PROBE_LEASE_SECS: i64 = 120;
 /// Non-secret public SCM configuration for one organization.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PublicScmSettingsResponse {
-    /// Whether public GitHub.com and GitLab.com repository links are enabled.
-    pub enabled: bool,
     /// Whether an encrypted GitHub personal access token is configured.
     pub has_github_token: bool,
     /// Whether an encrypted GitLab personal access token is configured.
@@ -62,9 +60,6 @@ pub struct PublicScmSettingsResponse {
 /// Partial update for public SCM settings; tokens are write-only and cleared explicitly.
 #[derive(Clone, Deserialize, ToSchema)]
 pub struct UpdatePublicScmSettingsRequest {
-    /// Enable or disable public repository imports and scans.
-    #[serde(default)]
-    pub enabled: Option<bool>,
     /// Replace the GitHub token after provider identity validation.
     #[serde(default)]
     pub github_token: Option<String>,
@@ -155,7 +150,6 @@ pub struct ImportPublicRepositoryResponse {
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct PublicScmSettingsRow {
-    enabled: bool,
     github_token_secret_id: Option<Uuid>,
     github_token_owner_id: Option<i64>,
     gitlab_token_secret_id: Option<Uuid>,
@@ -185,7 +179,6 @@ struct PublicRepositoryProbeCacheRow {
 impl Default for PublicScmSettingsRow {
     fn default() -> Self {
         Self {
-            enabled: false,
             github_token_secret_id: None,
             github_token_owner_id: None,
             gitlab_token_secret_id: None,
@@ -199,7 +192,6 @@ impl Default for PublicScmSettingsRow {
 impl From<&PublicScmSettingsRow> for PublicScmSettingsResponse {
     fn from(settings: &PublicScmSettingsRow) -> Self {
         Self {
-            enabled: settings.enabled,
             has_github_token: settings.github_token_secret_id.is_some(),
             has_gitlab_token: settings.gitlab_token_secret_id.is_some(),
             inventory_cache_ttl_secs: settings.inventory_cache_ttl_secs,
@@ -209,8 +201,7 @@ impl From<&PublicScmSettingsRow> for PublicScmSettingsResponse {
 }
 
 fn validate_settings_patch(payload: &UpdatePublicScmSettingsRequest) -> ApiResult<()> {
-    if payload.enabled.is_none()
-        && payload.github_token.is_none()
+    if payload.github_token.is_none()
         && !payload.clear_github_token
         && payload.gitlab_token.is_none()
         && !payload.clear_gitlab_token
@@ -296,7 +287,7 @@ async fn load_public_scm_settings(
     organization_id: Uuid,
 ) -> ApiResult<PublicScmSettingsRow> {
     let settings = sqlx::query_as(
-        "SELECT enabled, github_token_secret_id, github_token_owner_id,
+        "SELECT github_token_secret_id, github_token_owner_id,
                 gitlab_token_secret_id, gitlab_token_owner_id,
                 inventory_cache_ttl_secs, max_active_scan_jobs
          FROM organization_public_scm_settings
@@ -565,11 +556,6 @@ pub async fn probe_public_repository(
     let org = db::find_organization(&state.pool, &org_ref).await?;
     require_org_role(&state.pool, session.user.id, org.id, RbacRole::SecurityLead).await?;
     let settings = load_public_scm_settings(&state.pool, org.id).await?;
-    if !settings.enabled {
-        return Err(ApiError::conflict(
-            "public repository support is disabled for this organization",
-        ));
-    }
 
     let response = probe_public_repository_for_org(
         &state,
@@ -695,11 +681,6 @@ pub async fn import_public_repository(
     let org = db::find_organization(&state.pool, &org_ref).await?;
     require_org_role(&state.pool, session.user.id, org.id, RbacRole::SecurityLead).await?;
     let settings = load_public_scm_settings(&state.pool, org.id).await?;
-    if !settings.enabled {
-        return Err(ApiError::conflict(
-            "public repository support is disabled for this organization",
-        ));
-    }
 
     let probe =
         probe_public_repository_for_org(&state, org.id, &settings, &repository, true).await?;
@@ -972,11 +953,6 @@ pub(crate) async fn refresh_public_repository_references(
         ));
     }
     let settings = load_public_scm_settings(&state.pool, organization_id).await?;
-    if !settings.enabled {
-        return Err(ApiError::conflict(
-            "public repository support is disabled for this organization",
-        ));
-    }
     probe_public_repository_for_org(state, organization_id, &settings, &repository, false).await
 }
 
@@ -1189,9 +1165,6 @@ fn apply_public_scm_settings_values(
     payload: &UpdatePublicScmSettingsRequest,
     settings: &mut PublicScmSettingsRow,
 ) {
-    if let Some(enabled) = payload.enabled {
-        settings.enabled = enabled;
-    }
     if let Some(ttl) = payload.inventory_cache_ttl_secs {
         settings.inventory_cache_ttl_secs = ttl;
     }
@@ -1347,13 +1320,12 @@ async fn persist_public_scm_settings(
     let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO organization_public_scm_settings (
-            organization_id, enabled, github_token_secret_id, github_token_owner_id,
+            organization_id, github_token_secret_id, github_token_owner_id,
             gitlab_token_secret_id, gitlab_token_owner_id,
             inventory_cache_ttl_secs, max_active_scan_jobs
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (organization_id) DO UPDATE SET
-            enabled = EXCLUDED.enabled,
             github_token_secret_id = EXCLUDED.github_token_secret_id,
             github_token_owner_id = EXCLUDED.github_token_owner_id,
             gitlab_token_secret_id = EXCLUDED.gitlab_token_secret_id,
@@ -1363,7 +1335,6 @@ async fn persist_public_scm_settings(
             updated_at = now()",
     )
     .bind(organization_id)
-    .bind(settings.enabled)
     .bind(settings.github_token_secret_id)
     .bind(settings.github_token_owner_id)
     .bind(settings.gitlab_token_secret_id)
@@ -1382,7 +1353,6 @@ async fn persist_public_scm_settings(
             target_type: "public_scm_settings",
             target_id: Some(&target_id),
             metadata: json!({
-                "enabled": settings.enabled,
                 "github_token_changed": payload.github_token.is_some() || payload.clear_github_token,
                 "gitlab_token_changed": payload.gitlab_token.is_some() || payload.clear_gitlab_token,
                 "inventory_cache_ttl_secs": settings.inventory_cache_ttl_secs,
@@ -1474,7 +1444,6 @@ impl std::fmt::Debug for UpdatePublicScmSettingsRequest {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("UpdatePublicScmSettingsRequest")
-            .field("enabled", &self.enabled)
             .field(
                 "github_token",
                 &self.github_token.as_ref().map(|_| "[REDACTED]"),
@@ -1578,9 +1547,9 @@ mod tests {
         .expect("bootstrap public import test organization");
         sqlx::query(
             "INSERT INTO organization_public_scm_settings (
-                organization_id, enabled, max_active_scan_jobs
+                organization_id, max_active_scan_jobs
              )
-             VALUES ($1, TRUE, 1)",
+             VALUES ($1, 1)",
         )
         .bind(organization.id)
         .execute(db.pool())
@@ -1708,13 +1677,12 @@ mod tests {
 
     #[test]
     fn settings_patch_preserves_unspecified_defaults() {
-        let payload = request(json!({"enabled": true}));
+        let payload = request(json!({"inventory_cache_ttl_secs": 3600}));
         let mut settings = PublicScmSettingsRow::default();
 
         apply_public_scm_settings_values(&payload, &mut settings);
 
-        assert!(settings.enabled);
-        assert_eq!(settings.inventory_cache_ttl_secs, 600);
+        assert_eq!(settings.inventory_cache_ttl_secs, 3600);
         assert_eq!(settings.max_active_scan_jobs, 1);
     }
 

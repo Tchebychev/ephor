@@ -3446,8 +3446,6 @@ export interface components {
         PublicScmProvider: "github" | "gitlab";
         /** @description Non-secret public SCM configuration for one organization. */
         PublicScmSettingsResponse: {
-            /** @description Whether public GitHub.com and GitLab.com repository links are enabled. */
-            enabled: boolean;
             /** @description Whether an encrypted GitHub personal access token is configured. */
             has_github_token: boolean;
             /** @description Whether an encrypted GitLab personal access token is configured. */
@@ -4310,8 +4308,6 @@ export interface components {
             clear_github_token?: boolean;
             /** @description Remove the configured GitLab token. */
             clear_gitlab_token?: boolean;
-            /** @description Enable or disable public repository imports and scans. */
-            enabled?: boolean | null;
             /** @description Replace the GitHub token after provider identity validation. */
             github_token?: string | null;
             /** @description Replace the GitLab token after provider identity validation. */

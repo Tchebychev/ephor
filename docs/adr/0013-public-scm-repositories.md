@@ -1,6 +1,6 @@
-# ADR 0013: Opt-In Public GitHub and GitLab Repositories
+# ADR 0013: Public GitHub and GitLab Repositories
 
-- **Status**: Accepted
+- **Status**: Superseded in part by ADR 0014
 - **Date**: 2026-12-27
 
 ## Context

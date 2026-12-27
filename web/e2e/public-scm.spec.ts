@@ -110,17 +110,8 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   await expect(page.getByTestId("public-scm-settings-card")).toBeVisible();
   await expect(page.getByTestId("public-scm-github-token")).toBeVisible();
   await expect(page.getByTestId("public-scm-gitlab-token")).toHaveCount(0);
-  await expect(page.getByTestId("public-scm-enabled-status")).toContainText("Désactivé");
-  await page.getByTestId("public-scm-enabled").check();
-  const settingsSaved = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(organizationPath) &&
-      response.request().method() === "PATCH" &&
-      response.status() === 200,
-  );
-  await page.getByTestId("save-public-scm-settings").click();
-  await settingsSaved;
-  await expect(page.getByTestId("public-scm-enabled-status")).toContainText("Activé");
+  await expect(page.getByTestId("public-scm-enabled")).toHaveCount(0);
+  await expect(page.getByTestId("open-public-repository-import-github")).toBeEnabled();
 
   await page.getByTestId("open-public-repository-import-github").click();
   const githubDialog = page.getByTestId("public-repository-import-dialog");
@@ -159,7 +150,8 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   await expect(page.getByTestId("public-scm-settings-card")).toBeVisible();
   await expect(page.getByTestId("public-scm-gitlab-token")).toBeVisible();
   await expect(page.getByTestId("public-scm-github-token")).toHaveCount(0);
-  await expect(page.getByTestId("public-scm-enabled-status")).toContainText("Activé");
+  await expect(page.getByTestId("public-scm-enabled")).toHaveCount(0);
+  await expect(page.getByTestId("open-public-repository-import-gitlab")).toBeEnabled();
   await page.getByTestId("open-public-repository-import-gitlab").click();
   const gitlabDialog = page.getByTestId("public-repository-import-dialog");
   await expect(gitlabDialog).toBeVisible();

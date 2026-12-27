@@ -81,29 +81,10 @@ export function PublicScmProviderPanel({
               setImportNotice(null);
               setImportOpen(true);
             }}
-            disabled={
-              settingsQuery.isPending || settingsQuery.isError || !settingsQuery.data?.enabled
-            }
           >
             <Plus size={13} /> Importer un dépôt public
           </button>
         </div>
-        {settingsQuery.isPending && (
-          <p role="status" style={{ margin: "10px 0 0", color: "var(--text-muted)", fontSize: 12 }}>
-            Vérification des paramètres…
-          </p>
-        )}
-        {settingsQuery.isError && (
-          <p role="alert" style={{ margin: "10px 0 0", color: "var(--st-open-fg)", fontSize: 12 }}>
-            Impossible de vérifier si les dépôts publics sont activés.
-          </p>
-        )}
-        {settingsQuery.data && !settingsQuery.data.enabled && (
-          <p role="status" style={{ margin: "10px 0 0", color: "var(--text-muted)", fontSize: 12 }}>
-            Cette fonctionnalité est désactivée. Un Admin peut l’activer dans les paramètres
-            d’intégration {providerName}.
-          </p>
-        )}
         {importNotice && (
           <p role="status" style={{ margin: "10px 0 0", color: "var(--st-mitigated-fg)", fontSize: 12 }}>
             {importNotice}
@@ -114,7 +95,6 @@ export function PublicScmProviderPanel({
         <PublicRepositoryImportModal
           organization={organization}
           provider={provider}
-          enabled={settingsQuery.data?.enabled === true}
           existingProjectSlugs={projectsQuery.data?.map((project) => project.slug) ?? null}
           projectsLoading={projectsQuery.isPending}
           projectsError={projectsQuery.isError}

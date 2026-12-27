@@ -52,14 +52,6 @@ async fn probe_returns_fresh_shared_cache_without_provider_requests() {
         .to_string();
 
     sqlx::query(
-        "INSERT INTO organization_public_scm_settings (organization_id, enabled)
-         VALUES ($1, TRUE)",
-    )
-    .bind(organization_id)
-    .execute(server.pool())
-    .await
-    .expect("enable public repository imports for the test organization");
-    sqlx::query(
         "INSERT INTO public_repository_probe_cache (
             host, normalized_repo_path, provider, repo_full_name, status,
             external_repo_id, default_branch, clone_url, web_url,

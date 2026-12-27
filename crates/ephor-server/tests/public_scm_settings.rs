@@ -42,7 +42,7 @@ async fn login(client: &Client, base_url: &str) -> AdminSession {
 }
 
 #[tokio::test]
-async fn public_scm_settings_are_disabled_by_default_and_patchable_by_admin() {
+async fn public_scm_settings_are_always_available_and_patchable_by_admin() {
     let Some(server) = TestServer::spawn_with_options(TestServerOptions {
         bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
         bootstrap_admin_password: Some(ADMIN_PASSWORD.to_string()),
@@ -76,11 +76,22 @@ async fn public_scm_settings_are_disabled_by_default_and_patchable_by_admin() {
         .json()
         .await
         .expect("settings JSON");
-    assert_eq!(initial["enabled"], false);
+    assert!(initial.get("enabled").is_none());
     assert_eq!(initial["has_github_token"], false);
     assert_eq!(initial["has_gitlab_token"], false);
     assert_eq!(initial["inventory_cache_ttl_secs"], 600);
     assert_eq!(initial["max_active_scan_jobs"], 1);
+
+    let disabled = client
+        .patch(&url)
+        .header(COOKIE, &session.cookie)
+        .header(ORIGIN, server.base_url())
+        .header("X-CSRF-Token", &session.csrf_token)
+        .json(&json!({"enabled": false}))
+        .send()
+        .await
+        .expect("attempt to disable public repositories");
+    assert_eq!(disabled.status(), StatusCode::BAD_REQUEST);
 
     let updated = client
         .patch(&url)
@@ -88,7 +99,6 @@ async fn public_scm_settings_are_disabled_by_default_and_patchable_by_admin() {
         .header(ORIGIN, server.base_url())
         .header("X-CSRF-Token", &session.csrf_token)
         .json(&json!({
-            "enabled": true,
             "inventory_cache_ttl_secs": 3600,
             "max_active_scan_jobs": 2
         }))
@@ -97,7 +107,7 @@ async fn public_scm_settings_are_disabled_by_default_and_patchable_by_admin() {
         .expect("settings PATCH");
     assert_eq!(updated.status(), StatusCode::OK);
     let updated: Value = updated.json().await.expect("updated settings JSON");
-    assert_eq!(updated["enabled"], true);
+    assert!(updated.get("enabled").is_none());
     assert_eq!(updated["inventory_cache_ttl_secs"], 3600);
     assert_eq!(updated["max_active_scan_jobs"], 2);
 

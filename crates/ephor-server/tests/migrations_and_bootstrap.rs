@@ -49,6 +49,20 @@ fn public_scm_request_budget_migration_is_registered() {
     );
 }
 
+#[test]
+fn public_scm_always_enabled_migration_is_registered() {
+    let migrations = MIGRATOR
+        .iter()
+        .map(|migration| (migration.version, migration.description.as_ref()))
+        .collect::<Vec<_>>();
+    assert!(
+        migrations.iter().any(|(version, description)| {
+            *version == 33 && *description == "public scm always enabled"
+        }),
+        "expected public SCM default-on migration 0033 to be embedded; discovered {migrations:?}"
+    );
+}
+
 #[tokio::test]
 async fn concurrent_migrations_succeed_idempotently_via_advisory_lock() {
     let Some(db) = TestDb::connect_or_skip().await else {
@@ -129,7 +143,7 @@ async fn concurrent_migrations_succeed_idempotently_via_advisory_lock() {
 }
 
 #[tokio::test]
-async fn public_scm_migration_defaults_to_disabled_and_bounds_cache_ttl() {
+async fn public_scm_migration_defaults_to_enabled_and_bounds_cache_ttl() {
     let Some(db) = TestDb::with_migrations().await else {
         return;
     };
@@ -149,7 +163,10 @@ async fn public_scm_migration_defaults_to_disabled_and_bounds_cache_ttl() {
     .await
     .expect("insert organization public SCM settings with defaults");
 
-    assert!(!enabled, "public repository support must be opt-in");
+    assert!(
+        enabled,
+        "public repository support must be available by default"
+    );
     assert_eq!(
         cache_ttl_secs, 600,
         "inventory cache defaults to ten minutes"
@@ -185,6 +202,49 @@ async fn public_scm_migration_defaults_to_disabled_and_bounds_cache_ttl() {
         .expect("public SCM table existence query should succeed");
         assert!(exists, "expected public SCM table `{table}`");
     }
+
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn public_scm_migration_enables_existing_disabled_organizations() {
+    let Some(db) = TestDb::with_migrations().await else {
+        return;
+    };
+
+    let organization =
+        bootstrap_default_organization(db.pool(), "public-scm-legacy", "Public SCM Legacy")
+            .await
+            .expect("bootstrap public SCM legacy organization");
+    sqlx::query(
+        "INSERT INTO organization_public_scm_settings (organization_id, enabled)
+         VALUES ($1, FALSE)",
+    )
+    .bind(organization.id)
+    .execute(db.pool())
+    .await
+    .expect("insert legacy disabled public SCM setting");
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = $1")
+        .bind(33_i64)
+        .execute(db.pool())
+        .await
+        .expect("simulate the database before migration 0033");
+
+    run_migrations(db.pool())
+        .await
+        .expect("reapply public SCM default-on migration");
+
+    let enabled: bool = sqlx::query_scalar(
+        "SELECT enabled FROM organization_public_scm_settings WHERE organization_id = $1",
+    )
+    .bind(organization.id)
+    .fetch_one(db.pool())
+    .await
+    .expect("read migrated public SCM setting");
+    assert!(
+        enabled,
+        "existing organizations must become available by default"
+    );
 
     db.cleanup().await;
 }

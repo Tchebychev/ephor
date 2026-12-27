@@ -9,7 +9,6 @@ type SettingsFeedback = { kind: "ok" | "error"; message: string } | null;
 export function PublicScmSettingsForm({
   settings,
   provider,
-  enabled,
   cacheTtl,
   maxActiveJobs,
   githubToken,
@@ -18,7 +17,6 @@ export function PublicScmSettingsForm({
   clearGitlabToken,
   feedback,
   pending,
-  onEnabledChange,
   onCacheTtlChange,
   onMaxActiveJobsChange,
   onGithubTokenChange,
@@ -29,7 +27,6 @@ export function PublicScmSettingsForm({
 }: {
   settings: PublicScmSettingsResponse;
   provider: PublicScmProvider;
-  enabled: boolean;
   cacheTtl: string;
   maxActiveJobs: string;
   githubToken: string;
@@ -38,7 +35,6 @@ export function PublicScmSettingsForm({
   clearGitlabToken: boolean;
   feedback: SettingsFeedback;
   pending: boolean;
-  onEnabledChange: (enabled: boolean) => void;
   onCacheTtlChange: (value: string) => void;
   onMaxActiveJobsChange: (value: string) => void;
   onGithubTokenChange: (value: string) => void;
@@ -62,21 +58,6 @@ export function PublicScmSettingsForm({
       onSubmit={onSubmit}
       style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 14 }}
     >
-      <label style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 12.5 }}>
-        <input
-          type="checkbox"
-          data-testid="public-scm-enabled"
-          checked={enabled}
-          onChange={(event) => onEnabledChange(event.currentTarget.checked)}
-        />
-        <span>
-          <strong>Activer l’import et les analyses de dépôts publics</strong>
-          <span style={{ display: "block", color: "var(--text-muted)", marginTop: 2 }}>
-            Désactivé par défaut pour chaque organisation.
-          </span>
-        </span>
-      </label>
-
       <div
         style={{
           display: "grid",

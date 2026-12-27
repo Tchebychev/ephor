@@ -19,7 +19,6 @@ import { PublicRepositoryImportFeedback } from "./PublicRepositoryImportFeedback
 export function PublicRepositoryImportModal({
   organization,
   provider,
-  enabled,
   existingProjectSlugs,
   projectsLoading,
   projectsError,
@@ -28,7 +27,6 @@ export function PublicRepositoryImportModal({
 }: {
   organization: Organization;
   provider: PublicScmProvider;
-  enabled: boolean;
   existingProjectSlugs: string[] | null;
   projectsLoading: boolean;
   projectsError: boolean;
@@ -102,7 +100,6 @@ export function PublicRepositoryImportModal({
   const error = importMutation.error ?? probeMutation.error;
   const providerName = provider === "github" ? "GitHub" : "GitLab";
   const canImport =
-    enabled &&
     Boolean(probe) &&
     probe?.is_stale === false &&
     !pending &&
@@ -191,7 +188,6 @@ export function PublicRepositoryImportModal({
         </p>
 
         <PublicRepositoryProbePanel
-          enabled={enabled}
           provider={provider}
           url={url}
           pending={pending}

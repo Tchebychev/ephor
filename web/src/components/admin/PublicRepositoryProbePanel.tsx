@@ -8,7 +8,6 @@ export function publicRepositoryName(fullName: string): string {
 }
 
 export function PublicRepositoryProbePanel({
-  enabled,
   provider,
   url,
   pending,
@@ -24,7 +23,6 @@ export function PublicRepositoryProbePanel({
   onProjectSlugChange,
   onSubpathChange,
 }: {
-  enabled: boolean;
   provider: PublicScmProvider;
   url: string;
   pending: boolean;
@@ -44,13 +42,6 @@ export function PublicRepositoryProbePanel({
 
   return (
     <>
-      {!enabled && (
-        <p role="status" className="cc-wizard-feedback">
-          L’import de dépôts publics est désactivé pour cette organisation. Un Admin peut
-          l’activer dans les paramètres de l’intégration SCM.
-        </p>
-      )}
-
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -82,7 +73,7 @@ export function PublicRepositoryProbePanel({
             type="submit"
             className="cc-btn"
             data-testid="public-repository-probe"
-            disabled={!enabled || !url.trim() || pending}
+            disabled={!url.trim() || pending}
           >
             {probe?.is_stale ? <RefreshCw size={12} /> : <Search size={12} />}
             {probing

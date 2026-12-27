@@ -24,7 +24,6 @@ export function PublicScmSettingsPanel({
   isError: boolean;
 }) {
   const queryClient = useQueryClient();
-  const [enabled, setEnabled] = useState(false);
   const [cacheTtl, setCacheTtl] = useState("600");
   const [maxActiveJobs, setMaxActiveJobs] = useState("1");
   const [githubToken, setGithubToken] = useState("");
@@ -37,7 +36,6 @@ export function PublicScmSettingsPanel({
 
   useEffect(() => {
     if (!settings) return;
-    setEnabled(settings.enabled);
     setCacheTtl(String(settings.inventory_cache_ttl_secs));
     setMaxActiveJobs(String(settings.max_active_scan_jobs));
     setGithubToken("");
@@ -52,7 +50,6 @@ export function PublicScmSettingsPanel({
   const updateMutation = useMutation({
     mutationFn: () => {
       const payload: UpdatePublicScmSettingsRequest = {
-        enabled,
         inventory_cache_ttl_secs: cacheTtlValue,
         max_active_scan_jobs: maxActiveJobsValue,
       };
@@ -90,14 +87,11 @@ export function PublicScmSettingsPanel({
             Dépôts publics {provider === "github" ? "GitHub" : "GitLab"}
           </h2>
           <p style={{ margin: "5px 0 0", color: "var(--text-muted)", fontSize: 12 }}>
-            L’activation, le cache et la limite d’analyses sont partagés entre les deux fournisseurs.
-            Le jeton facultatif ci-dessous sert uniquement aux appels API en lecture; les fetch Git
-            restent anonymes.
+            Le cache et la limite d’analyses sont partagés entre les deux fournisseurs. Le jeton
+            facultatif ci-dessous sert uniquement aux appels API en lecture; les fetch Git restent
+            anonymes.
           </p>
         </div>
-        <span className="cc-chip" data-testid="public-scm-enabled-status">
-          {settings?.enabled ? "Activé" : "Désactivé"}
-        </span>
       </div>
 
       {isLoading && (
@@ -114,7 +108,6 @@ export function PublicScmSettingsPanel({
         <PublicScmSettingsForm
           settings={settings}
           provider={provider}
-          enabled={enabled}
           cacheTtl={cacheTtl}
           maxActiveJobs={maxActiveJobs}
           githubToken={githubToken}
@@ -123,7 +116,6 @@ export function PublicScmSettingsPanel({
           clearGitlabToken={clearGitlabToken}
           feedback={feedback}
           pending={updateMutation.isPending || isLoading || isError}
-          onEnabledChange={setEnabled}
           onCacheTtlChange={setCacheTtl}
           onMaxActiveJobsChange={setMaxActiveJobs}
           onGithubTokenChange={setGithubToken}
