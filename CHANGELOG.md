@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(public SCM)* handle GitHub protocol-v2 reference advertisements during anonymous repository checks
+- *(public SCM)* reuse fresh verification results during import to avoid a redundant anonymous request
+- *(public SCM)* reuse a fresh repository probe during import instead of repeating anonymous provider requests
 
 ## [0.3.0](https://github.com/Tchebychev/ephor/compare/0.2.0...0.3.0) - 2026-12-17
 

@@ -689,8 +689,10 @@ pub async fn import_public_repository(
     require_org_role(&state.pool, session.user.id, org.id, RbacRole::SecurityLead).await?;
     let settings = load_public_scm_settings(&state.pool, org.id).await?;
 
+    // The dialog already probes the URL before import. Reuse that result while it is fresh so an
+    // anonymous import does not immediately spend the provider's shared request budget again.
     let probe =
-        probe_public_repository_for_org(&state, org.id, &settings, &repository, true).await?;
+        probe_public_repository_for_org(&state, org.id, &settings, &repository, false).await?;
     if probe.is_stale {
         return Err(ApiError::unprocessable(
             "stale_public_repository_probe",

@@ -7,25 +7,9 @@ use serde_json::{json, Value};
 const ADMIN_EMAIL: &str = "public-probe-admin@ephor.local";
 const ADMIN_PASSWORD: &str = "Public-Probe-Admin-86!";
 
-#[tokio::test]
-async fn probe_returns_fresh_shared_cache_without_provider_requests() {
-    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
-        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
-        bootstrap_admin_password: Some(ADMIN_PASSWORD.to_string()),
-        ..TestServerOptions::default()
-    })
-    .await
-    else {
-        return;
-    };
-    let client = Client::new();
-    let organization_id = server.default_organization().id;
-    let settings_url = format!(
-        "{}/api/v1/organizations/{organization_id}/integrations/public-scm",
-        server.base_url()
-    );
+async fn login_admin(client: &Client, base_url: &str) -> (String, String) {
     let login = client
-        .post(format!("{}/api/v1/auth/login", server.base_url()))
+        .post(format!("{base_url}/api/v1/auth/login"))
         .json(&json!({
             "email": ADMIN_EMAIL,
             "password": ADMIN_PASSWORD
@@ -50,7 +34,10 @@ async fn probe_returns_fresh_shared_cache_without_provider_requests() {
         .as_str()
         .expect("CSRF token")
         .to_string();
+    (cookie, csrf_token)
+}
 
+async fn seed_fresh_probe_cache(pool: &sqlx::PgPool) {
     sqlx::query(
         "INSERT INTO public_repository_probe_cache (
             host, normalized_repo_path, provider, repo_full_name, status,
@@ -65,9 +52,48 @@ async fn probe_returns_fresh_shared_cache_without_provider_requests() {
             'git_smart_http_v2', now() + interval '1 day'
          )",
     )
-    .execute(server.pool())
+    .execute(pool)
     .await
     .expect("seed fresh shared public repository probe cache");
+}
+
+async fn seed_anonymous_provider_pacing(pool: &sqlx::PgPool) {
+    sqlx::query(
+        "INSERT INTO outbound_host_rate_limits (
+            host, auth_scope, channel, next_request_at,
+            rate_limit_remaining, rate_limit_limit, rate_limit_reset_at,
+            consecutive_hits, last_status
+         )
+         VALUES
+            ('github.com', 'anonymous', 'api', now() + interval '1 minute',
+             59, 60, now() + interval '1 hour', 0, 200),
+            ('github.com', 'anonymous', 'git', now() + interval '1 minute',
+             NULL, NULL, NULL, 0, NULL)",
+    )
+    .execute(pool)
+    .await
+    .expect("seed active anonymous request pacing");
+}
+
+#[tokio::test]
+async fn probe_returns_fresh_shared_cache_without_provider_requests() {
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASSWORD.to_string()),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        return;
+    };
+    let client = Client::new();
+    let organization_id = server.default_organization().id;
+    let settings_url = format!(
+        "{}/api/v1/organizations/{organization_id}/integrations/public-scm",
+        server.base_url()
+    );
+    let (cookie, csrf_token) = login_admin(&client, server.base_url()).await;
+    seed_fresh_probe_cache(server.pool()).await;
 
     let probe = client
         .post(format!("{settings_url}/probe"))
@@ -95,6 +121,71 @@ async fn probe_returns_fresh_shared_cache_without_provider_requests() {
     .await
     .expect("read provider request state");
     assert_eq!(outbound_requests, 0);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn import_reuses_fresh_probe_cache_and_queues_initial_scan_during_anonymous_cooldown() {
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASSWORD.to_string()),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        return;
+    };
+    let client = Client::new();
+    let organization_id = server.default_organization().id;
+    let organization_url = format!(
+        "{}/api/v1/organizations/{organization_id}",
+        server.base_url()
+    );
+    let (cookie, csrf_token) = login_admin(&client, server.base_url()).await;
+
+    sqlx::query(
+        "INSERT INTO organization_public_scm_settings (
+            organization_id, enabled, max_active_scan_jobs
+         )
+         VALUES ($1, TRUE, 1)",
+    )
+    .bind(organization_id)
+    .execute(server.pool())
+    .await
+    .expect("enable public scanning for the test organization");
+    seed_fresh_probe_cache(server.pool()).await;
+    seed_anonymous_provider_pacing(server.pool()).await;
+
+    let import = client
+        .post(format!("{organization_url}/integrations/public-scm/import"))
+        .header(COOKIE, &cookie)
+        .header(ORIGIN, server.base_url())
+        .header("X-CSRF-Token", csrf_token)
+        .json(&json!({
+            "url": "https://github.com/octo/ephor",
+            "trigger_initial_scan": true
+        }))
+        .send()
+        .await
+        .expect("import public repository");
+
+    assert_eq!(import.status(), StatusCode::CREATED);
+    let body: Value = import.json().await.expect("public import JSON");
+    assert_eq!(body["scan_job_ids"].as_array().map(Vec::len), Some(1));
+    let scan_job_id = uuid::Uuid::parse_str(
+        body["scan_job_ids"][0]
+            .as_str()
+            .expect("initial ScanJob UUID"),
+    )
+    .expect("valid initial ScanJob UUID");
+    let trigger_kind: String =
+        sqlx::query_scalar("SELECT trigger_kind FROM scan_jobs WHERE id = $1")
+            .bind(scan_job_id)
+            .fetch_one(server.pool())
+            .await
+            .expect("read initial public ScanJob");
+    assert_eq!(trigger_kind, "import");
 
     server.shutdown().await;
 }
