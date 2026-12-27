@@ -545,29 +545,62 @@ async fn revalidate_public_repository_identity(
     let settings = load_public_scm_scanner_settings(pool, organization_id).await?;
     let (token, scope) =
         load_public_scm_api_token(pool, ctx, organization_id, provider, &settings).await?;
-    let metadata = fetch_public_scm_metadata_for_scan(
+    let response = fetch_public_scm_metadata_for_scan(
         pool,
         ctx,
         project_id,
         provider,
         scope,
         repository,
+        expected_external_repo_id,
         token.as_deref().map(String::as_str),
     )
     .await?;
 
-    if metadata.external_repo_id != expected_external_repo_id {
-        mark_public_repository_identity_status(pool, project_id, "needs_confirmation").await?;
-        return Err(GitFetchError::Failed(
-            "public repository immutable identity changed; confirm the link again".to_string(),
-        ));
+    match response {
+        PublicScmApiJsonResponse::Fresh(metadata) => {
+            if metadata.external_repo_id != expected_external_repo_id {
+                mark_public_repository_identity_status(pool, project_id, "needs_confirmation")
+                    .await?;
+                return Err(GitFetchError::Failed(
+                    "public repository immutable identity changed; confirm the link again"
+                        .to_string(),
+                ));
+            }
+            update_public_repository_probe_validators(
+                pool,
+                repository,
+                expected_external_repo_id,
+                metadata.etag.as_deref(),
+                metadata.last_modified.as_deref(),
+                false,
+            )
+            .await?;
+        }
+        PublicScmApiJsonResponse::NotModified {
+            etag,
+            last_modified,
+            ..
+        } => {
+            update_public_repository_probe_validators(
+                pool,
+                repository,
+                expected_external_repo_id,
+                etag.as_deref(),
+                last_modified.as_deref(),
+                true,
+            )
+            .await?;
+        }
     }
     let updated = sqlx::query(
         "UPDATE public_project_links
          SET last_identity_verified_at = now(), updated_at = now()
-         WHERE project_id = $1 AND identity_status = 'active'",
+         WHERE project_id = $1 AND identity_status = 'active'
+           AND external_repo_id = $2",
     )
     .bind(project_id)
+    .bind(expected_external_repo_id)
     .execute(pool)
     .await
     .map_err(|error| {
@@ -642,6 +675,73 @@ async fn load_public_scm_api_token(
     Ok((Some(token), RateLimitScope::ProviderUser(provider_user_id)))
 }
 
+async fn load_public_scm_metadata_etag(
+    pool: &PgPool,
+    repository: &PublicRepositoryUrl,
+    expected_external_repo_id: &str,
+) -> Result<Option<String>, GitFetchError> {
+    let provider = match repository.provider {
+        PublicScmProvider::GitHub => "github",
+        PublicScmProvider::GitLab => "gitlab",
+    };
+    let normalized_repo_path = repository.repo_full_name.to_ascii_lowercase();
+    sqlx::query_scalar(
+        "SELECT etag
+         FROM public_repository_probe_cache
+         WHERE host = $1 AND normalized_repo_path = $2 AND provider = $3
+           AND status = 'public' AND external_repo_id = $4 AND etag IS NOT NULL",
+    )
+    .bind(repository.host)
+    .bind(normalized_repo_path)
+    .bind(provider)
+    .bind(expected_external_repo_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| {
+        GitFetchError::Failed(format!(
+            "failed loading cached public SCM validator: {error}"
+        ))
+    })
+}
+
+async fn update_public_repository_probe_validators(
+    pool: &PgPool,
+    repository: &PublicRepositoryUrl,
+    expected_external_repo_id: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+    preserve_missing_validators: bool,
+) -> Result<(), GitFetchError> {
+    let provider = match repository.provider {
+        PublicScmProvider::GitHub => "github",
+        PublicScmProvider::GitLab => "gitlab",
+    };
+    let normalized_repo_path = repository.repo_full_name.to_ascii_lowercase();
+    sqlx::query(
+        "UPDATE public_repository_probe_cache
+         SET etag = CASE WHEN $5 THEN COALESCE($6, etag) ELSE $6 END,
+             last_modified = CASE WHEN $5 THEN COALESCE($7, last_modified) ELSE $7 END,
+             updated_at = now()
+         WHERE host = $1 AND normalized_repo_path = $2 AND provider = $3
+           AND status = 'public' AND external_repo_id = $4",
+    )
+    .bind(repository.host)
+    .bind(normalized_repo_path)
+    .bind(provider)
+    .bind(expected_external_repo_id)
+    .bind(preserve_missing_validators)
+    .bind(etag)
+    .bind(last_modified)
+    .execute(pool)
+    .await
+    .map_err(|error| {
+        GitFetchError::Failed(format!(
+            "failed updating cached public SCM validators: {error}"
+        ))
+    })?;
+    Ok(())
+}
+
 async fn fetch_public_scm_metadata_for_scan(
     pool: &PgPool,
     ctx: &ScannerContext,
@@ -649,14 +749,27 @@ async fn fetch_public_scm_metadata_for_scan(
     provider: PublicScmProvider,
     scope: RateLimitScope,
     repository: &PublicRepositoryUrl,
+    expected_external_repo_id: &str,
     token: Option<&str>,
-) -> Result<crate::integrations::public_scm::PublicRepositoryMetadata, GitFetchError> {
+) -> Result<
+    crate::integrations::public_scm::PublicScmApiJsonResponse<
+        crate::integrations::public_scm::PublicRepositoryMetadata,
+    >,
+    GitFetchError,
+> {
     let key = public_scm_api_rate_limit_key(provider, scope);
+    let cached_etag = if token.is_some() {
+        load_public_scm_metadata_etag(pool, repository, expected_external_repo_id).await?
+    } else {
+        None
+    };
     let lease = acquire_public_scm_api_slot(pool, key, RequestPriority::Background).await?;
     let http = OutboundHttpClient::new(ctx.outbound_http_base.clone())
         .map_err(|error| GitFetchError::Failed(format!("public SCM HTTP client error: {error}")))?;
     let api = PublicScmApiClient::new(http);
-    let response = api.get_repository_metadata(repository, token, None).await;
+    let response = api
+        .get_repository_metadata(repository, token, cached_etag.as_deref())
+        .await;
     release_host_lease(pool, lease).await.map_err(|error| {
         GitFetchError::Failed(format!("failed releasing public SCM lease: {error}"))
     })?;
@@ -668,10 +781,26 @@ async fn fetch_public_scm_metadata_for_scan(
                 .map_err(|error| {
                     GitFetchError::Failed(format!("failed recording public SCM quota: {error}"))
                 })?;
-            Ok(metadata)
+            Ok(PublicScmApiJsonResponse::Fresh(metadata))
+        }
+        Ok(PublicScmApiJsonResponse::NotModified {
+            rate_limit,
+            etag,
+            last_modified,
+        }) if token.is_some() && cached_etag.is_some() => {
+            record_host_success(pool, key, 304, &rate_limit)
+                .await
+                .map_err(|error| {
+                    GitFetchError::Failed(format!("failed recording public SCM quota: {error}"))
+                })?;
+            Ok(PublicScmApiJsonResponse::NotModified {
+                rate_limit,
+                etag,
+                last_modified,
+            })
         }
         Ok(PublicScmApiJsonResponse::NotModified { .. }) => Err(GitFetchError::Failed(
-            "provider returned an unexpected 304 during scan identity revalidation".to_string(),
+            "provider returned 304 without a cached authenticated repository ETag".to_string(),
         )),
         Err(PublicScmApiError::RateLimited {
             status, rate_limit, ..
@@ -1768,8 +1897,9 @@ mod tests {
 
 #[cfg(test)]
 mod public_scm_target_tests {
-    use super::{ScmGitTarget, WorkspaceQuotaMonitor};
-    use crate::integrations::public_scm::PublicScmProvider;
+    use super::{load_public_scm_metadata_etag, ScmGitTarget, WorkspaceQuotaMonitor};
+    use crate::integrations::public_scm::{parse_public_repository_url, PublicScmProvider};
+    use crate::test_harness::TestServer;
     use tokio_util::sync::CancellationToken;
     use uuid::Uuid;
 
@@ -1791,6 +1921,42 @@ mod public_scm_target_tests {
         );
 
         assert!(target.auth.is_none());
+    }
+
+    #[tokio::test]
+    async fn scanner_etag_is_bound_to_the_cached_public_repository_id() {
+        let Some(server) = TestServer::spawn().await else {
+            return;
+        };
+        let repository =
+            parse_public_repository_url("https://github.com/octo/ephor").expect("valid URL");
+
+        sqlx::query(
+            "INSERT INTO public_repository_probe_cache (
+                host, normalized_repo_path, provider, repo_full_name, status,
+                external_repo_id, etag, checked_at, expires_at, stale_until
+             )
+             VALUES (
+                'github.com', 'octo/ephor', 'github', 'octo/ephor', 'public',
+                '12345', '\"repo-v1\"', now(), now() + interval '10 minutes',
+                now() + interval '1 day'
+             )",
+        )
+        .execute(server.pool())
+        .await
+        .expect("seed public repository metadata cache");
+
+        let etag = load_public_scm_metadata_etag(server.pool(), &repository, "12345")
+            .await
+            .expect("load matching repository ETag");
+        assert_eq!(etag.as_deref(), Some("\"repo-v1\""));
+
+        let mismatched = load_public_scm_metadata_etag(server.pool(), &repository, "54321")
+            .await
+            .expect("ignore ETag associated with another immutable ID");
+        assert!(mismatched.is_none());
+
+        server.shutdown().await;
     }
 
     #[tokio::test]

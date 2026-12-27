@@ -12,7 +12,7 @@ use ephor_server::integrations::public_scm::{
 use ephor_server::net::{OutboundHttpClient, OutboundHttpConfig, ProxyMode, SsrfPolicy};
 use tokio::net::TcpListener;
 
-type RecordedRequest = (Method, String, Option<String>);
+type RecordedRequest = (Method, String, Option<String>, Option<String>);
 type RequestLog = Arc<Mutex<Vec<RecordedRequest>>>;
 
 #[derive(Clone, Copy)]
@@ -23,6 +23,7 @@ enum MockMode {
     PermissionDenied,
     PrivateRepository,
     UserIdentity,
+    NotModified,
 }
 
 #[derive(Clone)]
@@ -40,10 +41,16 @@ async fn mock_scm_api(State(state): State<MockState>, request: Request<Body>) ->
         .or_else(|| request.headers().get("private-token"))
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
+    let etag = request
+        .headers()
+        .get("if-none-match")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
     state.requests.lock().expect("lock request log").push((
         method.clone(),
         path.clone(),
         token.clone(),
+        etag,
     ));
     let _ = to_bytes(request.into_body(), 1024).await.unwrap();
 
@@ -68,6 +75,20 @@ async fn mock_scm_api(State(state): State<MockState>, request: Request<Body>) ->
             response
                 .headers_mut()
                 .insert("content-type", HeaderValue::from_static("application/json"));
+            response
+                .headers_mut()
+                .insert("x-ratelimit-limit", HeaderValue::from_static("5000"));
+            response
+                .headers_mut()
+                .insert("x-ratelimit-remaining", HeaderValue::from_static("4999"));
+            response
+        }
+        MockMode::NotModified if path == "/api/repos/octo/ephor" => {
+            let mut response = Response::new(Body::empty());
+            *response.status_mut() = StatusCode::NOT_MODIFIED;
+            response
+                .headers_mut()
+                .insert("etag", HeaderValue::from_static("\"repo-v1\""));
             response
                 .headers_mut()
                 .insert("x-ratelimit-limit", HeaderValue::from_static("5000"));
@@ -235,6 +256,32 @@ async fn authenticated_metadata_uses_token_only_for_the_read_api_request() {
     assert_eq!(
         requests.lock().unwrap()[0].2.as_deref(),
         Some("Bearer example-credential")
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn authenticated_metadata_revalidates_cached_etag_with_not_modified_response() {
+    let (api_base, requests, server) = start_mock(MockMode::NotModified).await;
+    let repository = parse_public_repository_url("https://github.com/octo/ephor").unwrap();
+
+    let response = test_client(&api_base)
+        .get_repository_metadata(&repository, Some("example-credential"), Some("\"repo-v1\""))
+        .await
+        .unwrap();
+    let PublicScmApiJsonResponse::NotModified {
+        rate_limit, etag, ..
+    } = response
+    else {
+        panic!("conditional metadata request should reuse the cached representation");
+    };
+
+    assert_eq!(etag.as_deref(), Some("\"repo-v1\""));
+    assert_eq!(rate_limit.remaining, Some(4999));
+    assert_eq!(
+        requests.lock().unwrap()[0].3.as_deref(),
+        Some("\"repo-v1\"")
     );
 
     server.abort();
