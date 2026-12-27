@@ -90,6 +90,11 @@ The self-hosted **ephor Server** can import public GitHub.com and GitLab.com rep
 
 A provider read-only token is optional and is used only for API metadata. It raises the API quota and enables conditional ETag revalidation, but never authenticates Git fetches. Anonymous API pacing is adaptive to provider quota headers, interactive probes retain a reserved budget, and Git transport has its own cooldown. Rate-limit responses distinguish local pacing, concurrent requests, provider API limits, and Git transport limits; they include both `Retry-After` and `retry_after_secs`.
 
+For these public-only tokens, use the narrowest available permissions:
+
+- **GitHub:** no scopes or additional repository permissions are required. A classic PAT can have no scopes; a fine-grained PAT has read-only access to public repositories by default. Do not select `repo` or `public_repo` for this feature. See [GitHub PAT guidance](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens), [`GET /user`](https://docs.github.com/en/rest/users/users#get-the-authenticated-user), and [`GET /repos/{owner}/{repo}`](https://docs.github.com/en/rest/repos/repos#get-a-repository).
+- **GitLab:** for a personal access token, Ephor uses the `read_user` scope to verify the token owner through `GET /user`. Public project metadata is accessible without authentication, so `read_api` is not required; Git clones remain anonymous, so `read_repository` is not required either. See [GitLab access token scopes](https://docs.gitlab.com/security/tokens/access_token_scopes/) and [Retrieve a project](https://docs.gitlab.com/api/projects/#retrieve-a-project).
+
 The server-side import and quota controls do not change the CLI's offline-first behavior. CI pipelines that already run `ephor scan` can continue to scan locally and upload reports without granting the server repository read access.
 
 ## 5. Local `pre-commit` Hook

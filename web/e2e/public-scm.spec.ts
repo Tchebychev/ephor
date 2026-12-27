@@ -193,8 +193,19 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   expect(
     await quotaCard.evaluate((element) => element.scrollWidth <= element.clientWidth),
   ).toBe(true);
+  const tokenGuidance = page.getByTestId("public-scm-github-token-guidance");
+  await expect(tokenGuidance).toBeVisible();
+  expect(
+    await tokenGuidance.evaluate((element) => element.scrollWidth <= element.clientWidth),
+  ).toBe(true);
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(page.getByTestId("public-scm-github-token")).toBeVisible();
+  await expect(page.getByTestId("public-scm-github-token-guidance")).toContainText(
+    "Aucun scope",
+  );
+  await expect(page.getByTestId("public-scm-github-token-guidance")).toContainText(
+    "public_repo",
+  );
   await expect(page.getByTestId("public-scm-gitlab-token")).toHaveCount(0);
   await expect(page.getByTestId("public-scm-enabled")).toHaveCount(0);
   await expect(page.getByTestId("open-public-repository-import-github")).toBeEnabled();
@@ -246,6 +257,15 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   await page.getByTestId("scm-source-mode-public-gitlab").click();
   await expect(page.getByTestId("public-scm-settings-card")).toBeVisible();
   await expect(page.getByTestId("public-scm-gitlab-token")).toBeVisible();
+  await expect(page.getByTestId("public-scm-gitlab-token-guidance")).toContainText(
+    "read_user",
+  );
+  await expect(page.getByTestId("public-scm-gitlab-token-guidance")).toContainText(
+    "read_api",
+  );
+  await expect(page.getByTestId("public-scm-gitlab-token-guidance")).toContainText(
+    "read_repository",
+  );
   await expect(page.getByTestId("public-scm-github-token")).toHaveCount(0);
   await expect(page.getByTestId("public-scm-enabled")).toHaveCount(0);
   await expect(page.getByTestId("open-public-repository-import-gitlab")).toBeEnabled();
