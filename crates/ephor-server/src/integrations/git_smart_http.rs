@@ -221,7 +221,7 @@ fn append_path(
     {
         let mut path = url
             .path_segments_mut()
-            .map_err(|_| GitSmartHttpError::InvalidUrl)?;
+            .map_err(|()| GitSmartHttpError::InvalidUrl)?;
         path.pop_if_empty();
         for segment in suffix {
             path.push(segment);
@@ -412,6 +412,7 @@ fn parse_v0_advertisement(body: &[u8]) -> Result<GitSmartHttpInventory, GitSmart
     parse_ref_records(&packets, start, GitSmartHttpProtocol::V0)
 }
 
+#[allow(clippy::too_many_lines)]
 fn parse_ref_records(
     packets: &[Packet<'_>],
     start: usize,
@@ -430,7 +431,7 @@ fn parse_ref_records(
     for (index, packet) in ref_packets.enumerate() {
         let Packet::Data(payload) = packet else {
             if matches!(packet, Packet::Flush) {
-                if packets.iter().skip(start + index + 1).next().is_some() {
+                if packets.get(start + index + 1).is_some() {
                     return Err(GitSmartHttpError::InvalidResponse);
                 }
                 break;
@@ -509,16 +510,8 @@ fn parse_ref_records(
     }
 
     references.sort_by(|left, right| {
-        let left_kind = if left.kind == GitRefKind::Branch {
-            0
-        } else {
-            1
-        };
-        let right_kind = if right.kind == GitRefKind::Branch {
-            0
-        } else {
-            1
-        };
+        let left_kind = u8::from(left.kind != GitRefKind::Branch);
+        let right_kind = u8::from(right.kind != GitRefKind::Branch);
         left_kind
             .cmp(&right_kind)
             .then_with(|| left.name.cmp(&right.name))

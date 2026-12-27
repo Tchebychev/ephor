@@ -12,6 +12,9 @@ use ephor_server::integrations::public_scm::{
 use ephor_server::net::{OutboundHttpClient, OutboundHttpConfig, ProxyMode, SsrfPolicy};
 use tokio::net::TcpListener;
 
+type RecordedRequest = (Method, String, Option<String>);
+type RequestLog = Arc<Mutex<Vec<RecordedRequest>>>;
+
 #[derive(Clone, Copy)]
 enum MockMode {
     GitHub,
@@ -25,7 +28,7 @@ enum MockMode {
 #[derive(Clone)]
 struct MockState {
     mode: MockMode,
-    requests: Arc<Mutex<Vec<(Method, String, Option<String>)>>>,
+    requests: RequestLog,
 }
 
 async fn mock_scm_api(State(state): State<MockState>, request: Request<Body>) -> Response<Body> {
@@ -109,13 +112,7 @@ async fn mock_scm_api(State(state): State<MockState>, request: Request<Body>) ->
     }
 }
 
-async fn start_mock(
-    mode: MockMode,
-) -> (
-    String,
-    Arc<Mutex<Vec<(Method, String, Option<String>)>>>,
-    tokio::task::JoinHandle<()>,
-) {
+async fn start_mock(mode: MockMode) -> (String, RequestLog, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));

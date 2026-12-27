@@ -177,7 +177,7 @@ pub fn rate_limit_delay_secs(
             })
     });
     if let Some(delay) = provider_delay {
-        return delay.max(1).min(MAX_PROVIDER_RETRY_SECS);
+        return delay.clamp(1, MAX_PROVIDER_RETRY_SECS);
     }
 
     let exponent = consecutive_hits.saturating_sub(1).min(6);
@@ -426,7 +426,9 @@ pub async fn record_host_rate_limit(
     .fetch_optional(&mut *tx)
     .await?;
     let hits = previous_hits.unwrap_or(0).saturating_add(1).max(1);
-    let delay_secs = rate_limit_delay_secs(headers, Utc::now(), hits as u32);
+    let consecutive_hits = u32::try_from(hits)
+        .map_err(|_| ServerError::Config("rate-limit hit count is out of range".to_string()))?;
+    let delay_secs = rate_limit_delay_secs(headers, Utc::now(), consecutive_hits);
     let jitter_bound = (delay_secs / 10).max(1);
     let jitter =
         u64::try_from(Uuid::new_v4().as_u128() % u128::from(jitter_bound + 1)).unwrap_or(0);

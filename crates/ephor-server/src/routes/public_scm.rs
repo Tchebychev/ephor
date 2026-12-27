@@ -1,13 +1,15 @@
 use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use axum::Json;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use utoipa::ToSchema;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::audit::{self, AuditEvent};
 use crate::crypto::{
     delete_encrypted_secret, load_encrypted_secret, store_encrypted_secret, KeyRing,
 };
@@ -31,6 +33,7 @@ use crate::integrations::rate_limit::{
 use crate::integrations::RemoteGitReference;
 use crate::middleware::SessionUser;
 use crate::rbac::{require_org_role, RbacRole};
+use crate::routes::projects::{hydrate_project, ProjectResponse, ProjectRow};
 use crate::state::AppState;
 
 const DEFAULT_INVENTORY_CACHE_TTL_SECS: i32 = 600;
@@ -52,7 +55,7 @@ pub struct PublicScmSettingsResponse {
     pub has_gitlab_token: bool,
     /// Per-organization reference inventory cache duration, in seconds.
     pub inventory_cache_ttl_secs: i32,
-    /// Maximum concurrent public ScanJobs for this organization.
+    /// Maximum concurrent public `ScanJobs` for this organization.
     pub max_active_scan_jobs: i16,
 }
 
@@ -77,7 +80,7 @@ pub struct UpdatePublicScmSettingsRequest {
     /// Reference inventory cache duration (`60..=86400` seconds).
     #[serde(default)]
     pub inventory_cache_ttl_secs: Option<i32>,
-    /// Concurrent public ScanJob limit (`1..=4`).
+    /// Concurrent public `ScanJob` limit (`1..=4`).
     #[serde(default)]
     pub max_active_scan_jobs: Option<i16>,
 }
@@ -119,6 +122,35 @@ pub struct PublicScmProbeRequest {
     /// Bypass the fresh shared cache and request current provider data.
     #[serde(default)]
     pub force_refresh: bool,
+}
+
+/// Request to import a public repository as a new project after a fresh identity probe.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct ImportPublicRepositoryRequest {
+    /// Canonical repository URL on `github.com` or `gitlab.com`.
+    pub url: String,
+    /// Optional project slug (defaults to the repository's final path component).
+    #[serde(default)]
+    pub slug: Option<String>,
+    /// Optional project display name (defaults to the repository's final path component).
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Optional monorepo subpath.
+    #[serde(default)]
+    pub subpath: Option<String>,
+}
+
+/// Imported project and its immutable public SCM identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ImportPublicRepositoryResponse {
+    /// Newly created project.
+    pub project: ProjectResponse,
+    /// Provider hosting the public repository.
+    pub provider: PublicScmProvider,
+    /// Immutable provider repository ID.
+    pub external_repo_id: String,
+    /// Canonical provider repository path.
+    pub repo_full_name: String,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -244,7 +276,7 @@ fn validate_settings_patch(payload: &UpdatePublicScmSettingsRequest) -> ApiResul
     params(("org" = String, Path, description = "Organization slug or UUID")),
     responses(
         (status = 200, description = "Non-secret public SCM settings", body = PublicScmSettingsResponse),
-        (status = 403, description = "Organization Admin role required", body = ApiErrorBody),
+        (status = 403, description = "Organization SecurityLead role required", body = ApiErrorBody),
         (status = 404, description = "Organization not found", body = ApiErrorBody),
     )
 )]
@@ -254,7 +286,7 @@ pub async fn get_public_scm_settings(
     Path(org_ref): Path<String>,
 ) -> ApiResult<Json<PublicScmSettingsResponse>> {
     let org = db::find_organization(&state.pool, &org_ref).await?;
-    require_org_role(&state.pool, session.user.id, org.id, RbacRole::Admin).await?;
+    require_org_role(&state.pool, session.user.id, org.id, RbacRole::SecurityLead).await?;
     let settings = load_public_scm_settings(&state.pool, org.id).await?;
     Ok(Json(PublicScmSettingsResponse::from(&settings)))
 }
@@ -539,11 +571,29 @@ pub async fn probe_public_repository(
         ));
     }
 
-    let cache = load_public_repository_probe_cache(&state.pool, &repository).await?;
-    if !payload.force_refresh {
+    let response = probe_public_repository_for_org(
+        &state,
+        org.id,
+        &settings,
+        &repository,
+        payload.force_refresh,
+    )
+    .await?;
+    Ok(Json(response))
+}
+
+async fn probe_public_repository_for_org(
+    state: &AppState,
+    organization_id: Uuid,
+    settings: &PublicScmSettingsRow,
+    repository: &PublicRepositoryUrl,
+    force_refresh: bool,
+) -> ApiResult<PublicScmProbeResponse> {
+    let cache = load_public_repository_probe_cache(&state.pool, repository).await?;
+    if !force_refresh {
         if let Some(cache) = cache.as_ref() {
             if cache_is_fresh(cache, settings.inventory_cache_ttl_secs, Utc::now()) {
-                return Ok(Json(public_probe_from_cache(cache, false)?));
+                return public_probe_from_cache(cache, false);
             }
         }
     }
@@ -552,7 +602,7 @@ pub async fn probe_public_repository(
         .filter(|row| row.status == "public" && row.stale_until > Utc::now())
         .cloned();
     let (token, scope) =
-        load_public_scm_token(&state, org.id, &settings, repository.provider).await?;
+        load_public_scm_token(state, organization_id, settings, repository.provider).await?;
     let token_ref = token
         .as_ref()
         .map(|secret| {
@@ -564,20 +614,18 @@ pub async fn probe_public_repository(
     let git = GitSmartHttpClient::new((*state.outbound_http).clone());
 
     let result = async {
-        let inventory = fetch_public_git_inventory(&state.pool, &git, &repository).await?;
+        let inventory = fetch_public_git_inventory(&state.pool, &git, repository).await?;
         let metadata = fetch_public_repository_metadata(
-            &state,
+            state,
             &api,
-            &repository,
+            repository,
             token_ref,
             scope,
             cache.as_ref(),
         )
         .await?;
         Ok::<_, ApiError>(assemble_public_repository_probe(
-            &repository,
-            inventory,
-            metadata,
+            repository, inventory, metadata,
         ))
     }
     .await;
@@ -587,20 +635,16 @@ pub async fn probe_public_repository(
             let checked_at = Utc::now();
             store_public_probe_cache(
                 &state.pool,
-                &repository,
+                repository,
                 &probe,
                 settings.inventory_cache_ttl_secs,
                 checked_at,
             )
             .await?;
-            Ok(Json(public_probe_response(
-                probe,
-                checked_at,
-                settings.inventory_cache_ttl_secs,
-            )?))
+            public_probe_response(probe, checked_at, settings.inventory_cache_ttl_secs)
         }
         Err(error) => {
-            if !payload.force_refresh
+            if !force_refresh
                 && matches!(
                     error.status,
                     axum::http::StatusCode::TOO_MANY_REQUESTS
@@ -609,12 +653,331 @@ pub async fn probe_public_repository(
                 )
             {
                 if let Some(cache) = stale_cache.as_ref() {
-                    return Ok(Json(public_probe_from_cache(cache, true)?));
+                    return public_probe_from_cache(cache, true);
                 }
             }
             Err(error)
         }
     }
+}
+
+/// Imports a public repository after a fresh anonymous Git and provider identity check.
+#[utoipa::path(
+    post,
+    path = "/api/v1/organizations/{org}/integrations/public-scm/import",
+    tag = "public_scm",
+    params(("org" = String, Path, description = "Organization slug or UUID")),
+    request_body = ImportPublicRepositoryRequest,
+    responses(
+        (status = 201, description = "Public repository imported as a new project", body = ImportPublicRepositoryResponse),
+        (status = 400, description = "Invalid URL, slug, name, or subpath", body = ApiErrorBody),
+        (status = 403, description = "Organization SecurityLead role required", body = ApiErrorBody),
+        (status = 404, description = "Organization or public repository not found", body = ApiErrorBody),
+        (status = 409, description = "Repository or project slug is already imported", body = ApiErrorBody),
+        (status = 422, description = "Repository is not publicly accessible", body = ApiErrorBody),
+        (status = 429, description = "Provider request budget is exhausted", body = ApiErrorBody),
+        (status = 502, description = "Public SCM provider is temporarily unavailable", body = ApiErrorBody),
+    )
+)]
+pub async fn import_public_repository(
+    State(state): State<AppState>,
+    SessionUser(session): SessionUser,
+    Path(org_ref): Path<String>,
+    Json(payload): Json<ImportPublicRepositoryRequest>,
+) -> ApiResult<(StatusCode, Json<ImportPublicRepositoryResponse>)> {
+    if payload.url.trim().is_empty() || payload.url.len() > MAX_PUBLIC_REPOSITORY_URL_BYTES {
+        return Err(ApiError::bad_request(
+            "repository URL must be non-empty and at most 2048 bytes",
+        ));
+    }
+    let repository =
+        parse_public_repository_url(&payload.url).map_err(map_public_repository_url_error)?;
+    let org = db::find_organization(&state.pool, &org_ref).await?;
+    require_org_role(&state.pool, session.user.id, org.id, RbacRole::SecurityLead).await?;
+    let settings = load_public_scm_settings(&state.pool, org.id).await?;
+    if !settings.enabled {
+        return Err(ApiError::conflict(
+            "public repository support is disabled for this organization",
+        ));
+    }
+
+    let probe =
+        probe_public_repository_for_org(&state, org.id, &settings, &repository, true).await?;
+    if probe.is_stale {
+        return Err(ApiError::unprocessable(
+            "stale_public_repository_probe",
+            "a fresh provider identity check is required before importing",
+        ));
+    }
+    let project = create_public_project(
+        &state.pool,
+        &org,
+        Some(session.user.id),
+        &session.user.email,
+        &payload,
+        &probe,
+    )
+    .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(ImportPublicRepositoryResponse {
+            project,
+            provider: probe.provider,
+            external_repo_id: probe.external_repo_id,
+            repo_full_name: probe.repo_full_name,
+        }),
+    ))
+}
+
+struct NewPublicProject {
+    slug: String,
+    name: String,
+    subpath: Option<String>,
+    default_branch: String,
+    reference_inventory: Value,
+    identity_lock_key: String,
+}
+
+fn prepare_public_project(
+    organization_id: Uuid,
+    payload: &ImportPublicRepositoryRequest,
+    probe: &PublicScmProbeResponse,
+) -> ApiResult<NewPublicProject> {
+    let repository_name = probe
+        .repo_full_name
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.trim().is_empty())
+        .ok_or_else(|| {
+            ApiError::internal("public SCM probe returned an invalid repository path")
+        })?;
+    let raw_slug = payload
+        .slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|slug| !slug.is_empty())
+        .unwrap_or(repository_name);
+    let slug = db::normalize_slug(raw_slug, "project slug")?;
+    let name = payload
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(repository_name);
+    if name.len() > 128 {
+        return Err(ApiError::bad_request(
+            "project name must be at most 128 characters",
+        ));
+    }
+    let subpath = db::normalize_subpath(payload.subpath.as_deref())?;
+    let reference_inventory =
+        serde_json::to_value(&probe.references).map_err(ApiError::internal)?;
+    let identity_lock_key = serde_json::to_string(&(
+        organization_id,
+        probe.provider,
+        &probe.external_repo_id,
+        &subpath,
+    ))
+    .map_err(ApiError::internal)?;
+    Ok(NewPublicProject {
+        slug,
+        name: name.to_string(),
+        subpath,
+        default_branch: probe
+            .default_branch
+            .as_deref()
+            .unwrap_or("main")
+            .to_string(),
+        reference_inventory,
+        identity_lock_key,
+    })
+}
+
+async fn create_public_project(
+    pool: &PgPool,
+    organization: &crate::db::Organization,
+    actor_user_id: Option<Uuid>,
+    actor_label: &str,
+    payload: &ImportPublicRepositoryRequest,
+    probe: &PublicScmProbeResponse,
+) -> ApiResult<ProjectResponse> {
+    let new_project = prepare_public_project(organization.id, payload, probe)?;
+    let project = persist_public_project(
+        pool,
+        organization,
+        actor_user_id,
+        actor_label,
+        probe,
+        &new_project,
+    )
+    .await?;
+    hydrate_project(pool, organization, project).await
+}
+
+async fn persist_public_project(
+    pool: &PgPool,
+    organization: &crate::db::Organization,
+    actor_user_id: Option<Uuid>,
+    actor_label: &str,
+    probe: &PublicScmProbeResponse,
+    new_project: &NewPublicProject,
+) -> ApiResult<ProjectRow> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(&new_project.identity_lock_key)
+        .execute(&mut *tx)
+        .await?;
+    let duplicate: Option<Uuid> = sqlx::query_scalar(
+        "SELECT p.id
+         FROM public_project_links l
+         JOIN projects p ON p.id = l.project_id
+         WHERE p.organization_id = $1
+           AND l.host = $2
+           AND l.external_repo_id = $3
+           AND p.subpath IS NOT DISTINCT FROM $4
+         LIMIT 1",
+    )
+    .bind(organization.id)
+    .bind(probe_host(probe.provider))
+    .bind(&probe.external_repo_id)
+    .bind(&new_project.subpath)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if duplicate.is_some() {
+        tx.rollback().await?;
+        return Err(ApiError::conflict(
+            "public repository is already imported for this organization and subpath",
+        ));
+    }
+
+    let project = insert_public_project_tx(&mut tx, organization.id, probe, new_project).await?;
+    let target_id = project.id.to_string();
+    audit::record_event_tx(
+        &mut tx,
+        AuditEvent {
+            organization_id: organization.id,
+            actor_user_id,
+            actor_label,
+            action: "public_scm.project.imported",
+            target_type: "project",
+            target_id: Some(&target_id),
+            metadata: json!({
+                "slug": new_project.slug,
+                "provider": provider_name(probe.provider),
+                "external_repo_id": probe.external_repo_id,
+                "repo_full_name": probe.repo_full_name,
+                "default_branch": new_project.default_branch,
+                "subpath": new_project.subpath,
+                "reference_count": probe.references.len(),
+            }),
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(project)
+}
+
+async fn insert_public_project_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    organization_id: Uuid,
+    probe: &PublicScmProbeResponse,
+    new_project: &NewPublicProject,
+) -> ApiResult<ProjectRow> {
+    let project: ProjectRow = sqlx::query_as(
+        "INSERT INTO projects (
+            organization_id, slug, name, subpath, default_branch,
+            scm_provider, scm_external_repo_id, scm_repo_full_name
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id, organization_id, slug, name, subpath, default_branch,
+                   quality_gate_min_severity, security_gate_id, scm_provider,
+                   scm_external_repo_id, scm_repo_full_name, created_at, updated_at",
+    )
+    .bind(organization_id)
+    .bind(&new_project.slug)
+    .bind(&new_project.name)
+    .bind(&new_project.subpath)
+    .bind(&new_project.default_branch)
+    .bind(provider_name(probe.provider))
+    .bind(&probe.external_repo_id)
+    .bind(&probe.repo_full_name)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO tracked_branches (project_id, name, is_default)
+         VALUES ($1, $2, TRUE)",
+    )
+    .bind(project.id)
+    .bind(&new_project.default_branch)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO public_project_links (
+            project_id, provider, host, repo_full_name, clone_url, web_url,
+            external_repo_id, identity_status, last_identity_verified_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8)",
+    )
+    .bind(project.id)
+    .bind(provider_name(probe.provider))
+    .bind(probe_host(probe.provider))
+    .bind(&probe.repo_full_name)
+    .bind(&probe.clone_url)
+    .bind(&probe.web_url)
+    .bind(&probe.external_repo_id)
+    .bind(probe.checked_at)
+    .execute(&mut **tx)
+    .await?;
+    let stale_until = probe
+        .expires_at
+        .checked_add_signed(Duration::seconds(PUBLIC_PROBE_STALE_GRACE_SECS))
+        .ok_or_else(|| ApiError::internal("public inventory cache expiry is out of range"))?;
+    sqlx::query(
+        "INSERT INTO remote_reference_inventory_cache (
+            project_id, items_json, source_mode, fetched_at, expires_at,
+            cache_status, stale_until
+         )
+         VALUES ($1, $2, 'git_smart_http', $3, $4, 'fresh', $5)",
+    )
+    .bind(project.id)
+    .bind(&new_project.reference_inventory)
+    .bind(probe.checked_at)
+    .bind(probe.expires_at)
+    .bind(stale_until)
+    .execute(&mut **tx)
+    .await?;
+    Ok(project)
+}
+
+fn probe_host(provider: PublicScmProvider) -> &'static str {
+    match provider {
+        PublicScmProvider::GitHub => "github.com",
+        PublicScmProvider::GitLab => "gitlab.com",
+    }
+}
+
+pub(crate) async fn refresh_public_repository_references(
+    state: &AppState,
+    organization_id: Uuid,
+    provider: PublicScmProvider,
+    web_url: &str,
+) -> ApiResult<PublicScmProbeResponse> {
+    let repository =
+        parse_public_repository_url(web_url).map_err(map_public_repository_url_error)?;
+    if repository.provider != provider {
+        return Err(ApiError::internal(
+            "public repository link provider does not match its stored URL",
+        ));
+    }
+    let settings = load_public_scm_settings(&state.pool, organization_id).await?;
+    if !settings.enabled {
+        return Err(ApiError::conflict(
+            "public repository support is disabled for this organization",
+        ));
+    }
+    probe_public_repository_for_org(state, organization_id, &settings, &repository, false).await
 }
 
 async fn load_public_scm_token(
@@ -676,7 +1039,9 @@ async fn fetch_public_git_inventory(
                 ..RateLimitHeaders::default()
             };
             let retry_at = record_host_rate_limit(pool, key, 429, &headers).await?;
-            Err(ApiError::provider_rate_limited(retry_delay_until(retry_at)))
+            Err(ApiError::provider_rate_limited(retry_delay_until(
+                retry_at,
+            )?))
         }
         Err(GitSmartHttpError::InvalidUrl) => {
             Err(ApiError::bad_request("invalid public Git clone URL"))
@@ -742,7 +1107,9 @@ async fn fetch_public_repository_metadata(
             status, rate_limit, ..
         }) => {
             let retry_at = record_host_rate_limit(&state.pool, key, status, &rate_limit).await?;
-            Err(ApiError::provider_rate_limited(retry_delay_until(retry_at)))
+            Err(ApiError::provider_rate_limited(retry_delay_until(
+                retry_at,
+            )?))
         }
         Err(error @ PublicScmApiError::NotFound) => {
             if token.is_none() {
@@ -772,7 +1139,9 @@ async fn acquire_public_request_lease(
         Ok(None) => Ok(lease),
         Ok(Some(retry_at)) => {
             release_host_lease(pool, lease).await?;
-            Err(ApiError::provider_rate_limited(retry_delay_until(retry_at)))
+            Err(ApiError::provider_rate_limited(retry_delay_until(
+                retry_at,
+            )?))
         }
         Err(error) => {
             release_host_lease(pool, lease).await?;
@@ -796,9 +1165,9 @@ fn rate_limit_key(
     }
 }
 
-fn retry_delay_until(retry_at: DateTime<Utc>) -> u64 {
+fn retry_delay_until(retry_at: DateTime<Utc>) -> ApiResult<u64> {
     let milliseconds = (retry_at - Utc::now()).num_milliseconds().max(1);
-    ((milliseconds + 999) / 1000) as u64
+    u64::try_from((milliseconds + 999) / 1000).map_err(ApiError::internal)
 }
 
 fn map_public_repository_url_error(_: PublicRepositoryUrlError) -> ApiError {
@@ -813,6 +1182,21 @@ fn map_probe_api_error(error: PublicScmApiError) -> ApiError {
             "repository is not publicly accessible",
         ),
         error => map_public_scm_api_error(error),
+    }
+}
+
+fn apply_public_scm_settings_values(
+    payload: &UpdatePublicScmSettingsRequest,
+    settings: &mut PublicScmSettingsRow,
+) {
+    if let Some(enabled) = payload.enabled {
+        settings.enabled = enabled;
+    }
+    if let Some(ttl) = payload.inventory_cache_ttl_secs {
+        settings.inventory_cache_ttl_secs = ttl;
+    }
+    if let Some(limit) = payload.max_active_scan_jobs {
+        settings.max_active_scan_jobs = limit;
     }
 }
 
@@ -845,105 +1229,18 @@ pub async fn patch_public_scm_settings(
 
     let current = load_public_scm_settings(&state.pool, org.id).await?;
     let mut next = current.clone();
-    if let Some(enabled) = payload.enabled {
-        next.enabled = enabled;
-    }
-    if let Some(ttl) = payload.inventory_cache_ttl_secs {
-        next.inventory_cache_ttl_secs = ttl;
-    }
-    if let Some(limit) = payload.max_active_scan_jobs {
-        next.max_active_scan_jobs = limit;
-    }
+    apply_public_scm_settings_values(&payload, &mut next);
 
-    let github_owner_id = if let Some(token) = payload.github_token.as_deref() {
-        Some(verify_provider_token(&state, PublicScmProvider::GitHub, token.trim()).await?)
-    } else if payload.clear_github_token {
-        None
-    } else {
-        next.github_token_owner_id
-    };
-    let gitlab_owner_id = if let Some(token) = payload.gitlab_token.as_deref() {
-        Some(verify_provider_token(&state, PublicScmProvider::GitLab, token.trim()).await?)
-    } else if payload.clear_gitlab_token {
-        None
-    } else {
-        next.gitlab_token_owner_id
-    };
+    let new_secrets = apply_public_scm_token_patch(&state, org.id, &payload, &mut next).await?;
 
-    let keyring = if payload.github_token.is_some() || payload.gitlab_token.is_some() {
-        Some(require_keyring(&state)?)
-    } else {
-        None
-    };
-    let mut new_secrets = Vec::new();
-    if let Some(token) = payload.github_token.as_deref() {
-        let keyring = keyring
-            .ok_or_else(|| ApiError::internal("encryption keyring missing for public SCM token"))?;
-        let id = store_encrypted_secret(
-            &state.pool,
-            keyring,
-            org.id,
-            SECRET_PURPOSE_PUBLIC_SCM_GITHUB_TOKEN,
-            token.trim().as_bytes(),
-        )
-        .await?;
-        new_secrets.push((id, SECRET_PURPOSE_PUBLIC_SCM_GITHUB_TOKEN));
-        next.github_token_secret_id = Some(id);
-    } else if payload.clear_github_token {
-        next.github_token_secret_id = None;
-    }
-    if let Some(token) = payload.gitlab_token.as_deref() {
-        let keyring = keyring
-            .ok_or_else(|| ApiError::internal("encryption keyring missing for public SCM token"))?;
-        let id = match store_encrypted_secret(
-            &state.pool,
-            keyring,
-            org.id,
-            SECRET_PURPOSE_PUBLIC_SCM_GITLAB_TOKEN,
-            token.trim().as_bytes(),
-        )
-        .await
-        {
-            Ok(id) => id,
-            Err(error) => {
-                cleanup_public_scm_secrets(&state.pool, org.id, &new_secrets).await?;
-                return Err(error.into());
-            }
-        };
-        new_secrets.push((id, SECRET_PURPOSE_PUBLIC_SCM_GITLAB_TOKEN));
-        next.gitlab_token_secret_id = Some(id);
-    } else if payload.clear_gitlab_token {
-        next.gitlab_token_secret_id = None;
-    }
-    next.github_token_owner_id = github_owner_id;
-    next.gitlab_token_owner_id = gitlab_owner_id;
-
-    let result = sqlx::query(
-        "INSERT INTO organization_public_scm_settings (
-            organization_id, enabled, github_token_secret_id, github_token_owner_id,
-            gitlab_token_secret_id, gitlab_token_owner_id,
-            inventory_cache_ttl_secs, max_active_scan_jobs
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         ON CONFLICT (organization_id) DO UPDATE SET
-            enabled = EXCLUDED.enabled,
-            github_token_secret_id = EXCLUDED.github_token_secret_id,
-            github_token_owner_id = EXCLUDED.github_token_owner_id,
-            gitlab_token_secret_id = EXCLUDED.gitlab_token_secret_id,
-            gitlab_token_owner_id = EXCLUDED.gitlab_token_owner_id,
-            inventory_cache_ttl_secs = EXCLUDED.inventory_cache_ttl_secs,
-            max_active_scan_jobs = EXCLUDED.max_active_scan_jobs,
-            updated_at = now()",
+    let result = persist_public_scm_settings(
+        &state.pool,
+        org.id,
+        session.user.id,
+        &session.user.email,
+        &next,
+        &payload,
     )
-    .bind(org.id)
-    .bind(next.enabled)
-    .bind(next.github_token_secret_id)
-    .bind(next.github_token_owner_id)
-    .bind(next.gitlab_token_secret_id)
-    .bind(next.gitlab_token_owner_id)
-    .bind(next.inventory_cache_ttl_secs)
-    .bind(next.max_active_scan_jobs)
-    .execute(&state.pool)
     .await;
     if let Err(error) = result {
         cleanup_public_scm_secrets(&state.pool, org.id, &new_secrets).await?;
@@ -967,24 +1264,169 @@ pub async fn patch_public_scm_settings(
     Ok(Json(PublicScmSettingsResponse::from(&settings)))
 }
 
+async fn apply_public_scm_token_patch(
+    state: &AppState,
+    organization_id: Uuid,
+    payload: &UpdatePublicScmSettingsRequest,
+    settings: &mut PublicScmSettingsRow,
+) -> ApiResult<Vec<(Uuid, &'static str)>> {
+    let github_owner_id = if let Some(token) = payload.github_token.as_deref() {
+        Some(verify_provider_token(state, PublicScmProvider::GitHub, token.trim()).await?)
+    } else if payload.clear_github_token {
+        None
+    } else {
+        settings.github_token_owner_id
+    };
+    let gitlab_owner_id = if let Some(token) = payload.gitlab_token.as_deref() {
+        Some(verify_provider_token(state, PublicScmProvider::GitLab, token.trim()).await?)
+    } else if payload.clear_gitlab_token {
+        None
+    } else {
+        settings.gitlab_token_owner_id
+    };
+    let keyring = if payload.github_token.is_some() || payload.gitlab_token.is_some() {
+        Some(require_keyring(state)?)
+    } else {
+        None
+    };
+
+    let mut new_secrets = Vec::new();
+    if let Some(token) = payload.github_token.as_deref() {
+        let keyring = keyring
+            .ok_or_else(|| ApiError::internal("encryption keyring missing for public SCM token"))?;
+        let id = store_encrypted_secret(
+            &state.pool,
+            keyring,
+            organization_id,
+            SECRET_PURPOSE_PUBLIC_SCM_GITHUB_TOKEN,
+            token.trim().as_bytes(),
+        )
+        .await?;
+        new_secrets.push((id, SECRET_PURPOSE_PUBLIC_SCM_GITHUB_TOKEN));
+        settings.github_token_secret_id = Some(id);
+    } else if payload.clear_github_token {
+        settings.github_token_secret_id = None;
+    }
+    if let Some(token) = payload.gitlab_token.as_deref() {
+        let keyring = keyring
+            .ok_or_else(|| ApiError::internal("encryption keyring missing for public SCM token"))?;
+        let id = match store_encrypted_secret(
+            &state.pool,
+            keyring,
+            organization_id,
+            SECRET_PURPOSE_PUBLIC_SCM_GITLAB_TOKEN,
+            token.trim().as_bytes(),
+        )
+        .await
+        {
+            Ok(id) => id,
+            Err(error) => {
+                cleanup_public_scm_secrets(&state.pool, organization_id, &new_secrets).await?;
+                return Err(error.into());
+            }
+        };
+        new_secrets.push((id, SECRET_PURPOSE_PUBLIC_SCM_GITLAB_TOKEN));
+        settings.gitlab_token_secret_id = Some(id);
+    } else if payload.clear_gitlab_token {
+        settings.gitlab_token_secret_id = None;
+    }
+    settings.github_token_owner_id = github_owner_id;
+    settings.gitlab_token_owner_id = gitlab_owner_id;
+    Ok(new_secrets)
+}
+
+async fn persist_public_scm_settings(
+    pool: &PgPool,
+    organization_id: Uuid,
+    actor_user_id: Uuid,
+    actor_label: &str,
+    settings: &PublicScmSettingsRow,
+    payload: &UpdatePublicScmSettingsRequest,
+) -> Result<(), sqlx::Error> {
+    let target_id = organization_id.to_string();
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO organization_public_scm_settings (
+            organization_id, enabled, github_token_secret_id, github_token_owner_id,
+            gitlab_token_secret_id, gitlab_token_owner_id,
+            inventory_cache_ttl_secs, max_active_scan_jobs
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (organization_id) DO UPDATE SET
+            enabled = EXCLUDED.enabled,
+            github_token_secret_id = EXCLUDED.github_token_secret_id,
+            github_token_owner_id = EXCLUDED.github_token_owner_id,
+            gitlab_token_secret_id = EXCLUDED.gitlab_token_secret_id,
+            gitlab_token_owner_id = EXCLUDED.gitlab_token_owner_id,
+            inventory_cache_ttl_secs = EXCLUDED.inventory_cache_ttl_secs,
+            max_active_scan_jobs = EXCLUDED.max_active_scan_jobs,
+            updated_at = now()",
+    )
+    .bind(organization_id)
+    .bind(settings.enabled)
+    .bind(settings.github_token_secret_id)
+    .bind(settings.github_token_owner_id)
+    .bind(settings.gitlab_token_secret_id)
+    .bind(settings.gitlab_token_owner_id)
+    .bind(settings.inventory_cache_ttl_secs)
+    .bind(settings.max_active_scan_jobs)
+    .execute(&mut *tx)
+    .await?;
+    audit::record_event_tx(
+        &mut tx,
+        AuditEvent {
+            organization_id,
+            actor_user_id: Some(actor_user_id),
+            actor_label,
+            action: "public_scm.settings.updated",
+            target_type: "public_scm_settings",
+            target_id: Some(&target_id),
+            metadata: json!({
+                "enabled": settings.enabled,
+                "github_token_changed": payload.github_token.is_some() || payload.clear_github_token,
+                "gitlab_token_changed": payload.gitlab_token.is_some() || payload.clear_gitlab_token,
+                "inventory_cache_ttl_secs": settings.inventory_cache_ttl_secs,
+                "max_active_scan_jobs": settings.max_active_scan_jobs,
+            }),
+        },
+    )
+    .await?;
+    tx.commit().await
+}
+
 async fn verify_provider_token(
     state: &AppState,
     provider: PublicScmProvider,
     token: &str,
 ) -> ApiResult<i64> {
     let client = PublicScmApiClient::new((*state.outbound_http).clone());
-    let identity = client
-        .get_token_identity(provider, token)
-        .await
-        .map_err(map_public_scm_api_error)?;
-    let key = HostRateLimitKey {
-        host: match provider {
-            PublicScmProvider::GitHub => ScmRateLimitHost::GitHub,
-            PublicScmProvider::GitLab => ScmRateLimitHost::GitLab,
-        },
-        scope: RateLimitScope::ProviderUser(identity.provider_user_id),
-        channel: RateLimitChannel::Api,
+    let anonymous_key = rate_limit_key(provider, RateLimitScope::Anonymous, RateLimitChannel::Api);
+    let lease = acquire_public_request_lease(
+        &state.pool,
+        anonymous_key,
+        AUTHENTICATED_API_MIN_INTERVAL_SECS,
+    )
+    .await?;
+    let result = client.get_token_identity(provider, token).await;
+    release_host_lease(&state.pool, lease).await?;
+    let identity = match result {
+        Ok(identity) => identity,
+        Err(PublicScmApiError::RateLimited {
+            status, rate_limit, ..
+        }) => {
+            let retry_at =
+                record_host_rate_limit(&state.pool, anonymous_key, status, &rate_limit).await?;
+            return Err(ApiError::provider_rate_limited(retry_delay_until(
+                retry_at,
+            )?));
+        }
+        Err(error) => return Err(map_public_scm_api_error(error)),
     };
+    let key = rate_limit_key(
+        provider,
+        RateLimitScope::ProviderUser(identity.provider_user_id),
+        RateLimitChannel::Api,
+    );
     record_host_success(&state.pool, key, 200, &identity.rate_limit).await?;
     let _next_request_slot =
         reserve_host_request(&state.pool, key, AUTHENTICATED_API_MIN_INTERVAL_SECS).await?;
@@ -996,10 +1438,10 @@ fn map_public_scm_api_error(error: PublicScmApiError) -> ApiError {
         PublicScmApiError::RateLimited { rate_limit, .. } => {
             ApiError::provider_rate_limited(rate_limit_delay_secs(&rate_limit, Utc::now(), 1))
         }
-        error @ (PublicScmApiError::InvalidCredentials | PublicScmApiError::PermissionDenied) => {
-            ApiError::unprocessable("invalid_public_scm_token", error.to_string())
-        }
-        error @ (PublicScmApiError::NotFound | PublicScmApiError::NotPublic) => {
+        error @ (PublicScmApiError::InvalidCredentials
+        | PublicScmApiError::PermissionDenied
+        | PublicScmApiError::NotFound
+        | PublicScmApiError::NotPublic) => {
             ApiError::unprocessable("invalid_public_scm_token", error.to_string())
         }
         PublicScmApiError::Redirect
@@ -1052,11 +1494,18 @@ impl std::fmt::Debug for UpdatePublicScmSettingsRequest {
 #[cfg(test)]
 mod tests {
     use super::{
-        cache_is_fresh, validate_settings_patch, PublicRepositoryProbeCacheRow,
+        apply_public_scm_settings_values, cache_is_fresh, create_public_project,
+        validate_settings_patch, ImportPublicRepositoryRequest, PublicRepositoryProbeCacheRow,
+        PublicScmProbeResponse, PublicScmProvider, PublicScmSettingsRow,
         UpdatePublicScmSettingsRequest,
     };
+    use crate::error::ApiResult;
+    use crate::integrations::RemoteGitReference;
+    use axum::http::StatusCode;
     use chrono::{Duration, Utc};
     use serde_json::json;
+    use sqlx::PgPool;
+    use uuid::Uuid;
 
     fn request(value: serde_json::Value) -> UpdatePublicScmSettingsRequest {
         serde_json::from_value(value).expect("deserialize public SCM settings patch")
@@ -1113,5 +1562,178 @@ mod tests {
 
         assert!(cache_is_fresh(&cache, 60, now));
         assert!(!cache_is_fresh(&cache, 20, now));
+    }
+
+    #[tokio::test]
+    async fn public_project_import_links_identity_and_inventory_atomically() {
+        let Some(db) = crate::test_harness::TestDb::with_migrations().await else {
+            return;
+        };
+        let organization = crate::db::bootstrap_default_organization(
+            db.pool(),
+            "public-import-test",
+            "Public import test",
+        )
+        .await
+        .expect("bootstrap public import test organization");
+        sqlx::query(
+            "INSERT INTO organization_public_scm_settings (
+                organization_id, enabled, max_active_scan_jobs
+             )
+             VALUES ($1, TRUE, 1)",
+        )
+        .bind(organization.id)
+        .execute(db.pool())
+        .await
+        .expect("enable public scanning for the test organization");
+        let (payload, probe) = public_repository_fixture();
+        let project =
+            create_public_project(db.pool(), &organization, None, "test", &payload, &probe)
+                .await
+                .expect("create project and immutable public SCM link");
+        assert_eq!(project.slug, "ephor");
+        assert_eq!(project.default_branch, "main");
+        assert_eq!(project.tracked_branches.len(), 1);
+        assert_eq!(project.scm_external_repo_id.as_deref(), Some("12345"));
+        assert!(project.server_scan_eligible);
+
+        assert_public_link_and_inventory(db.pool(), project.id).await;
+        assert_public_scan_job_limit(db.pool(), &organization, project.id, &payload, &probe).await;
+
+        let duplicate =
+            create_public_project(db.pool(), &organization, None, "test", &payload, &probe).await;
+        assert!(
+            duplicate.is_err(),
+            "same provider identity must not import twice"
+        );
+
+        db.cleanup().await;
+    }
+
+    fn public_repository_fixture() -> (ImportPublicRepositoryRequest, PublicScmProbeResponse) {
+        let now = Utc::now();
+        (
+            ImportPublicRepositoryRequest {
+                url: "https://github.com/octo/ephor".to_string(),
+                slug: None,
+                name: None,
+                subpath: None,
+            },
+            PublicScmProbeResponse {
+                provider: PublicScmProvider::GitHub,
+                repo_full_name: "octo/ephor".to_string(),
+                external_repo_id: "12345".to_string(),
+                web_url: "https://github.com/octo/ephor".to_string(),
+                clone_url: "https://github.com/octo/ephor.git".to_string(),
+                default_branch: Some("main".to_string()),
+                references: vec![RemoteGitReference {
+                    name: "main".to_string(),
+                    kind: crate::git_refs::GitRefKind::Branch,
+                    last_activity_at: None,
+                }],
+                source_mode: "git_smart_http_v2".to_string(),
+                is_cached: false,
+                is_stale: false,
+                checked_at: now,
+                expires_at: now + Duration::minutes(10),
+            },
+        )
+    }
+
+    async fn assert_public_link_and_inventory(pool: &PgPool, project_id: Uuid) {
+        let link: (String, String, String, String, String) = sqlx::query_as(
+            "SELECT provider, host, repo_full_name, external_repo_id, identity_status
+             FROM public_project_links WHERE project_id = $1",
+        )
+        .bind(project_id)
+        .fetch_one(pool)
+        .await
+        .expect("read imported public repository link");
+        assert_eq!(
+            link,
+            (
+                "github".to_string(),
+                "github.com".to_string(),
+                "octo/ephor".to_string(),
+                "12345".to_string(),
+                "active".to_string(),
+            )
+        );
+
+        let inventory_source: String = sqlx::query_scalar(
+            "SELECT source_mode FROM remote_reference_inventory_cache WHERE project_id = $1",
+        )
+        .bind(project_id)
+        .fetch_one(pool)
+        .await
+        .expect("read imported reference inventory cache");
+        assert_eq!(inventory_source, "git_smart_http");
+    }
+
+    async fn assert_public_scan_job_limit(
+        pool: &PgPool,
+        organization: &crate::db::Organization,
+        project_id: Uuid,
+        payload: &ImportPublicRepositoryRequest,
+        probe: &PublicScmProbeResponse,
+    ) {
+        let scan = create_test_public_scan_job(pool, organization.id, project_id)
+            .await
+            .expect("queue a public ScanJob under the organization limit");
+        assert!(scan.created);
+        let deduplicated = create_test_public_scan_job(pool, organization.id, project_id)
+            .await
+            .expect("deduplicate an already active public ScanJob");
+        assert!(!deduplicated.created);
+
+        let secondary_payload = ImportPublicRepositoryRequest {
+            slug: Some("ephor-secondary".to_string()),
+            name: Some("Ephor secondary".to_string()),
+            subpath: Some("services/secondary".to_string()),
+            ..payload.clone()
+        };
+        let secondary_project =
+            create_public_project(pool, organization, None, "test", &secondary_payload, probe)
+                .await
+                .expect("import a second monorepo subpath from the same public repository");
+        let over_limit =
+            create_test_public_scan_job(pool, organization.id, secondary_project.id).await;
+        assert!(
+            over_limit
+                .as_ref()
+                .is_err_and(|error| error.status == StatusCode::CONFLICT),
+            "concurrent public ScanJobs must respect the organization limit"
+        );
+    }
+
+    #[test]
+    fn settings_patch_preserves_unspecified_defaults() {
+        let payload = request(json!({"enabled": true}));
+        let mut settings = PublicScmSettingsRow::default();
+
+        apply_public_scm_settings_values(&payload, &mut settings);
+
+        assert!(settings.enabled);
+        assert_eq!(settings.inventory_cache_ttl_secs, 600);
+        assert_eq!(settings.max_active_scan_jobs, 1);
+    }
+
+    async fn create_test_public_scan_job(
+        pool: &PgPool,
+        organization_id: Uuid,
+        project_id: Uuid,
+    ) -> ApiResult<crate::scanner::EnqueueScanJobOutcome> {
+        crate::scanner::create_or_deduplicate_scan_job(
+            pool,
+            organization_id,
+            project_id,
+            None,
+            crate::scanner::ScanJobTrigger::Manual,
+            crate::git_refs::GitRefKind::Branch,
+            "main",
+            &ephor_core::model::Pillar::all(),
+            None,
+        )
+        .await
     }
 }

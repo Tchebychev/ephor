@@ -120,7 +120,7 @@ pub struct PublicRepositoryMetadata {
     pub web_url: String,
     /// Provider quota headers.
     pub rate_limit: RateLimitHeaders,
-    /// ETag returned by the metadata endpoint, if any.
+    /// `ETag` returned by the metadata endpoint, if any.
     pub etag: Option<String>,
     /// Last-Modified validator returned by the metadata endpoint, if any.
     pub last_modified: Option<String>,
@@ -134,7 +134,7 @@ pub enum PublicScmApiJsonResponse<T> {
     NotModified {
         /// Current provider quota headers.
         rate_limit: RateLimitHeaders,
-        /// Current ETag, if returned.
+        /// Current `ETag`, if returned.
         etag: Option<String>,
         /// Current Last-Modified, if returned.
         last_modified: Option<String>,
@@ -182,13 +182,13 @@ impl PublicScmApiClient {
         }
     }
 
-    async fn get_json<T: serde::de::DeserializeOwned>(
+    fn build_api_request(
         &self,
         url: &Url,
         provider: PublicScmProvider,
         token: Option<&str>,
         etag: Option<&str>,
-    ) -> Result<PublicScmApiJsonResponse<ProviderApiData<T>>, PublicScmApiError> {
+    ) -> Result<reqwest::RequestBuilder, PublicScmApiError> {
         if token.is_some_and(|token| token.trim().is_empty()) {
             return Err(PublicScmApiError::InvalidCredentials);
         }
@@ -221,7 +221,17 @@ impl PublicScmApiClient {
                 request = request.header(IF_NONE_MATCH, header);
             }
         }
+        Ok(request)
+    }
 
+    async fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &Url,
+        provider: PublicScmProvider,
+        token: Option<&str>,
+        etag: Option<&str>,
+    ) -> Result<PublicScmApiJsonResponse<ProviderApiData<T>>, PublicScmApiError> {
+        let request = self.build_api_request(url, provider, token, etag)?;
         let mut response = self
             .http
             .execute(request)
@@ -305,7 +315,7 @@ impl PublicScmApiClient {
         let mut url = Url::parse(base).map_err(|_| PublicScmApiError::InvalidResponse)?;
         let mut path = url
             .path_segments_mut()
-            .map_err(|_| PublicScmApiError::InvalidResponse)?;
+            .map_err(|()| PublicScmApiError::InvalidResponse)?;
         path.pop_if_empty();
         match repository.provider {
             PublicScmProvider::GitHub => {
@@ -330,7 +340,7 @@ impl PublicScmApiClient {
         };
         let mut url = Url::parse(base).map_err(|_| PublicScmApiError::InvalidResponse)?;
         url.path_segments_mut()
-            .map_err(|_| PublicScmApiError::InvalidResponse)?
+            .map_err(|()| PublicScmApiError::InvalidResponse)?
             .pop_if_empty()
             .push("user");
         Ok(url)
@@ -529,7 +539,7 @@ pub struct PublicRepositoryProbe {
     pub default_branch: Option<String>,
     /// Provider quota headers from the metadata check.
     pub rate_limit: RateLimitHeaders,
-    /// ETag from the provider metadata endpoint, if available.
+    /// `ETag` from the provider metadata endpoint, if available.
     pub etag: Option<String>,
     /// Last-Modified validator from the provider metadata endpoint, if available.
     pub last_modified: Option<String>,
@@ -706,7 +716,7 @@ pub fn parse_public_repository_url(
     if provider == PublicScmProvider::GitHub && segments.len() != 2 {
         return Err(PublicRepositoryUrlError::InvalidUrl);
     }
-    if provider == PublicScmProvider::GitLab && segments.iter().any(|segment| *segment == "-") {
+    if provider == PublicScmProvider::GitLab && segments.contains(&"-") {
         return Err(PublicRepositoryUrlError::InvalidUrl);
     }
 

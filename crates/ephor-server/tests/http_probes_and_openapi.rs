@@ -17,6 +17,9 @@ fn public_scm_routes_are_present_in_the_openapi_document() {
     assert!(document
         .pointer("/paths/~1api~1v1~1organizations~1{org}~1integrations~1public-scm~1probe/post")
         .is_some());
+    assert!(document
+        .pointer("/paths/~1api~1v1~1organizations~1{org}~1integrations~1public-scm~1import/post")
+        .is_some());
 }
 
 #[tokio::test]

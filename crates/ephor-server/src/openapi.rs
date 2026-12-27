@@ -131,6 +131,7 @@ use utoipa::OpenApi;
         crate::routes::public_scm::get_public_scm_settings,
         crate::routes::public_scm::patch_public_scm_settings,
         crate::routes::public_scm::probe_public_repository,
+        crate::routes::public_scm::import_public_repository,
     ),
     components(schemas(
         crate::routes::HealthResponse,
@@ -276,6 +277,8 @@ use utoipa::OpenApi;
         crate::routes::public_scm::UpdatePublicScmSettingsRequest,
         crate::routes::public_scm::PublicScmProbeRequest,
         crate::routes::public_scm::PublicScmProbeResponse,
+        crate::routes::public_scm::ImportPublicRepositoryRequest,
+        crate::routes::public_scm::ImportPublicRepositoryResponse,
         crate::integrations::public_scm::PublicScmProvider,
         crate::integrations::RemoteGitReference,
         crate::routes::github::GitHubWebhookAckResponse,

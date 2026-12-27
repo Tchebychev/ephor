@@ -9,6 +9,9 @@ use ephor_server::integrations::git_smart_http::{GitSmartHttpClient, GitSmartHtt
 use ephor_server::net::{OutboundHttpClient, OutboundHttpConfig, ProxyMode, SsrfPolicy};
 use tokio::net::TcpListener;
 
+type RecordedRequest = (Method, String, Vec<u8>);
+type RequestLog = Arc<Mutex<Vec<RecordedRequest>>>;
+
 #[derive(Clone, Copy)]
 enum MockMode {
     V2,
@@ -21,7 +24,7 @@ enum MockMode {
 #[derive(Clone)]
 struct MockState {
     mode: MockMode,
-    requests: Arc<Mutex<Vec<(Method, String, Vec<u8>)>>>,
+    requests: RequestLog,
 }
 
 async fn mock_git_http(State(state): State<MockState>, request: Request<Body>) -> Response<Body> {
@@ -132,13 +135,7 @@ fn git_response(body: Vec<u8>) -> Response<Body> {
     response
 }
 
-async fn start_mock(
-    mode: MockMode,
-) -> (
-    String,
-    Arc<Mutex<Vec<(Method, String, Vec<u8>)>>>,
-    tokio::task::JoinHandle<()>,
-) {
+async fn start_mock(mode: MockMode) -> (String, RequestLog, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));

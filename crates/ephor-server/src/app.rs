@@ -402,6 +402,10 @@ fn public_scm_router() -> Router<AppState> {
             "/api/v1/organizations/{org}/integrations/public-scm/probe",
             post(routes::public_scm::probe_public_repository),
         )
+        .route(
+            "/api/v1/organizations/{org}/integrations/public-scm/import",
+            post(routes::public_scm::import_public_repository),
+        )
 }
 
 fn oidc_router() -> Router<AppState> {

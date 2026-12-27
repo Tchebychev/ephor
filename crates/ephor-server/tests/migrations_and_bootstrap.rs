@@ -257,6 +257,28 @@ async fn public_scm_identity_schema_requires_repository_ids_and_scopes_leases() 
     .await
     .expect("store provider-user scoped rate-limit state");
 
+    for (table, column) in [
+        ("outbound_host_rate_limits", "next_request_at"),
+        ("public_repository_probe_cache", "references_json"),
+        ("public_repository_probe_cache", "source_mode"),
+        ("public_repository_probe_cache", "stale_until"),
+    ] {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = $1
+                  AND column_name = $2
+            )",
+        )
+        .bind(table)
+        .bind(column)
+        .fetch_one(pool)
+        .await
+        .expect("public SCM request-budget column query should succeed");
+        assert!(exists, "expected `{table}.{column}` from migration 0032");
+    }
+
     db.cleanup().await;
 }
 
