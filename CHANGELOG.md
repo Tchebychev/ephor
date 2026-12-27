@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- *(scanner UI)* apply the WARN and ERROR colors to the compact ScanJob log stream
 - *(public SCM)* check API availability before fetching Git references and return distinct rate-limit causes with retry delays
 - *(public SCM)* handle GitHub protocol-v2 reference advertisements during anonymous repository checks
 - *(public SCM)* reuse fresh verification results during import to avoid a redundant anonymous request
