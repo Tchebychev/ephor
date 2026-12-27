@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, ApiClientError } from "../../api/client";
 import type {
   Organization,
+  PublicScmProvider,
   PublicScmSettingsResponse,
   UpdatePublicScmSettingsRequest,
 } from "../../types/domain";
@@ -11,11 +12,13 @@ import { PublicScmSettingsForm } from "./PublicScmSettingsForm";
 
 export function PublicScmSettingsPanel({
   organization,
+  provider,
   settings,
   isLoading,
   isError,
 }: {
   organization: Organization;
+  provider: PublicScmProvider;
   settings: PublicScmSettingsResponse | undefined;
   isLoading: boolean;
   isError: boolean;
@@ -84,11 +87,12 @@ export function PublicScmSettingsPanel({
       <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
         <div>
           <h2 style={{ margin: 0, fontSize: 14, color: "var(--text-strong)" }}>
-            Dépôts publics GitHub et GitLab
+            Dépôts publics {provider === "github" ? "GitHub" : "GitLab"}
           </h2>
           <p style={{ margin: "5px 0 0", color: "var(--text-muted)", fontSize: 12 }}>
-            Limité à github.com et gitlab.com. Les fetch Git restent anonymes; les tokens
-            facultatifs servent uniquement aux appels API en lecture.
+            L’activation, le cache et la limite d’analyses sont partagés entre les deux fournisseurs.
+            Le jeton facultatif ci-dessous sert uniquement aux appels API en lecture; les fetch Git
+            restent anonymes.
           </p>
         </div>
         <span className="cc-chip" data-testid="public-scm-enabled-status">
@@ -109,6 +113,7 @@ export function PublicScmSettingsPanel({
       {settings && (
         <PublicScmSettingsForm
           settings={settings}
+          provider={provider}
           enabled={enabled}
           cacheTtl={cacheTtl}
           maxActiveJobs={maxActiveJobs}

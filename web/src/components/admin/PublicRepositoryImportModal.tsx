@@ -5,6 +5,7 @@ import { Globe2, X } from "lucide-react";
 import { api } from "../../api/client";
 import type {
   Organization,
+  PublicScmProvider,
   PublicScmProbeRequest,
 } from "../../types/domain";
 import { createUniqueSlug } from "../../utils/slug";
@@ -17,6 +18,7 @@ import { PublicRepositoryImportFeedback } from "./PublicRepositoryImportFeedback
 
 export function PublicRepositoryImportModal({
   organization,
+  provider,
   enabled,
   existingProjectSlugs,
   projectsLoading,
@@ -25,6 +27,7 @@ export function PublicRepositoryImportModal({
   onImported,
 }: {
   organization: Organization;
+  provider: PublicScmProvider;
   enabled: boolean;
   existingProjectSlugs: string[] | null;
   projectsLoading: boolean;
@@ -38,6 +41,7 @@ export function PublicRepositoryImportModal({
   const titleId = useId();
   const descriptionId = useId();
   const [url, setUrl] = useState("");
+  const [providerError, setProviderError] = useState<string | null>(null);
   const [projectSlug, setProjectSlug] = useState("");
   const [projectName, setProjectName] = useState("");
   const [subpath, setSubpath] = useState("");
@@ -96,6 +100,7 @@ export function PublicRepositoryImportModal({
   const probe = probedUrl === url.trim() ? probeMutation.data : undefined;
   const pending = probeMutation.isPending || importMutation.isPending;
   const error = importMutation.error ?? probeMutation.error;
+  const providerName = provider === "github" ? "GitHub" : "GitLab";
   const canImport =
     enabled &&
     Boolean(probe) &&
@@ -114,6 +119,25 @@ export function PublicRepositoryImportModal({
     if (!normalizedUrl) return;
     importMutation.reset();
     setProbedUrl(null);
+    probeMutation.reset();
+    setProviderError(null);
+    const expectedHost = provider === "github" ? "github.com" : "gitlab.com";
+    const expectedProvider = provider === "github" ? "GitHub.com" : "GitLab.com";
+    let matchesProvider = false;
+    try {
+      const parsedUrl = new URL(normalizedUrl);
+      matchesProvider =
+        parsedUrl.protocol === "https:" &&
+        parsedUrl.hostname.toLowerCase() === expectedHost &&
+        !parsedUrl.username &&
+        !parsedUrl.password;
+    } catch {
+      matchesProvider = false;
+    }
+    if (!matchesProvider) {
+      setProviderError(`Cette section attend une URL ${expectedProvider}.`);
+      return;
+    }
     probeMutation.mutate({ url: normalizedUrl, force_refresh: forceRefresh });
   }
 
@@ -150,7 +174,7 @@ export function PublicRepositoryImportModal({
           <span className="cc-dialog-icon" aria-hidden="true">
             <Globe2 size={16} />
           </span>
-          <h2 id={titleId}>Importer un dépôt public</h2>
+          <h2 id={titleId}>Importer un dépôt public {providerName}</h2>
           <button
             type="button"
             className="cc-btn"
@@ -162,12 +186,13 @@ export function PublicRepositoryImportModal({
           </button>
         </div>
         <p id={descriptionId} className="cc-dialog-description">
-          Ephor vérifiera l’accès Git anonyme et l’identité immuable du dépôt avant de créer le
-          projet.
+          Ephor vérifiera l’accès Git anonyme et l’identité immuable du dépôt {providerName} avant
+          de créer le projet.
         </p>
 
         <PublicRepositoryProbePanel
           enabled={enabled}
+          provider={provider}
           url={url}
           pending={pending}
           probing={probeMutation.isPending}
@@ -179,6 +204,7 @@ export function PublicRepositoryImportModal({
           onUrlChange={(value) => {
             setUrl(value);
             setProbedUrl(null);
+            setProviderError(null);
             probeMutation.reset();
             importMutation.reset();
           }}
@@ -188,6 +214,15 @@ export function PublicRepositoryImportModal({
           onSubpathChange={setSubpath}
         />
 
+        {providerError && (
+          <p
+            role="alert"
+            data-testid="public-repository-provider-error"
+            style={{ margin: 0, color: "var(--st-open-fg)", fontSize: 12 }}
+          >
+            {providerError}
+          </p>
+        )}
         <PublicRepositoryImportFeedback
           error={error}
           projectsLoading={projectsLoading}

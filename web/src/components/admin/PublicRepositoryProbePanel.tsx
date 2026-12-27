@@ -1,7 +1,7 @@
 import type { RefObject } from "react";
 import { GitBranch, RefreshCw, Search } from "lucide-react";
 
-import type { PublicScmProbeResponse } from "../../types/domain";
+import type { PublicScmProbeResponse, PublicScmProvider } from "../../types/domain";
 
 export function publicRepositoryName(fullName: string): string {
   return fullName.slice(fullName.lastIndexOf("/") + 1);
@@ -9,6 +9,7 @@ export function publicRepositoryName(fullName: string): string {
 
 export function PublicRepositoryProbePanel({
   enabled,
+  provider,
   url,
   pending,
   probing,
@@ -24,6 +25,7 @@ export function PublicRepositoryProbePanel({
   onSubpathChange,
 }: {
   enabled: boolean;
+  provider: PublicScmProvider;
   url: string;
   pending: boolean;
   probing: boolean;
@@ -38,12 +40,14 @@ export function PublicRepositoryProbePanel({
   onProjectSlugChange: (value: string) => void;
   onSubpathChange: (value: string) => void;
 }) {
+  const providerName = provider === "github" ? "GitHub.com" : "GitLab.com";
+
   return (
     <>
       {!enabled && (
         <p role="status" className="cc-wizard-feedback">
           L’import de dépôts publics est désactivé pour cette organisation. Un Admin peut
-          l’activer dans les paramètres des projets.
+          l’activer dans les paramètres de l’intégration SCM.
         </p>
       )}
 
@@ -55,7 +59,7 @@ export function PublicRepositoryProbePanel({
         style={{ display: "flex", flexDirection: "column", gap: 10 }}
       >
         <label htmlFor="public-repository-url" style={{ fontSize: 12 }}>
-          URL GitHub.com ou GitLab.com
+          URL {providerName}
         </label>
         <input
           ref={urlInputRef}
@@ -63,7 +67,11 @@ export function PublicRepositoryProbePanel({
           type="url"
           className="cc-input font-mono"
           data-testid="public-repository-url"
-          placeholder="https://github.com/owner/repository"
+          placeholder={
+            provider === "github"
+              ? "https://github.com/owner/repository"
+              : "https://gitlab.com/group/project"
+          }
           value={url}
           onChange={(event) => onUrlChange(event.currentTarget.value)}
           disabled={pending}

@@ -25,6 +25,7 @@ import {
 } from "./AdminListWithDetails";
 import { GitHubProjectImportModal } from "./GitHubProjectImportModal";
 import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
+import { PublicScmProviderPanel } from "./PublicScmProviderPanel";
 import { useIntegrationHealth } from "./useIntegrationHealth";
 
 const POSITIVE_ID_PATTERN = "[0-9]*[1-9][0-9]*";
@@ -341,6 +342,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }} data-testid="github-tab">
+      <PublicScmProviderPanel me={me} organization={organization} provider="github" />
       {isAdmin && (
         <AdminWizardModal
           key={formVersion}

@@ -12,8 +12,6 @@ import {
   scmProviderLabel,
 } from "../../types/domain";
 import { ConfirmDialog } from "../ConfirmDialog";
-import { PublicRepositoryImportModal } from "./PublicRepositoryImportModal";
-import { PublicScmSettingsPanel } from "./PublicScmSettingsPanel";
 import { ProjectEditorModal } from "./ProjectEditorModal";
 
 const MAX_BULK_PROJECT_DELETE = 1000;
@@ -29,10 +27,6 @@ export function ProjectsTab({ me, organization }: AdminTabProps) {
   const [bulkDeleteError, setBulkDeleteError] = useState<string | null>(null);
   const [bulkDeleteNotice, setBulkDeleteNotice] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [publicRepositoryImportOpen, setPublicRepositoryImportOpen] = useState(false);
-  const [publicRepositoryImportNotice, setPublicRepositoryImportNotice] = useState<string | null>(
-    null,
-  );
 
   const orgRole = effectiveOrgRole(me, organization.id);
   const canCreateProject = roleSatisfies(orgRole, "security_lead");
@@ -45,12 +39,6 @@ export function ProjectsTab({ me, organization }: AdminTabProps) {
   const securityGatesQuery = useQuery({
     queryKey: ["security-gates", organization.slug],
     queryFn: () => api.listSecurityGates(organization.slug),
-  });
-  const publicScmSettingsQuery = useQuery({
-    queryKey: ["public-scm-settings", organization.slug],
-    queryFn: () => api.getPublicScmSettings(organization.slug),
-    enabled: canCreateProject,
-    retry: false,
   });
   const projects = projectsQuery.data ?? [];
   const securityGates = securityGatesQuery.data ?? [];
@@ -151,73 +139,6 @@ export function ProjectsTab({ me, organization }: AdminTabProps) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-      {isAdmin && (
-        <PublicScmSettingsPanel
-          organization={organization}
-          settings={publicScmSettingsQuery.data}
-          isLoading={publicScmSettingsQuery.isPending}
-          isError={publicScmSettingsQuery.isError}
-        />
-      )}
-      {canCreateProject && (
-        <section className="cc-card" data-testid="public-scm-import-section">
-          <div
-            style={{
-              display: "flex",
-              alignItems: "flex-start",
-              justifyContent: "space-between",
-              gap: 12,
-              flexWrap: "wrap",
-            }}
-          >
-            <div>
-              <h2 style={{ margin: 0, fontSize: 14, color: "var(--text-strong)" }}>
-                Ajouter un dépôt public
-              </h2>
-              <p style={{ margin: "5px 0 0", color: "var(--text-muted)", fontSize: 12 }}>
-                Vérifiez un dépôt public sur GitHub.com ou GitLab.com, puis créez son projet Ephor.
-              </p>
-            </div>
-            <button
-              type="button"
-              className="cc-btn cc-btn-primary"
-              data-testid="open-public-repository-import"
-              onClick={() => {
-                setPublicRepositoryImportNotice(null);
-                setPublicRepositoryImportOpen(true);
-              }}
-              disabled={
-                publicScmSettingsQuery.isPending ||
-                publicScmSettingsQuery.isError ||
-                !publicScmSettingsQuery.data?.enabled
-              }
-            >
-              <Plus size={13} /> Importer un dépôt public
-            </button>
-          </div>
-          {publicScmSettingsQuery.isPending && (
-            <p role="status" style={{ margin: "10px 0 0", color: "var(--text-muted)", fontSize: 12 }}>
-              Vérification des paramètres…
-            </p>
-          )}
-          {publicScmSettingsQuery.isError && (
-            <p role="alert" style={{ margin: "10px 0 0", color: "var(--st-open-fg)", fontSize: 12 }}>
-              Impossible de vérifier si les dépôts publics sont activés.
-            </p>
-          )}
-          {publicScmSettingsQuery.data && !publicScmSettingsQuery.data.enabled && (
-            <p role="status" style={{ margin: "10px 0 0", color: "var(--text-muted)", fontSize: 12 }}>
-              Cette fonctionnalité est désactivée. Un Admin peut l’activer dans les paramètres
-              ci-dessus.
-            </p>
-          )}
-          {publicRepositoryImportNotice && (
-            <p role="status" style={{ margin: "10px 0 0", color: "var(--st-mitigated-fg)", fontSize: 12 }}>
-              {publicRepositoryImportNotice}
-            </p>
-          )}
-        </section>
-      )}
       <section className="cc-card" data-testid="projects-table-card">
         <div className="cc-projects-header">
           <div>
@@ -483,22 +404,6 @@ export function ProjectsTab({ me, organization }: AdminTabProps) {
           void queryClient.invalidateQueries({ queryKey: ["alerts"] });
         }}
       />
-
-      {publicRepositoryImportOpen && (
-        <PublicRepositoryImportModal
-          organization={organization}
-          enabled={publicScmSettingsQuery.data?.enabled === true}
-          existingProjectSlugs={projectsQuery.data?.map((project) => project.slug) ?? null}
-          projectsLoading={projectsQuery.isPending}
-          projectsError={projectsQuery.isError}
-          onClose={() => setPublicRepositoryImportOpen(false)}
-          onImported={(message) => {
-            setPublicRepositoryImportNotice(message);
-            setPublicRepositoryImportOpen(false);
-            void queryClient.invalidateQueries({ queryKey: ["projects", organization.slug] });
-          }}
-        />
-      )}
 
       <ConfirmDialog
         open={Boolean(projectToDelete)}

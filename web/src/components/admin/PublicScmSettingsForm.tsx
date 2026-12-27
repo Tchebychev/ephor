@@ -1,13 +1,14 @@
 import type { FormEvent } from "react";
 import { Save } from "lucide-react";
 
-import type { PublicScmSettingsResponse } from "../../types/domain";
+import type { PublicScmProvider, PublicScmSettingsResponse } from "../../types/domain";
 import { PublicScmTokenFields } from "./PublicScmTokenFields";
 
 type SettingsFeedback = { kind: "ok" | "error"; message: string } | null;
 
 export function PublicScmSettingsForm({
   settings,
+  provider,
   enabled,
   cacheTtl,
   maxActiveJobs,
@@ -27,6 +28,7 @@ export function PublicScmSettingsForm({
   onSubmit,
 }: {
   settings: PublicScmSettingsResponse;
+  provider: PublicScmProvider;
   enabled: boolean;
   cacheTtl: string;
   maxActiveJobs: string;
@@ -112,6 +114,7 @@ export function PublicScmSettingsForm({
 
       <PublicScmTokenFields
         settings={settings}
+        provider={provider}
         githubToken={githubToken}
         gitlabToken={gitlabToken}
         clearGithubToken={clearGithubToken}

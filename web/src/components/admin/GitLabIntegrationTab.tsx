@@ -26,6 +26,7 @@ import {
   integrationStatus,
 } from "./AdminListWithDetails";
 import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
+import { PublicScmProviderPanel } from "./PublicScmProviderPanel";
 import { useIntegrationHealth } from "./useIntegrationHealth";
 
 const AUTH_KIND_LABELS: Record<GitLabAuthKind, string> = {
@@ -391,6 +392,7 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }} data-testid="gitlab-admin-tab">
+      <PublicScmProviderPanel me={me} organization={organization} provider="gitlab" />
       {isAdmin && (
         <AdminWizardModal
           key={formVersion}
