@@ -2,7 +2,11 @@ import { generateKeyPairSync, randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 import { expect, test, type Page } from "@playwright/test";
 
-import { startE2eServer, type E2eServerContext } from "./helpers/server-harness";
+import {
+  createE2eProject,
+  startE2eServer,
+  type E2eServerContext,
+} from "./helpers/server-harness";
 
 let server: E2eServerContext;
 
@@ -800,6 +804,10 @@ test("Developer can create, use, and revoke a personal token scoped to their own
 test("Deleting projects, SCM integrations, SSO, and LDAP providers requires explicit confirmation", async ({
   page,
 }) => {
+  await createE2eProject(server, {
+    slug: "temp-delete-project",
+    name: "Temp Delete Project",
+  });
   await page.route(/\/integrations\/(gitlab|github)\/[^/]+\/(projects\?|repositories$)/, (route) =>
     route.fulfill({ json: [] }),
   );
@@ -842,12 +850,6 @@ test("Deleting projects, SCM integrations, SSO, and LDAP providers requires expl
   }
 
   // 1. Project deletion
-  await page.getByTestId("open-project-create-modal").click();
-  const projectEditor = page.getByTestId("project-editor-modal");
-  await expect(projectEditor.getByTestId("project-slug-input")).toHaveCount(0);
-  await projectEditor.getByTestId("project-name-input").fill("Temp Delete Project");
-  await projectEditor.getByTestId("create-project-btn").click();
-  await expect(projectEditor).toBeHidden();
   await expect(page.getByTestId("project-row-temp-delete-project")).toBeVisible();
   await expectCancelThenDelete(
     page.getByTestId("delete-project-temp-delete-project"),

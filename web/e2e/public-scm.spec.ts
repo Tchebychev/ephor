@@ -185,3 +185,15 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
     "Public SCM Platform (public-scm-platform) importé",
   );
 });
+
+test("Admin can manage existing projects without creating an empty project", async ({ page }) => {
+  await page.goto(server.baseUrl, { waitUntil: "networkidle" });
+  await page.getByTestId("login-email-input").fill(server.adminEmail);
+  await page.getByTestId("login-password-input").fill(server.adminPassword);
+  await page.getByTestId("login-submit-btn").click();
+  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await page.getByTestId("admin-nav-projects").click();
+
+  await expect(page.getByTestId(`project-row-${server.projectSlug}`)).toBeVisible();
+  await expect(page.getByTestId("open-project-create-modal")).toHaveCount(0);
+});

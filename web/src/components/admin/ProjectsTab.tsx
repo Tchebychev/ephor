@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Pencil, Trash2 } from "lucide-react";
 
 import { api, ApiClientError } from "../../api/client";
 import type { AdminTabProps } from "../../extensions/registry";
@@ -29,7 +29,6 @@ export function ProjectsTab({ me, organization }: AdminTabProps) {
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const orgRole = effectiveOrgRole(me, organization.id);
-  const canCreateProject = roleSatisfies(orgRole, "security_lead");
   const isAdmin = roleSatisfies(orgRole, "admin");
 
   const projectsQuery = useQuery({
@@ -122,11 +121,6 @@ export function ProjectsTab({ me, organization }: AdminTabProps) {
     );
   }
 
-  function openCreateEditor() {
-    setProjectToEdit(null);
-    setEditorOpen(true);
-  }
-
   function openEditEditor(project: ProjectResponse) {
     setProjectToEdit(project);
     setEditorOpen(true);
@@ -161,16 +155,6 @@ export function ProjectsTab({ me, organization }: AdminTabProps) {
               </p>
             )}
           </div>
-          {canCreateProject && (
-            <button
-              type="button"
-              className="cc-btn cc-btn-primary"
-              data-testid="open-project-create-modal"
-              onClick={openCreateEditor}
-            >
-              <Plus size={13} /> Créer un projet
-            </button>
-          )}
         </div>
         {isAdmin && selectedProjectCount > 0 && (
           <div

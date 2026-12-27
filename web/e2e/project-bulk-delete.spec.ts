@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { expect, test, type Page } from "@playwright/test";
 
-import { startE2eServer, type E2eServerContext } from "./helpers/server-harness";
+import {
+  createE2eProject,
+  startE2eServer,
+  type E2eServerContext,
+} from "./helpers/server-harness";
 
 let server: E2eServerContext;
 
@@ -31,28 +35,13 @@ test("project bulk selection is only available to organization admins", async ({
 test("admins can select projects, cancel, then confirm an atomic bulk deletion", async ({
   page,
 }) => {
+  await createE2eProject(server, {
+    slug: "bulk-delete-target",
+    name: "Bulk Delete Target",
+  });
+  await createE2eProject(server, { slug: "bulk-keep", name: "Bulk Keep" });
   await login(page, server.adminEmail, server.adminPassword);
   await expect(page.getByTestId(`project-row-${server.projectSlug}`)).toBeVisible();
-
-  async function createProject(slug: string, name: string) {
-    await page.getByTestId("open-project-create-modal").click();
-    const editor = page.getByTestId("project-editor-modal");
-    await expect(editor.getByTestId("project-slug-input")).toHaveCount(0);
-    await editor.getByTestId("project-name-input").fill(name);
-    const created = page.waitForResponse(
-      (response) =>
-        response.url().endsWith(`/api/v1/organizations/${server.orgSlug}/projects`) &&
-        response.request().method() === "POST",
-    );
-    await editor.getByTestId("create-project-btn").click();
-    const response = await created;
-    expect(response.request().postDataJSON()).toMatchObject({ slug });
-    await expect(editor).toBeHidden();
-    await expect(page.getByTestId(`project-row-${slug}`)).toBeVisible();
-  }
-
-  await createProject("bulk-delete-target", "Bulk Delete Target");
-  await createProject("bulk-keep", "Bulk Keep");
 
   await expect(page.getByTestId("bulk-delete-projects")).toHaveCount(0);
   await page.getByTestId("select-all-projects").check();

@@ -132,6 +132,29 @@ async function apiLogin(
   return { cookie, csrf: body.csrf_token };
 }
 
+export async function createE2eProject(
+  context: Pick<E2eServerContext, "baseUrl" | "orgSlug" | "adminEmail" | "adminPassword">,
+  project: { slug: string; name: string; tags?: Record<string, string> },
+): Promise<void> {
+  const auth = await apiLogin(context.baseUrl, context.adminEmail, context.adminPassword);
+  const response = await fetch(
+    `${context.baseUrl}/api/v1/organizations/${encodeURIComponent(context.orgSlug)}/projects`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: auth.cookie,
+        Origin: context.baseUrl,
+        "X-CSRF-Token": auth.csrf,
+      },
+      body: JSON.stringify({ ...project, default_branch: "main" }),
+    },
+  );
+  if (response.status !== 201) {
+    throw new Error(`Seed project failed: HTTP ${response.status} ${await response.text()}`);
+  }
+}
+
 async function seedProjectAndScan(
   baseUrl: string,
   orgSlug: string,
