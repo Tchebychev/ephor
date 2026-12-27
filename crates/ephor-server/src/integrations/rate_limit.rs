@@ -10,12 +10,17 @@ use crate::error::{ServerError, ServerResult};
 const DEFAULT_RETRY_DELAY_SECS: u64 = 60;
 const MAX_EXPONENTIAL_BACKOFF_SECS: u64 = 60 * 60;
 const MAX_PROVIDER_RETRY_SECS: u64 = 7 * 24 * 60 * 60;
-/// Conservative pacing for anonymous API calls under the documented 60/hour provider limit.
+/// Conservative fallback when anonymous API responses do not report their remaining budget.
 pub const ANONYMOUS_API_MIN_INTERVAL_SECS: u64 = 72;
 /// Authenticated API pacing stays below GitLab Free's 100/minute burst ceiling.
 pub const AUTHENTICATED_API_MIN_INTERVAL_SECS: u64 = 1;
 /// Avoid bursts against public Git HTTP endpoints even when API quotas do not apply.
 pub const PUBLIC_GIT_MIN_INTERVAL_SECS: u64 = 1;
+const ANONYMOUS_API_BURST_MIN_INTERVAL_SECS: u64 = 2;
+const ANONYMOUS_API_BURST_THRESHOLD: u64 = 15;
+const ANONYMOUS_API_INTERACTIVE_RESERVE: u64 = 10;
+const AUTHENTICATED_API_BACKGROUND_RESERVE: u64 = 25;
+const AUTHENTICATED_API_ADAPTIVE_THRESHOLD: u64 = 100;
 
 /// Rate-limit state exposed by GitHub REST/GraphQL and GitLab API responses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -85,6 +90,51 @@ impl RateLimitScope {
             )),
         }
     }
+}
+
+/// Priority used when allocating shared provider API request slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestPriority {
+    /// User-triggered probes and token verification.
+    Interactive,
+    /// Background ScanJobs and scheduled work.
+    Background,
+}
+
+/// Why an API request must wait before contacting the provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RateLimitRejectionReason {
+    /// The provider reported a cooldown or exhausted quota.
+    ProviderCooldown,
+    /// Ephor's shared request pacing has not reached its next slot.
+    LocalPacing,
+    /// Background work is preserving the remaining budget for interactive requests.
+    InteractiveReserve,
+    /// Another request currently holds the single-flight lease.
+    ConcurrentRequest,
+    /// The provider throttled the Git transport.
+    GitProviderRateLimited,
+}
+
+/// Result of evaluating one authenticated or anonymous API request against its quota.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApiRequestPolicy {
+    /// The request may proceed after this minimum spacing from the previous request.
+    Allow { min_interval_secs: u64 },
+    /// The request should be deferred until `retry_at`.
+    Defer {
+        retry_at: DateTime<Utc>,
+        reason: RateLimitRejectionReason,
+    },
+}
+
+/// A provider request reservation that was declined until its shared retry time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RateLimitRejection {
+    /// Earliest time the request can be retried.
+    pub retry_at: DateTime<Utc>,
+    /// Whether the provider, local pacing, or background reserve caused the deferral.
+    pub reason: RateLimitRejectionReason,
 }
 
 /// Shared database key for provider cooldowns and distributed request leases.
@@ -252,6 +302,126 @@ fn parse_http_date(value: &str) -> Option<DateTime<Utc>> {
         .map(|date| date.with_timezone(&Utc))
 }
 
+/// Chooses a quota-aware API request interval and applies the interactive quota reserve.
+///
+/// The first anonymous request can proceed quickly so that Ephor learns the provider's actual
+/// budget. Once a response is known, anonymous requests use provider headers to pace remaining
+/// budget through the current window; missing headers fall back to the conservative 72-second
+/// interval. Background requests yield the final 10 anonymous or 25 authenticated requests to
+/// interactive work until the provider reset.
+pub fn adaptive_api_request_policy(
+    scope: RateLimitScope,
+    priority: RequestPriority,
+    remaining: Option<i64>,
+    reset_at: Option<DateTime<Utc>>,
+    cooldown_until: Option<DateTime<Utc>>,
+    has_prior_response: bool,
+    now: DateTime<Utc>,
+) -> ApiRequestPolicy {
+    if let Some(retry_at) = cooldown_until.filter(|retry_at| *retry_at > now) {
+        return ApiRequestPolicy::Defer {
+            retry_at,
+            reason: RateLimitRejectionReason::ProviderCooldown,
+        };
+    }
+
+    let remaining = remaining.and_then(|value| u64::try_from(value).ok());
+    let reset_at = reset_at.filter(|reset| *reset > now);
+    if remaining == Some(0) {
+        return ApiRequestPolicy::Defer {
+            retry_at: reset_at.unwrap_or_else(|| {
+                now + chrono::Duration::seconds(
+                    i64::try_from(DEFAULT_RETRY_DELAY_SECS).unwrap_or(i64::MAX),
+                )
+            }),
+            reason: RateLimitRejectionReason::ProviderCooldown,
+        };
+    }
+
+    let background_reserve = match scope {
+        RateLimitScope::Anonymous => ANONYMOUS_API_INTERACTIVE_RESERVE,
+        RateLimitScope::ProviderUser(_) => AUTHENTICATED_API_BACKGROUND_RESERVE,
+    };
+    if priority == RequestPriority::Background
+        && remaining.is_some_and(|budget| budget <= background_reserve)
+    {
+        if let Some(retry_at) = reset_at {
+            return ApiRequestPolicy::Defer {
+                retry_at,
+                reason: RateLimitRejectionReason::InteractiveReserve,
+            };
+        }
+    }
+
+    match scope {
+        RateLimitScope::Anonymous => match remaining {
+            Some(budget) if budget > ANONYMOUS_API_BURST_THRESHOLD => ApiRequestPolicy::Allow {
+                min_interval_secs: ANONYMOUS_API_BURST_MIN_INTERVAL_SECS,
+            },
+            Some(budget) if budget > 0 => ApiRequestPolicy::Allow {
+                min_interval_secs: adaptive_interval_secs(
+                    reset_at,
+                    now,
+                    budget,
+                    ANONYMOUS_API_MIN_INTERVAL_SECS,
+                    ANONYMOUS_API_BURST_MIN_INTERVAL_SECS,
+                ),
+            },
+            Some(_) => ApiRequestPolicy::Defer {
+                retry_at: now
+                    + chrono::Duration::seconds(
+                        i64::try_from(DEFAULT_RETRY_DELAY_SECS).unwrap_or(i64::MAX),
+                    ),
+                reason: RateLimitRejectionReason::ProviderCooldown,
+            },
+            None if has_prior_response => ApiRequestPolicy::Allow {
+                min_interval_secs: ANONYMOUS_API_MIN_INTERVAL_SECS,
+            },
+            None => ApiRequestPolicy::Allow {
+                min_interval_secs: ANONYMOUS_API_BURST_MIN_INTERVAL_SECS,
+            },
+        },
+        RateLimitScope::ProviderUser(_) => match remaining {
+            Some(budget) if budget > 0 && budget <= AUTHENTICATED_API_ADAPTIVE_THRESHOLD => {
+                ApiRequestPolicy::Allow {
+                    min_interval_secs: adaptive_interval_secs(
+                        reset_at,
+                        now,
+                        budget,
+                        AUTHENTICATED_API_MIN_INTERVAL_SECS,
+                        60,
+                    ),
+                }
+            }
+            _ => ApiRequestPolicy::Allow {
+                min_interval_secs: AUTHENTICATED_API_MIN_INTERVAL_SECS,
+            },
+        },
+    }
+}
+
+fn adaptive_interval_secs(
+    reset_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    remaining: u64,
+    fallback_secs: u64,
+    min_interval_secs: u64,
+) -> u64 {
+    let Some(reset_at) = reset_at else {
+        return fallback_secs;
+    };
+    let reset_delay = (reset_at - now).num_seconds().max(0);
+    let reset_delay = u64::try_from(reset_delay).unwrap_or(0);
+    if reset_delay == 0 || remaining == 0 {
+        return min_interval_secs;
+    }
+    let interval = reset_delay
+        .saturating_add(remaining.saturating_sub(1))
+        .checked_div(remaining)
+        .unwrap_or(fallback_secs);
+    interval.clamp(min_interval_secs, fallback_secs)
+}
+
 /// Reads an active cooldown shared by all API/scanner replicas.
 pub async fn host_cooldown_until(
     pool: &PgPool,
@@ -278,20 +448,56 @@ pub async fn reserve_host_request(
     key: HostRateLimitKey,
     min_interval_secs: u64,
 ) -> ServerResult<Option<DateTime<Utc>>> {
-    if !(1..=86_400).contains(&min_interval_secs) {
+    reserve_host_request_slot(pool, key, Some(min_interval_secs), None)
+        .await
+        .map(|rejection| rejection.map(|rejection| rejection.retry_at))
+}
+
+/// Reserves an API request slot using the persisted provider budget and request priority.
+pub async fn reserve_host_api_request(
+    pool: &PgPool,
+    key: HostRateLimitKey,
+    priority: RequestPriority,
+) -> ServerResult<Option<RateLimitRejection>> {
+    if key.channel != RateLimitChannel::Api {
         return Err(ServerError::Config(
-            "provider request interval must be between 1 second and 86400 seconds".to_string(),
+            "adaptive provider request reservation requires the API channel".to_string(),
         ));
     }
-    let interval_secs = i64::try_from(min_interval_secs).map_err(|_| {
-        ServerError::Config("provider request interval is out of range".to_string())
-    })?;
+    reserve_host_request_slot(pool, key, None, Some(priority)).await
+}
+
+async fn reserve_host_request_slot(
+    pool: &PgPool,
+    key: HostRateLimitKey,
+    min_interval_secs: Option<u64>,
+    priority: Option<RequestPriority>,
+) -> ServerResult<Option<RateLimitRejection>> {
+    let fixed_interval_secs = if let Some(interval) = min_interval_secs {
+        if !(1..=86_400).contains(&interval) {
+            return Err(ServerError::Config(
+                "provider request interval must be between 1 second and 86400 seconds".to_string(),
+            ));
+        }
+        Some(i64::try_from(interval).map_err(|_| {
+            ServerError::Config("provider request interval is out of range".to_string())
+        })?)
+    } else {
+        None
+    };
+    if fixed_interval_secs.is_some() == priority.is_some() {
+        return Err(ServerError::Config(
+            "provider request reservation requires either a fixed interval or an API priority"
+                .to_string(),
+        ));
+    }
+
     let (host, auth_scope, channel) = key.parts()?;
     let mut tx = pool.begin().await?;
     lock_rate_limit_bucket(&mut tx, key).await?;
     let state: Option<HostRequestState> = sqlx::query_as(
         "SELECT cooldown_until, next_request_at,
-                rate_limit_remaining, rate_limit_reset_at
+                rate_limit_remaining, rate_limit_reset_at, last_status
          FROM outbound_host_rate_limits
          WHERE host = $1 AND auth_scope = $2 AND channel = $3",
     )
@@ -302,21 +508,69 @@ pub async fn reserve_host_request(
     .await?;
     let now = Utc::now();
 
-    if let Some(state) = state {
-        let provider_reset = if state.rate_limit_remaining == Some(0) {
-            state.rate_limit_reset_at.filter(|reset| *reset > now)
+    let policy = if let Some(priority) = priority {
+        adaptive_api_request_policy(
+            key.scope,
+            priority,
+            state.as_ref().and_then(|state| state.rate_limit_remaining),
+            state
+                .as_ref()
+                .and_then(|state| state.rate_limit_reset_at.clone()),
+            state
+                .as_ref()
+                .and_then(|state| state.cooldown_until.clone()),
+            state
+                .as_ref()
+                .is_some_and(|state| state.last_status.is_some()),
+            now,
+        )
+    } else {
+        let provider_reset = state.as_ref().and_then(|state| {
+            (state.rate_limit_remaining == Some(0))
+                .then(|| state.rate_limit_reset_at.clone())
+                .flatten()
+                .filter(|reset| *reset > now)
+        });
+        let cooldown = state.as_ref().and_then(|state| {
+            state
+                .cooldown_until
+                .clone()
+                .filter(|retry_at| *retry_at > now)
+        });
+        if let Some(retry_at) = cooldown.or(provider_reset) {
+            ApiRequestPolicy::Defer {
+                retry_at,
+                reason: RateLimitRejectionReason::ProviderCooldown,
+            }
         } else {
-            None
-        };
-        let retry_at = [state.cooldown_until, state.next_request_at, provider_reset]
-            .into_iter()
-            .flatten()
-            .filter(|time| *time > now)
-            .max();
-        if retry_at.is_some() {
-            tx.rollback().await?;
-            return Ok(retry_at);
+            let fixed_interval_secs = fixed_interval_secs.ok_or_else(|| {
+                ServerError::Config("fixed provider request interval is missing".to_string())
+            })?;
+            ApiRequestPolicy::Allow {
+                min_interval_secs: u64::try_from(fixed_interval_secs).map_err(|_| {
+                    ServerError::Config("provider request interval is out of range".to_string())
+                })?,
+            }
         }
+    };
+
+    let min_interval_secs = match policy {
+        ApiRequestPolicy::Allow { min_interval_secs } => min_interval_secs,
+        ApiRequestPolicy::Defer { retry_at, reason } => {
+            tx.rollback().await?;
+            return Ok(Some(RateLimitRejection { retry_at, reason }));
+        }
+    };
+    if let Some(retry_at) = state
+        .as_ref()
+        .and_then(|state| state.next_request_at.clone())
+        .filter(|retry_at| *retry_at > now)
+    {
+        tx.rollback().await?;
+        return Ok(Some(RateLimitRejection {
+            retry_at,
+            reason: RateLimitRejectionReason::LocalPacing,
+        }));
     }
 
     sqlx::query(
@@ -325,12 +579,21 @@ pub async fn reserve_host_request(
          VALUES ($1, $2, $3, now() + ($4::bigint * interval '1 second'))
          ON CONFLICT (host, auth_scope, channel) DO UPDATE SET
             next_request_at = EXCLUDED.next_request_at,
+            rate_limit_remaining = CASE
+                WHEN $5::boolean
+                  AND outbound_host_rate_limits.rate_limit_remaining IS NOT NULL
+                    THEN GREATEST(outbound_host_rate_limits.rate_limit_remaining - 1, 0)
+                ELSE outbound_host_rate_limits.rate_limit_remaining
+            END,
             updated_at = now()",
     )
     .bind(host)
     .bind(auth_scope)
     .bind(channel)
-    .bind(interval_secs)
+    .bind(i64::try_from(min_interval_secs).map_err(|_| {
+        ServerError::Config("provider request interval is out of range".to_string())
+    })?)
+    .bind(priority.is_some())
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -603,4 +866,5 @@ struct HostRequestState {
     next_request_at: Option<DateTime<Utc>>,
     rate_limit_remaining: Option<i64>,
     rate_limit_reset_at: Option<DateTime<Utc>>,
+    last_status: Option<i16>,
 }

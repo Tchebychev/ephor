@@ -1,9 +1,11 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use ephor_server::integrations::rate_limit::{
-    host_cooldown_until, is_rate_limited_response, list_host_rate_limits, parse_rate_limit_headers,
-    parse_retry_after, rate_limit_delay_secs, record_host_rate_limit, record_host_success,
-    release_host_lease, renew_host_lease, reserve_host_request, try_acquire_host_lease,
-    HostRateLimitKey, RateLimitChannel, RateLimitHeaders, RateLimitScope, ScmRateLimitHost,
+    adaptive_api_request_policy, host_cooldown_until, is_rate_limited_response,
+    list_host_rate_limits, parse_rate_limit_headers, parse_retry_after, rate_limit_delay_secs,
+    record_host_rate_limit, record_host_success, release_host_lease, renew_host_lease,
+    reserve_host_api_request, reserve_host_request, try_acquire_host_lease, ApiRequestPolicy,
+    HostRateLimitKey, RateLimitChannel, RateLimitHeaders, RateLimitRejectionReason, RateLimitScope,
+    RequestPriority, ScmRateLimitHost,
 };
 use ephor_server::test_harness::TestDb;
 use http::{HeaderMap, HeaderValue};
@@ -113,6 +115,163 @@ fn rate_limit_delay_uses_a_bounded_exponential_default() {
     assert_eq!(rate_limit_delay_secs(&headers, now, 1), 60);
     assert_eq!(rate_limit_delay_secs(&headers, now, 2), 120);
     assert_eq!(rate_limit_delay_secs(&headers, now, 20), 3600);
+}
+
+#[test]
+fn anonymous_api_policy_allows_a_short_burst_with_a_healthy_or_unknown_budget() {
+    let now = Utc::now();
+    let reset_at = now + Duration::hours(1);
+
+    assert_eq!(
+        adaptive_api_request_policy(
+            RateLimitScope::Anonymous,
+            RequestPriority::Interactive,
+            Some(59),
+            Some(reset_at),
+            None,
+            true,
+            now,
+        ),
+        ApiRequestPolicy::Allow {
+            min_interval_secs: 2
+        }
+    );
+    assert_eq!(
+        adaptive_api_request_policy(
+            RateLimitScope::Anonymous,
+            RequestPriority::Interactive,
+            None,
+            None,
+            None,
+            false,
+            now,
+        ),
+        ApiRequestPolicy::Allow {
+            min_interval_secs: 2
+        }
+    );
+}
+
+#[test]
+fn anonymous_api_policy_smooths_low_budgets_and_falls_back_when_headers_are_missing() {
+    let now = Utc::now();
+    let reset_at = now + Duration::minutes(15);
+
+    assert_eq!(
+        adaptive_api_request_policy(
+            RateLimitScope::Anonymous,
+            RequestPriority::Interactive,
+            Some(15),
+            Some(reset_at),
+            None,
+            true,
+            now,
+        ),
+        ApiRequestPolicy::Allow {
+            min_interval_secs: 60
+        }
+    );
+    assert_eq!(
+        adaptive_api_request_policy(
+            RateLimitScope::Anonymous,
+            RequestPriority::Interactive,
+            None,
+            None,
+            None,
+            true,
+            now,
+        ),
+        ApiRequestPolicy::Allow {
+            min_interval_secs: 72
+        }
+    );
+}
+
+#[test]
+fn background_requests_preserve_the_anonymous_quota_for_interactive_work() {
+    let now = Utc::now();
+    let reset_at = now + Duration::minutes(10);
+
+    assert_eq!(
+        adaptive_api_request_policy(
+            RateLimitScope::Anonymous,
+            RequestPriority::Background,
+            Some(10),
+            Some(reset_at),
+            None,
+            true,
+            now,
+        ),
+        ApiRequestPolicy::Defer {
+            retry_at: reset_at,
+            reason: RateLimitRejectionReason::InteractiveReserve
+        }
+    );
+    assert_eq!(
+        adaptive_api_request_policy(
+            RateLimitScope::Anonymous,
+            RequestPriority::Interactive,
+            Some(10),
+            Some(reset_at),
+            None,
+            true,
+            now,
+        ),
+        ApiRequestPolicy::Allow {
+            min_interval_secs: 60
+        }
+    );
+}
+
+#[test]
+fn authenticated_api_policy_uses_account_budget_and_obeys_provider_cooldowns() {
+    let now = Utc::now();
+    let reset_at = now + Duration::hours(1);
+
+    assert_eq!(
+        adaptive_api_request_policy(
+            RateLimitScope::ProviderUser(42),
+            RequestPriority::Interactive,
+            Some(5000),
+            Some(reset_at),
+            None,
+            true,
+            now,
+        ),
+        ApiRequestPolicy::Allow {
+            min_interval_secs: 1
+        }
+    );
+    assert_eq!(
+        adaptive_api_request_policy(
+            RateLimitScope::ProviderUser(42),
+            RequestPriority::Background,
+            Some(25),
+            Some(reset_at),
+            None,
+            true,
+            now,
+        ),
+        ApiRequestPolicy::Defer {
+            retry_at: reset_at,
+            reason: RateLimitRejectionReason::InteractiveReserve
+        }
+    );
+    assert_eq!(
+        adaptive_api_request_policy(
+            RateLimitScope::ProviderUser(42),
+            RequestPriority::Interactive,
+            Some(5000),
+            Some(reset_at),
+            Some(reset_at),
+            true,
+            now,
+        ),
+        ApiRequestPolicy::Defer {
+            retry_at: reset_at,
+            reason: RateLimitRejectionReason::ProviderCooldown
+        }
+    );
 }
 
 #[test]
@@ -263,6 +422,110 @@ async fn api_request_spacing_is_shared_across_provider_clients() {
         .await
         .expect("reserve after interval")
         .is_none());
+
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn adaptive_api_slots_are_shared_and_keep_anonymous_budget_for_interactive_requests() {
+    let Some(db) = TestDb::with_migrations().await else {
+        return;
+    };
+    let pool = db.pool();
+    let key = HostRateLimitKey {
+        host: ScmRateLimitHost::GitHub,
+        scope: RateLimitScope::Anonymous,
+        channel: RateLimitChannel::Api,
+    };
+    record_host_success(
+        pool,
+        key,
+        200,
+        &RateLimitHeaders {
+            limit: Some(60),
+            remaining: Some(59),
+            reset_at: Some(Utc::now() + Duration::hours(1)),
+            ..RateLimitHeaders::default()
+        },
+    )
+    .await
+    .expect("seed a healthy anonymous provider budget");
+
+    let (first, second) = tokio::join!(
+        reserve_host_api_request(pool, key, RequestPriority::Interactive),
+        reserve_host_api_request(pool, key, RequestPriority::Interactive)
+    );
+    let first = first.expect("reserve first adaptive API request");
+    let second = second.expect("reserve concurrent adaptive API request");
+    assert_ne!(
+        first.is_some(),
+        second.is_some(),
+        "concurrent API clients share one adaptive request slot"
+    );
+    let local_rejection = first
+        .or(second)
+        .expect("one concurrent request must wait for local pacing");
+    assert_eq!(
+        local_rejection.reason,
+        RateLimitRejectionReason::LocalPacing
+    );
+
+    sqlx::query(
+        "UPDATE outbound_host_rate_limits
+         SET next_request_at = now() - INTERVAL '1 second',
+             rate_limit_remaining = 10,
+             rate_limit_reset_at = now() + INTERVAL '10 minutes'
+         WHERE host = 'github.com' AND auth_scope = 'anonymous' AND channel = 'api'",
+    )
+    .execute(pool)
+    .await
+    .expect("seed the interactive reserve boundary");
+
+    let background = reserve_host_api_request(pool, key, RequestPriority::Background)
+        .await
+        .expect("background reservation");
+    assert!(matches!(
+        background,
+        Some(rejection)
+            if rejection.reason == RateLimitRejectionReason::InteractiveReserve
+                && rejection.retry_at > Utc::now()
+    ));
+
+    assert!(
+        reserve_host_api_request(pool, key, RequestPriority::Interactive)
+            .await
+            .expect("interactive request uses its reserved budget")
+            .is_none()
+    );
+    record_host_success(pool, key, 200, &RateLimitHeaders::default())
+        .await
+        .expect("record a response without provider quota headers");
+
+    let next_interval: f64 = sqlx::query_scalar(
+        "SELECT EXTRACT(EPOCH FROM (next_request_at - now()))::double precision
+         FROM outbound_host_rate_limits
+         WHERE host = 'github.com' AND auth_scope = 'anonymous' AND channel = 'api'",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("read the adaptive low-budget pacing interval");
+    assert!(
+        (58.0..=60.0).contains(&next_interval),
+        "15-minute remainder over 10 requests yields a 60-second interval, got {next_interval}"
+    );
+    let estimated_remaining: Option<i64> = sqlx::query_scalar(
+        "SELECT rate_limit_remaining
+         FROM outbound_host_rate_limits
+         WHERE host = 'github.com' AND auth_scope = 'anonymous' AND channel = 'api'",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("read locally estimated remaining quota");
+    assert_eq!(
+        estimated_remaining,
+        Some(9),
+        "headers-less success preserves the decremented local budget estimate"
+    );
 
     db.cleanup().await;
 }

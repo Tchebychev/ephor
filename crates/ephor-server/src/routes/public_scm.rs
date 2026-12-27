@@ -26,9 +26,9 @@ use crate::integrations::public_scm::{
 };
 use crate::integrations::rate_limit::{
     rate_limit_delay_secs, record_host_rate_limit, record_host_success, release_host_lease,
-    reserve_host_request, try_acquire_host_lease, HostRateLimitKey, RateLimitChannel,
-    RateLimitHeaders, RateLimitScope, ScmRateLimitHost, ANONYMOUS_API_MIN_INTERVAL_SECS,
-    AUTHENTICATED_API_MIN_INTERVAL_SECS, PUBLIC_GIT_MIN_INTERVAL_SECS,
+    reserve_host_api_request, reserve_host_request, try_acquire_host_lease, HostRateLimitKey,
+    RateLimitChannel, RateLimitHeaders, RateLimitScope, RequestPriority, ScmRateLimitHost,
+    PUBLIC_GIT_MIN_INTERVAL_SECS,
 };
 use crate::integrations::RemoteGitReference;
 use crate::middleware::SessionUser;
@@ -614,6 +614,7 @@ async fn probe_public_repository_for_org(
             token_ref,
             scope,
             cache.as_ref(),
+            RequestPriority::Interactive,
         )
         .await?;
         Ok::<_, ApiError>(assemble_public_repository_probe(
@@ -1073,18 +1074,10 @@ async fn fetch_public_repository_metadata(
     token: Option<&str>,
     scope: RateLimitScope,
     cache: Option<&PublicRepositoryProbeCacheRow>,
+    priority: RequestPriority,
 ) -> ApiResult<PublicRepositoryMetadata> {
     let key = rate_limit_key(repository.provider, scope, RateLimitChannel::Api);
-    let lease = acquire_public_request_lease(
-        &state.pool,
-        key,
-        if scope == RateLimitScope::Anonymous {
-            ANONYMOUS_API_MIN_INTERVAL_SECS
-        } else {
-            AUTHENTICATED_API_MIN_INTERVAL_SECS
-        },
-    )
-    .await?;
+    let lease = acquire_public_api_request_lease(&state.pool, key, priority).await?;
     let etag = cache
         .filter(|row| row.status == "public")
         .and_then(|row| row.etag.as_deref());
@@ -1157,6 +1150,29 @@ async fn acquire_public_request_lease(
             release_host_lease(pool, lease).await?;
             Err(ApiError::provider_rate_limited(retry_delay_until(
                 retry_at,
+            )?))
+        }
+        Err(error) => {
+            release_host_lease(pool, lease).await?;
+            Err(error.into())
+        }
+    }
+}
+
+async fn acquire_public_api_request_lease(
+    pool: &PgPool,
+    key: HostRateLimitKey,
+    priority: RequestPriority,
+) -> ApiResult<crate::integrations::rate_limit::HostRateLimitLease> {
+    let lease = try_acquire_host_lease(pool, key, 1, PUBLIC_PROBE_LEASE_SECS)
+        .await?
+        .ok_or_else(|| ApiError::provider_rate_limited(1))?;
+    match reserve_host_api_request(pool, key, priority).await {
+        Ok(None) => Ok(lease),
+        Ok(Some(rejection)) => {
+            release_host_lease(pool, lease).await?;
+            Err(ApiError::provider_rate_limited(retry_delay_until(
+                rejection.retry_at,
             )?))
         }
         Err(error) => {
@@ -1411,12 +1427,9 @@ async fn verify_provider_token(
 ) -> ApiResult<i64> {
     let client = PublicScmApiClient::new((*state.outbound_http).clone());
     let anonymous_key = rate_limit_key(provider, RateLimitScope::Anonymous, RateLimitChannel::Api);
-    let lease = acquire_public_request_lease(
-        &state.pool,
-        anonymous_key,
-        AUTHENTICATED_API_MIN_INTERVAL_SECS,
-    )
-    .await?;
+    let lease =
+        acquire_public_api_request_lease(&state.pool, anonymous_key, RequestPriority::Interactive)
+            .await?;
     let result = client.get_token_identity(provider, token).await;
     release_host_lease(&state.pool, lease).await?;
     let identity = match result {
@@ -1439,7 +1452,7 @@ async fn verify_provider_token(
     );
     record_host_success(&state.pool, key, 200, &identity.rate_limit).await?;
     let _next_request_slot =
-        reserve_host_request(&state.pool, key, AUTHENTICATED_API_MIN_INTERVAL_SECS).await?;
+        reserve_host_api_request(&state.pool, key, RequestPriority::Interactive).await?;
     Ok(identity.provider_user_id)
 }
 

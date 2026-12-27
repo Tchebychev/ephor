@@ -30,10 +30,9 @@ use crate::integrations::public_scm::{
 };
 use crate::integrations::rate_limit::{
     record_host_rate_limit, record_host_success, release_host_lease, renew_host_lease,
-    reserve_host_request, try_acquire_host_lease, HostRateLimitKey, HostRateLimitLease,
-    RateLimitChannel, RateLimitHeaders, RateLimitScope, ScmRateLimitHost,
-    ANONYMOUS_API_MIN_INTERVAL_SECS, AUTHENTICATED_API_MIN_INTERVAL_SECS,
-    PUBLIC_GIT_MIN_INTERVAL_SECS,
+    reserve_host_api_request, reserve_host_request, try_acquire_host_lease, HostRateLimitKey,
+    HostRateLimitLease, RateLimitChannel, RateLimitHeaders, RateLimitRejectionReason,
+    RateLimitScope, RequestPriority, ScmRateLimitHost, PUBLIC_GIT_MIN_INTERVAL_SECS,
 };
 use crate::net::{OutboundHttpClient, ProxyMode, SsrfPolicy};
 use crate::scanner::ScannerContext;
@@ -653,12 +652,7 @@ async fn fetch_public_scm_metadata_for_scan(
     token: Option<&str>,
 ) -> Result<crate::integrations::public_scm::PublicRepositoryMetadata, GitFetchError> {
     let key = public_scm_api_rate_limit_key(provider, scope);
-    let min_interval_secs = if scope == RateLimitScope::Anonymous {
-        ANONYMOUS_API_MIN_INTERVAL_SECS
-    } else {
-        AUTHENTICATED_API_MIN_INTERVAL_SECS
-    };
-    let lease = acquire_public_scm_api_slot(pool, key, min_interval_secs).await?;
+    let lease = acquire_public_scm_api_slot(pool, key, RequestPriority::Background).await?;
     let http = OutboundHttpClient::new(ctx.outbound_http_base.clone())
         .map_err(|error| GitFetchError::Failed(format!("public SCM HTTP client error: {error}")))?;
     let api = PublicScmApiClient::new(http);
@@ -717,7 +711,7 @@ async fn fetch_public_scm_metadata_for_scan(
 async fn acquire_public_scm_api_slot(
     pool: &PgPool,
     key: HostRateLimitKey,
-    min_interval_secs: u64,
+    priority: RequestPriority,
 ) -> Result<HostRateLimitLease, GitFetchError> {
     let lease = try_acquire_host_lease(pool, key, 1, 120)
         .await
@@ -728,15 +722,15 @@ async fn acquire_public_scm_api_slot(
             retry_at: Utc::now() + Duration::seconds(1),
             reason: "another public SCM request is currently in progress".to_string(),
         })?;
-    match reserve_host_request(pool, key, min_interval_secs).await {
+    match reserve_host_api_request(pool, key, priority).await {
         Ok(None) => Ok(lease),
-        Ok(Some(retry_at)) => {
+        Ok(Some(rejection)) => {
             release_host_lease(pool, lease).await.map_err(|error| {
                 GitFetchError::Failed(format!("failed releasing public SCM lease: {error}"))
             })?;
             Err(GitFetchError::RateLimited {
-                retry_at,
-                reason: "public SCM request budget is temporarily exhausted".to_string(),
+                retry_at: rejection.retry_at,
+                reason: public_scm_rate_limit_reason(rejection.reason).to_string(),
             })
         }
         Err(error) => {
@@ -750,6 +744,24 @@ async fn acquire_public_scm_api_slot(
             Err(GitFetchError::Failed(format!(
                 "failed reserving public SCM request slot: {error}"
             )))
+        }
+    }
+}
+
+fn public_scm_rate_limit_reason(reason: RateLimitRejectionReason) -> &'static str {
+    match reason {
+        RateLimitRejectionReason::ProviderCooldown => {
+            "public SCM provider quota is temporarily exhausted"
+        }
+        RateLimitRejectionReason::LocalPacing => "public SCM API requests are locally paced",
+        RateLimitRejectionReason::InteractiveReserve => {
+            "public SCM API budget is reserved for interactive requests"
+        }
+        RateLimitRejectionReason::ConcurrentRequest => {
+            "another public SCM API request is currently in progress"
+        }
+        RateLimitRejectionReason::GitProviderRateLimited => {
+            "public Git transport rate-limited the request"
         }
     }
 }
