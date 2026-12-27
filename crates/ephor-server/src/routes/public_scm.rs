@@ -21,7 +21,7 @@ use crate::integrations::git_smart_http::{
 use crate::integrations::public_scm::{
     assemble_public_repository_probe, parse_public_repository_url, PublicRepositoryMetadata,
     PublicRepositoryProbe, PublicRepositoryUrl, PublicRepositoryUrlError, PublicScmApiClient,
-    PublicScmApiError, PublicScmApiJsonResponse, PublicScmProvider,
+    PublicScmApiError, PublicScmApiJsonResponse, PublicScmProvider, DEFAULT_MAX_ACTIVE_SCAN_JOBS,
     SECRET_PURPOSE_PUBLIC_SCM_GITHUB_TOKEN, SECRET_PURPOSE_PUBLIC_SCM_GITLAB_TOKEN,
 };
 use crate::integrations::rate_limit::{
@@ -38,7 +38,6 @@ use crate::scanner::enqueue_post_import_scans;
 use crate::state::AppState;
 
 const DEFAULT_INVENTORY_CACHE_TTL_SECS: i32 = 600;
-const DEFAULT_MAX_ACTIVE_SCAN_JOBS: i16 = 1;
 const MAX_PUBLIC_SCM_TOKEN_BYTES: usize = 4096;
 const MAX_PUBLIC_REPOSITORY_URL_BYTES: usize = 2048;
 const NEGATIVE_PROBE_CACHE_TTL_SECS: i64 = 120;
@@ -1585,7 +1584,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn public_project_import_links_identity_and_inventory_atomically() {
+    async fn public_project_without_settings_is_scan_eligible_and_uses_default_limit() {
         let Some(db) = crate::test_harness::TestDb::with_migrations().await else {
             return;
         };
@@ -1596,16 +1595,6 @@ mod tests {
         )
         .await
         .expect("bootstrap public import test organization");
-        sqlx::query(
-            "INSERT INTO organization_public_scm_settings (
-                organization_id, max_active_scan_jobs
-             )
-             VALUES ($1, 1)",
-        )
-        .bind(organization.id)
-        .execute(db.pool())
-        .await
-        .expect("enable public scanning for the test organization");
         let (payload, probe) = public_repository_fixture();
         let project =
             create_public_project(db.pool(), &organization, None, "test", &payload, &probe)

@@ -626,11 +626,8 @@ pub(crate) async fn hydrate_projects(
          UNION
          SELECT l.project_id
          FROM public_project_links l
-         JOIN projects p ON p.id = l.project_id
-         JOIN organization_public_scm_settings s ON s.organization_id = p.organization_id
          WHERE l.project_id = ANY($1)
-           AND l.identity_status = 'active'
-           AND s.enabled = TRUE",
+           AND l.identity_status = 'active'",
     )
     .bind(&project_ids)
     .fetch_all(pool)

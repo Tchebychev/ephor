@@ -144,16 +144,6 @@ async fn import_reuses_fresh_probe_cache_and_queues_initial_scan_during_anonymou
     );
     let (cookie, csrf_token) = login_admin(&client, server.base_url()).await;
 
-    sqlx::query(
-        "INSERT INTO organization_public_scm_settings (
-            organization_id, enabled, max_active_scan_jobs
-         )
-         VALUES ($1, TRUE, 1)",
-    )
-    .bind(organization_id)
-    .execute(server.pool())
-    .await
-    .expect("enable public scanning for the test organization");
     seed_fresh_probe_cache(server.pool()).await;
     seed_anonymous_provider_pacing(server.pool()).await;
 
@@ -172,6 +162,7 @@ async fn import_reuses_fresh_probe_cache_and_queues_initial_scan_during_anonymou
 
     assert_eq!(import.status(), StatusCode::CREATED);
     let body: Value = import.json().await.expect("public import JSON");
+    assert_eq!(body["project"]["server_scan_eligible"], true);
     assert_eq!(body["scan_job_ids"].as_array().map(Vec::len), Some(1));
     let scan_job_id = uuid::Uuid::parse_str(
         body["scan_job_ids"][0]

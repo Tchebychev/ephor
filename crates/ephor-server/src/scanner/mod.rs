@@ -37,6 +37,7 @@ use crate::crypto::KeyRing;
 use crate::error::{ApiError, ApiResult};
 use crate::git_refs::{GitRefKind, GitReference};
 use crate::integrations::github::GitHubRuntime;
+use crate::integrations::public_scm::DEFAULT_MAX_ACTIVE_SCAN_JOBS;
 use crate::net::OutboundHttpConfig;
 use crate::worker::{enqueue_job_in_queue_tx, JOB_QUEUE_SCANNER};
 
@@ -528,32 +529,26 @@ pub async fn check_project_server_scan_eligibility(
         ));
     }
 
-    let public_link: Option<(String, Option<bool>, Option<i16>)> = sqlx::query_as(
-        "SELECT l.identity_status, s.enabled, s.max_active_scan_jobs
+    let public_link: Option<(String, i16)> = sqlx::query_as(
+        "SELECT l.identity_status,
+                COALESCE(s.max_active_scan_jobs, $2)
          FROM public_project_links l
          JOIN projects p ON p.id = l.project_id
          LEFT JOIN organization_public_scm_settings s ON s.organization_id = p.organization_id
          WHERE l.project_id = $1",
     )
     .bind(project_id)
+    .bind(DEFAULT_MAX_ACTIVE_SCAN_JOBS)
     .fetch_optional(pool)
     .await?;
-    if let Some((identity_status, enabled, max_active_scan_jobs)) = public_link {
+    if let Some((identity_status, max_active_scan_jobs)) = public_link {
         if identity_status != "active" {
             return Err(ApiError::unprocessable(
                 "public_repository_needs_confirmation",
                 "public repository identity must be confirmed again before server scanning",
             ));
         }
-        if enabled != Some(true) {
-            return Err(ApiError::unprocessable(
-                "server_scan_disabled",
-                "public repository scanning is disabled for this organization",
-            ));
-        }
-        let limit = max_active_scan_jobs
-            .ok_or_else(|| ApiError::internal("public SCM scan limit is missing"))?;
-        return Ok(Some(limit));
+        return Ok(Some(max_active_scan_jobs));
     }
 
     Err(ApiError::unprocessable(
