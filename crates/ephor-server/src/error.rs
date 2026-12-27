@@ -152,6 +152,16 @@ impl ApiError {
         }
     }
 
+    /// Returns `429 Too Many Requests` for a throttled public SCM provider request.
+    pub fn provider_rate_limited(retry_after_secs: u64) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "rate_limited",
+            message: "public SCM provider rate limited the request; retry later".to_string(),
+            retry_after_secs: Some(retry_after_secs.max(1)),
+        }
+    }
+
     /// Returns `500 Internal Server Error` without leaking internal details.
     pub fn internal(err: impl std::fmt::Display) -> Self {
         tracing::error!(error = %err, "internal server error");

@@ -185,6 +185,7 @@ fn api_v1_router() -> Router<AppState> {
         .merge(alerts_router())
         .merge(webhooks_router())
         .merge(gitlab_router())
+        .merge(public_scm_router())
 }
 
 fn project_references_router() -> Router<AppState> {
@@ -387,6 +388,19 @@ fn gitlab_router() -> Router<AppState> {
         .route(
             "/api/v1/webhooks/gitlab/{connection_id}",
             post(routes::gitlab::receive_gitlab_webhook),
+        )
+}
+
+fn public_scm_router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/organizations/{org}/integrations/public-scm",
+            get(routes::public_scm::get_public_scm_settings)
+                .patch(routes::public_scm::patch_public_scm_settings),
+        )
+        .route(
+            "/api/v1/organizations/{org}/integrations/public-scm/probe",
+            post(routes::public_scm::probe_public_repository),
         )
 }
 

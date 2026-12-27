@@ -1,6 +1,23 @@
+use ephor_server::openapi::ApiDoc;
 use ephor_server::test_harness::{TestServer, TestServerOptions};
 use reqwest::StatusCode;
 use serde_json::Value;
+use utoipa::OpenApi;
+
+#[test]
+fn public_scm_routes_are_present_in_the_openapi_document() {
+    let document = serde_json::to_value(ApiDoc::openapi()).expect("serialize OpenAPI document");
+
+    assert!(document
+        .pointer("/paths/~1api~1v1~1organizations~1{org}~1integrations~1public-scm/get")
+        .is_some());
+    assert!(document
+        .pointer("/paths/~1api~1v1~1organizations~1{org}~1integrations~1public-scm/patch")
+        .is_some());
+    assert!(document
+        .pointer("/paths/~1api~1v1~1organizations~1{org}~1integrations~1public-scm~1probe/post")
+        .is_some());
+}
 
 #[tokio::test]
 async fn healthz_returns_200_ok_json() {
@@ -101,6 +118,15 @@ async fn openapi_json_serves_valid_openapi_3_1_document_and_docs_disabled_by_def
         doc.pointer("/paths/~1readyz/get").is_some(),
         "OpenAPI spec must document GET /readyz"
     );
+    assert!(doc
+        .pointer("/paths/~1api~1v1~1organizations~1{org}~1integrations~1public-scm/get")
+        .is_some());
+    assert!(doc
+        .pointer("/paths/~1api~1v1~1organizations~1{org}~1integrations~1public-scm/patch")
+        .is_some());
+    assert!(doc
+        .pointer("/paths/~1api~1v1~1organizations~1{org}~1integrations~1public-scm~1probe/post")
+        .is_some());
 
     // Swagger UI must be disabled by default.
     let docs_resp = client

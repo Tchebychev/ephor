@@ -2,9 +2,10 @@
 
 use chrono::Utc;
 use reqwest::header::{ACCEPT, AUTHORIZATION, ETAG, IF_NONE_MATCH, LAST_MODIFIED};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
+use utoipa::ToSchema;
 
 use crate::git_refs::{GitRefKind, GitReference};
 use crate::integrations::git_smart_http::{
@@ -20,13 +21,17 @@ use crate::net::OutboundHttpClient;
 const MAX_SCM_API_RESPONSE_BYTES: usize = 1024 * 1024;
 const GITHUB_API_BASE_URL: &str = "https://api.github.com";
 const GITLAB_API_BASE_URL: &str = "https://gitlab.com/api/v4";
+pub const SECRET_PURPOSE_PUBLIC_SCM_GITHUB_TOKEN: &str = "public_scm_github_token";
+pub const SECRET_PURPOSE_PUBLIC_SCM_GITLAB_TOKEN: &str = "public_scm_gitlab_token";
 
 /// Supported public SCM providers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub enum PublicScmProvider {
     /// GitHub.com.
+    #[serde(rename = "github")]
     GitHub,
     /// GitLab.com.
+    #[serde(rename = "gitlab")]
     GitLab,
 }
 
