@@ -107,6 +107,13 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   await expect(page.getByTestId("command-center-workbench")).toBeVisible();
   await page.getByTestId("admin-nav-github").click();
 
+  await expect(page.getByTestId("scm-source-mode-public-github")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await page.getByTestId("scm-source-mode-private-github").click();
+  await expect(page.getByTestId("gh-installations-list")).toBeVisible();
+  await page.getByTestId("scm-source-mode-public-github").click();
   await expect(page.getByTestId("public-scm-settings-card")).toBeVisible();
   await expect(page.getByTestId("public-scm-github-token")).toBeVisible();
   await expect(page.getByTestId("public-scm-gitlab-token")).toHaveCount(0);
@@ -147,6 +154,13 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   );
 
   await page.getByTestId("admin-nav-gitlab").click();
+  await expect(page.getByTestId("scm-source-mode-public-gitlab")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await page.getByTestId("scm-source-mode-private-gitlab").click();
+  await expect(page.getByTestId("gitlab-connections-list")).toBeVisible();
+  await page.getByTestId("scm-source-mode-public-gitlab").click();
   await expect(page.getByTestId("public-scm-settings-card")).toBeVisible();
   await expect(page.getByTestId("public-scm-gitlab-token")).toBeVisible();
   await expect(page.getByTestId("public-scm-github-token")).toHaveCount(0);

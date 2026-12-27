@@ -53,7 +53,7 @@ By default, `ephor-server` runs in **Push CI** mode with zero repository read pe
 
 ### Public GitHub.com and GitLab.com projects
 
-Public repository import is available by default and separate from private GitHub App/GitLab connections (see [ADR 0014](./adr/0014-public-scm-default-on.md)). SecurityLeads and Admins can import from **Administration → GitHub** or **Administration → GitLab**. V1 accepts only canonical HTTPS URLs on `github.com` and `gitlab.com`; self-managed hosts and arbitrary Git URLs are not accepted.
+Public repository import is available by default and separate from private GitHub App/GitLab connections (see [ADR 0014](./adr/0014-public-scm-default-on.md)). In **Administration → GitHub** or **Administration → GitLab**, select **Dépôt public** to import a public repository or **Intégration privée** to manage private provider connections. V1 accepts only canonical HTTPS URLs on `github.com` and `gitlab.com`; self-managed hosts and arbitrary Git URLs are not accepted.
 
 - A SecurityLead or Admin can enter a URL to **Vérifier**, then import the verified repository as a Project. The probe requires anonymous Git reference access and provider metadata identifying the repository as public. Projects are bound to the provider's immutable repository ID; a changed identity must be confirmed again.
 - An Admin may optionally save a GitHub or GitLab personal access token. Ephor checks the token identity before storing it encrypted, returns only whether a token is configured, and uses it only for provider API reads. Git clones remain anonymous. Token values are write-only and never appear in audit records.

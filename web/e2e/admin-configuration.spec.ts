@@ -24,6 +24,9 @@ async function loginToAdmin(page: Page, tab: string) {
   await page.getByTestId("login-password-input").fill(server.adminPassword);
   await page.getByTestId("login-submit-btn").click();
   await expect(page.getByTestId("admin-page")).toBeVisible();
+  if (tab === "github" || tab === "gitlab") {
+    await page.getByTestId(`scm-source-mode-private-${tab}`).click();
+  }
 }
 
 test("admin list pages use list-and-detail views by default", async ({ page }) => {
@@ -32,6 +35,9 @@ test("admin list pages use list-and-detail views by default", async ({ page }) =
   for (const tab of ["github", "gitlab", "sso", "ldap", "tokens", "webhooks"]) {
     await page.goto(`${server.baseUrl}/admin/${tab}`);
     await expect(page.getByTestId("admin-page")).toBeVisible();
+    if (tab === "github" || tab === "gitlab") {
+      await page.getByTestId(`scm-source-mode-private-${tab}`).click();
+    }
     await expect(page.getByTestId("admin-list-with-details")).toBeVisible();
     await expect(page.getByTestId("admin-list-prototype-switcher")).toHaveCount(0);
   }
@@ -184,6 +190,7 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
   ];
   await page.reload();
   await expect(page.getByTestId("admin-page")).toBeVisible();
+  await page.getByTestId("scm-source-mode-private-gitlab").click();
   await expect(page.getByTestId(`gitlab-health-${createdBody.id}`)).toContainText("En échec");
   await expect(page.getByTestId(`gitlab-health-${createdBody.id}`)).toContainText(
     "Succès : Jamais",
@@ -877,6 +884,7 @@ test("Deleting projects, SCM integrations, SSO, and LDAP providers requires expl
 
   // 4. GitLab connection deletion
   await page.getByTestId("admin-nav-gitlab").click();
+  await page.getByTestId("scm-source-mode-private-gitlab").click();
   const updatedGitLabSelector = page
     .locator('[data-testid^="gitlab-conn-select-"]')
     .filter({ hasText: "GitLab configuration updated" });
@@ -889,6 +897,7 @@ test("Deleting projects, SCM integrations, SSO, and LDAP providers requires expl
 
   // 5. GitHub installation deletion
   await page.getByTestId("admin-nav-github").click();
+  await page.getByTestId("scm-source-mode-private-github").click();
   const ghList = page.getByTestId("gh-installations-list");
   const githubSelector = ghList
     .locator('[data-testid^="gh-inst-select-"]')

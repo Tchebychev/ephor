@@ -27,6 +27,7 @@ import {
 } from "./AdminListWithDetails";
 import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
 import { PublicScmProviderPanel } from "./PublicScmProviderPanel";
+import { ScmSourceModeSelector, type ScmIntegrationMode } from "./ScmSourceModeSelector";
 import { useIntegrationHealth } from "./useIntegrationHealth";
 
 const AUTH_KIND_LABELS: Record<GitLabAuthKind, string> = {
@@ -52,6 +53,7 @@ function parseCsvIntegers(raw: string): number[] | null {
 export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
   const queryClient = useQueryClient();
   const isAdmin = roleSatisfies(effectiveOrgRole(me, organization.id), "admin");
+  const [sourceMode, setSourceMode] = useState<ScmIntegrationMode>("public");
 
   // Connection create / edit state (Admin)
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -392,7 +394,15 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }} data-testid="gitlab-admin-tab">
-      <PublicScmProviderPanel me={me} organization={organization} provider="gitlab" />
+      <ScmSourceModeSelector
+        provider="gitlab"
+        mode={sourceMode}
+        onModeChange={setSourceMode}
+      />
+      {sourceMode === "public" ? (
+        <PublicScmProviderPanel me={me} organization={organization} provider="gitlab" />
+      ) : (
+        <>
       {isAdmin && (
         <AdminWizardModal
           key={formVersion}
@@ -691,6 +701,8 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
           if (connToDelete) deleteConnectionMutation.mutate(connToDelete.id);
         }}
       />
+        </>
+      )}
     </div>
   );
 }
