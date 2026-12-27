@@ -526,9 +526,8 @@ async fn resolve_public_scm_target(
     ))
 }
 
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Debug, Default, sqlx::FromRow)]
 struct PublicScmScannerSettings {
-    enabled: bool,
     github_token_secret_id: Option<Uuid>,
     github_token_owner_id: Option<i64>,
     gitlab_token_secret_id: Option<Uuid>,
@@ -588,7 +587,7 @@ async fn load_public_scm_scanner_settings(
     organization_id: Uuid,
 ) -> Result<PublicScmScannerSettings, GitFetchError> {
     let settings: Option<PublicScmScannerSettings> = sqlx::query_as(
-        "SELECT enabled, github_token_secret_id, github_token_owner_id,
+        "SELECT github_token_secret_id, github_token_owner_id,
                 gitlab_token_secret_id, gitlab_token_owner_id
          FROM organization_public_scm_settings
          WHERE organization_id = $1",
@@ -599,9 +598,7 @@ async fn load_public_scm_scanner_settings(
     .map_err(|error| {
         GitFetchError::Failed(format!("failed loading public SCM settings: {error}"))
     })?;
-    settings
-        .filter(|settings| settings.enabled)
-        .ok_or_else(|| GitFetchError::Failed("public repository scanning is disabled".to_string()))
+    Ok(settings.unwrap_or_default())
 }
 
 async fn load_public_scm_api_token(
@@ -1782,6 +1779,29 @@ mod public_scm_target_tests {
         );
 
         assert!(target.auth.is_none());
+    }
+
+    #[tokio::test]
+    async fn missing_public_scm_settings_use_anonymous_scanner_defaults() {
+        let Some(server) = crate::test_harness::TestServer::spawn().await else {
+            return;
+        };
+        let organization_id = server.default_organization().id;
+
+        sqlx::query("DELETE FROM organization_public_scm_settings WHERE organization_id = $1")
+            .bind(organization_id)
+            .execute(server.pool())
+            .await
+            .expect("remove public SCM settings");
+
+        let settings = super::load_public_scm_scanner_settings(server.pool(), organization_id)
+            .await
+            .expect("missing public SCM settings should use anonymous access");
+
+        assert!(settings.github_token_secret_id.is_none());
+        assert!(settings.gitlab_token_secret_id.is_none());
+
+        server.shutdown().await;
     }
 
     #[tokio::test]
