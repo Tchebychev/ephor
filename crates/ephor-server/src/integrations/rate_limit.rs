@@ -95,9 +95,9 @@ impl RateLimitScope {
 /// Priority used when allocating shared provider API request slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestPriority {
-    /// User-triggered probes and token verification.
+    /// User-triggered probes and token-verification requests.
     Interactive,
-    /// Background ScanJobs and scheduled work.
+    /// Background `ScanJob`s and scheduled work.
     Background,
 }
 
@@ -519,51 +519,8 @@ async fn reserve_host_request_slot(
     .await?;
     let now = Utc::now();
 
-    let policy = if let Some(priority) = priority {
-        adaptive_api_request_policy(
-            key.scope,
-            priority,
-            state.as_ref().and_then(|state| state.rate_limit_remaining),
-            state
-                .as_ref()
-                .and_then(|state| state.rate_limit_reset_at.clone()),
-            state
-                .as_ref()
-                .and_then(|state| state.cooldown_until.clone()),
-            state
-                .as_ref()
-                .is_some_and(|state| state.last_status.is_some()),
-            now,
-        )
-    } else {
-        let provider_reset = state.as_ref().and_then(|state| {
-            (state.rate_limit_remaining == Some(0))
-                .then(|| state.rate_limit_reset_at.clone())
-                .flatten()
-                .filter(|reset| *reset > now)
-        });
-        let cooldown = state.as_ref().and_then(|state| {
-            state
-                .cooldown_until
-                .clone()
-                .filter(|retry_at| *retry_at > now)
-        });
-        if let Some(retry_at) = cooldown.or(provider_reset) {
-            ApiRequestPolicy::Defer {
-                retry_at,
-                reason: RateLimitRejectionReason::ProviderCooldown,
-            }
-        } else {
-            let fixed_interval_secs = fixed_interval_secs.ok_or_else(|| {
-                ServerError::Config("fixed provider request interval is missing".to_string())
-            })?;
-            ApiRequestPolicy::Allow {
-                min_interval_secs: u64::try_from(fixed_interval_secs).map_err(|_| {
-                    ServerError::Config("provider request interval is out of range".to_string())
-                })?,
-            }
-        }
-    };
+    let policy =
+        request_policy_for_reservation(key, state.as_ref(), fixed_interval_secs, priority, now)?;
 
     let min_interval_secs = match policy {
         ApiRequestPolicy::Allow { min_interval_secs } => min_interval_secs,
@@ -574,7 +531,7 @@ async fn reserve_host_request_slot(
     };
     if let Some(retry_at) = state
         .as_ref()
-        .and_then(|state| state.next_request_at.clone())
+        .and_then(|state| state.next_request_at)
         .filter(|retry_at| *retry_at > now)
     {
         tx.rollback().await?;
@@ -609,6 +566,49 @@ async fn reserve_host_request_slot(
     .await?;
     tx.commit().await?;
     Ok(None)
+}
+
+fn request_policy_for_reservation(
+    key: HostRateLimitKey,
+    state: Option<&HostRequestState>,
+    fixed_interval_secs: Option<i64>,
+    priority: Option<RequestPriority>,
+    now: DateTime<Utc>,
+) -> ServerResult<ApiRequestPolicy> {
+    if let Some(priority) = priority {
+        return Ok(adaptive_api_request_policy(
+            key.scope,
+            priority,
+            state.and_then(|state| state.rate_limit_remaining),
+            state.and_then(|state| state.rate_limit_reset_at),
+            state.and_then(|state| state.cooldown_until),
+            state.is_some_and(|state| state.last_status.is_some()),
+            now,
+        ));
+    }
+
+    let fixed_interval_secs = fixed_interval_secs.ok_or_else(|| {
+        ServerError::Config("fixed provider request interval is missing".to_string())
+    })?;
+    let provider_reset = state.and_then(|state| {
+        (state.rate_limit_remaining == Some(0))
+            .then_some(state.rate_limit_reset_at)
+            .flatten()
+            .filter(|reset| *reset > now)
+    });
+    let cooldown = state.and_then(|state| state.cooldown_until.filter(|retry_at| *retry_at > now));
+    if let Some(retry_at) = cooldown.or(provider_reset) {
+        return Ok(ApiRequestPolicy::Defer {
+            retry_at,
+            reason: RateLimitRejectionReason::ProviderCooldown,
+        });
+    }
+
+    Ok(ApiRequestPolicy::Allow {
+        min_interval_secs: u64::try_from(fixed_interval_secs).map_err(|_| {
+            ServerError::Config("provider request interval is out of range".to_string())
+        })?,
+    })
 }
 
 /// Records successful provider quota headers without clearing an unexpired cooldown.

@@ -528,10 +528,19 @@ async fn resolve_public_scm_target(
 
 #[derive(Debug, Default, sqlx::FromRow)]
 struct PublicScmScannerSettings {
-    github_token_secret_id: Option<Uuid>,
-    github_token_owner_id: Option<i64>,
-    gitlab_token_secret_id: Option<Uuid>,
-    gitlab_token_owner_id: Option<i64>,
+    github_token_secret: Option<Uuid>,
+    github_token_owner: Option<i64>,
+    gitlab_token_secret: Option<Uuid>,
+    gitlab_token_owner: Option<i64>,
+}
+
+struct PublicScmMetadataScanRequest<'a> {
+    project_id: Uuid,
+    provider: PublicScmProvider,
+    scope: RateLimitScope,
+    repository: &'a PublicRepositoryUrl,
+    expected_external_repo_id: &'a str,
+    token: Option<&'a str>,
 }
 
 async fn revalidate_public_repository_identity(
@@ -549,12 +558,14 @@ async fn revalidate_public_repository_identity(
     let response = fetch_public_scm_metadata_for_scan(
         pool,
         ctx,
-        project_id,
-        provider,
-        scope,
-        repository,
-        expected_external_repo_id,
-        token.as_deref().map(String::as_str),
+        PublicScmMetadataScanRequest {
+            project_id,
+            provider,
+            scope,
+            repository,
+            expected_external_repo_id,
+            token: token.as_deref().map(String::as_str),
+        },
     )
     .await?;
 
@@ -620,8 +631,10 @@ async fn load_public_scm_scanner_settings(
     organization_id: Uuid,
 ) -> Result<PublicScmScannerSettings, GitFetchError> {
     let settings: Option<PublicScmScannerSettings> = sqlx::query_as(
-        "SELECT github_token_secret_id, github_token_owner_id,
-                gitlab_token_secret_id, gitlab_token_owner_id
+        "SELECT github_token_secret_id AS github_token_secret,
+                github_token_owner_id AS github_token_owner,
+                gitlab_token_secret_id AS gitlab_token_secret,
+                gitlab_token_owner_id AS gitlab_token_owner
          FROM organization_public_scm_settings
          WHERE organization_id = $1",
     )
@@ -643,13 +656,13 @@ async fn load_public_scm_api_token(
 ) -> Result<(Option<Zeroizing<String>>, RateLimitScope), GitFetchError> {
     let (secret_id, provider_user_id, purpose) = match provider {
         PublicScmProvider::GitHub => (
-            settings.github_token_secret_id,
-            settings.github_token_owner_id,
+            settings.github_token_secret,
+            settings.github_token_owner,
             SECRET_PURPOSE_PUBLIC_SCM_GITHUB_TOKEN,
         ),
         PublicScmProvider::GitLab => (
-            settings.gitlab_token_secret_id,
-            settings.gitlab_token_owner_id,
+            settings.gitlab_token_secret,
+            settings.gitlab_token_owner,
             SECRET_PURPOSE_PUBLIC_SCM_GITLAB_TOKEN,
         ),
     };
@@ -746,18 +759,21 @@ async fn update_public_repository_probe_validators(
 async fn fetch_public_scm_metadata_for_scan(
     pool: &PgPool,
     ctx: &ScannerContext,
-    project_id: Uuid,
-    provider: PublicScmProvider,
-    scope: RateLimitScope,
-    repository: &PublicRepositoryUrl,
-    expected_external_repo_id: &str,
-    token: Option<&str>,
+    request: PublicScmMetadataScanRequest<'_>,
 ) -> Result<
     crate::integrations::public_scm::PublicScmApiJsonResponse<
         crate::integrations::public_scm::PublicRepositoryMetadata,
     >,
     GitFetchError,
 > {
+    let PublicScmMetadataScanRequest {
+        project_id,
+        provider,
+        scope,
+        repository,
+        expected_external_repo_id,
+        token,
+    } = request;
     let key = public_scm_api_rate_limit_key(provider, scope);
     let cached_etag = if token.is_some() {
         load_public_scm_metadata_etag(pool, repository, expected_external_repo_id).await?
@@ -1994,8 +2010,8 @@ mod public_scm_target_tests {
             .await
             .expect("missing public SCM settings should use anonymous access");
 
-        assert!(settings.github_token_secret_id.is_none());
-        assert!(settings.gitlab_token_secret_id.is_none());
+        assert!(settings.github_token_secret.is_none());
+        assert!(settings.gitlab_token_secret.is_none());
 
         server.shutdown().await;
     }

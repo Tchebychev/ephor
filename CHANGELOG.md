@@ -11,13 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - *(admin UI)* separate public repository imports from private GitHub and GitLab integrations
 - *(public SCM)* optionally queue an initial server-side scan when importing a public repository
+- *(public SCM)* show active provider quotas and add cause-specific retry guidance without requiring a PAT
+- *(public SCM)* adapt API pacing to provider quota headers and reserve remaining requests for interactive probes
 - *(security gates)* support nested `AND`/`OR` condition groups in one policy
 
 ### Fixed
 
+- *(public SCM)* check API availability before fetching Git references and return distinct rate-limit causes with retry delays
 - *(public SCM)* handle GitHub protocol-v2 reference advertisements during anonymous repository checks
 - *(public SCM)* reuse fresh verification results during import to avoid a redundant anonymous request
 - *(public SCM)* preserve public ScanJob eligibility when an Organization has no explicit settings row
+- *(scanner)* revalidate public repository IDs with conditional ETags and include sanitized failure reasons in ScanJob logs
 
 ## [0.3.0](https://github.com/Tchebychev/ephor/compare/0.2.0...0.3.0) - 2026-12-17
 

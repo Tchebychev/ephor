@@ -387,9 +387,9 @@ async fn build_public_scm_settings_response(
                 is_authenticated,
                 limit: state.and_then(|state| state.rate_limit_limit),
                 remaining: state.and_then(|state| state.rate_limit_remaining),
-                reset_at: state.and_then(|state| state.rate_limit_reset_at.clone()),
-                cooldown_until: state.and_then(|state| state.cooldown_until.clone()),
-                next_request_at: state.and_then(|state| state.next_request_at.clone()),
+                reset_at: state.and_then(|state| state.rate_limit_reset_at),
+                cooldown_until: state.and_then(|state| state.cooldown_until),
+                next_request_at: state.and_then(|state| state.next_request_at),
                 updated_at: state.map(|state| state.updated_at),
             });
         }
@@ -635,7 +635,7 @@ fn provider_name(provider: PublicScmProvider) -> &'static str {
         (status = 404, description = "Organization or public repository not found", body = ApiErrorBody),
         (status = 409, description = "Public repository integration is disabled", body = ApiErrorBody),
         (status = 422, description = "Repository is not publicly accessible", body = ApiErrorBody),
-        (status = 429, description = "Provider request budget is exhausted", body = ApiErrorBody),
+        (status = 429, description = "Local pacing, a concurrent request, or provider rate limit; includes retry delay", body = ApiErrorBody),
         (status = 502, description = "Public SCM provider is temporarily unavailable", body = ApiErrorBody),
     )
 )]
@@ -761,7 +761,7 @@ async fn probe_public_repository_for_org(
         (status = 404, description = "Organization or public repository not found", body = ApiErrorBody),
         (status = 409, description = "Repository or project slug is already imported", body = ApiErrorBody),
         (status = 422, description = "Repository is not publicly accessible", body = ApiErrorBody),
-        (status = 429, description = "Provider request budget is exhausted", body = ApiErrorBody),
+        (status = 429, description = "Local pacing, a concurrent request, or provider rate limit; includes retry delay", body = ApiErrorBody),
         (status = 502, description = "Public SCM provider is temporarily unavailable", body = ApiErrorBody),
     )
 )]
@@ -1377,7 +1377,7 @@ fn apply_public_scm_settings_values(
         (status = 403, description = "Organization Admin role required", body = ApiErrorBody),
         (status = 404, description = "Organization not found", body = ApiErrorBody),
         (status = 422, description = "Provider token could not be verified", body = ApiErrorBody),
-        (status = 429, description = "Provider request was rate-limited", body = ApiErrorBody),
+        (status = 429, description = "Provider API verification was rate-limited; includes retry delay", body = ApiErrorBody),
         (status = 502, description = "Provider is temporarily unavailable", body = ApiErrorBody),
     )
 )]

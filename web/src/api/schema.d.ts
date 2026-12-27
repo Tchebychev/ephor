@@ -7034,7 +7034,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiErrorBody"];
                 };
             };
-            /** @description Provider request was rate-limited */
+            /** @description Provider API verification was rate-limited; includes retry delay */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -7124,7 +7124,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiErrorBody"];
                 };
             };
-            /** @description Provider request budget is exhausted */
+            /** @description Local pacing, a concurrent request, or provider rate limit; includes retry delay */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -7214,7 +7214,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiErrorBody"];
                 };
             };
-            /** @description Provider request budget is exhausted */
+            /** @description Local pacing, a concurrent request, or provider rate limit; includes retry delay */
             429: {
                 headers: {
                     [name: string]: unknown;

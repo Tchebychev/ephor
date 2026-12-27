@@ -186,6 +186,13 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   await expect(page.getByTestId("public-scm-quota-card-github")).toContainText(
     "facultatif",
   );
+  await page.setViewportSize({ width: 320, height: 800 });
+  const quotaCard = page.getByTestId("public-scm-quota-card-github");
+  await expect(quotaCard).toBeVisible();
+  expect(
+    await quotaCard.evaluate((element) => element.scrollWidth <= element.clientWidth),
+  ).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await expect(page.getByTestId("public-scm-github-token")).toBeVisible();
   await expect(page.getByTestId("public-scm-gitlab-token")).toHaveCount(0);
   await expect(page.getByTestId("public-scm-enabled")).toHaveCount(0);

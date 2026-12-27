@@ -41,6 +41,69 @@ async fn login(client: &Client, base_url: &str) -> AdminSession {
     }
 }
 
+async fn seed_github_token_and_quota_states(pool: &sqlx::PgPool, organization_id: uuid::Uuid) {
+    let secret_id = uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO encrypted_secrets (
+            id, organization_id, purpose, key_id, nonce, ciphertext
+         )
+         VALUES ($1, $2, 'public_scm_github_token', 'test-key', $3, $4)",
+    )
+    .bind(secret_id)
+    .bind(organization_id)
+    .bind(vec![0_u8; 12])
+    .bind(vec![0_u8; 16])
+    .execute(pool)
+    .await
+    .expect("seed opaque GitHub token reference");
+    sqlx::query(
+        "INSERT INTO organization_public_scm_settings (
+            organization_id, github_token_secret_id, github_token_owner_id
+         )
+         VALUES ($1, $2, 42)",
+    )
+    .bind(organization_id)
+    .bind(secret_id)
+    .execute(pool)
+    .await
+    .expect("configure GitHub quota owner");
+
+    for (host, auth_scope, channel, remaining, limit) in [
+        (
+            "github.com",
+            "user:42",
+            "api",
+            Some(120_i64),
+            Some(5000_i64),
+        ),
+        ("github.com", "user:99", "api", Some(1_i64), Some(5000_i64)),
+        ("github.com", "anonymous", "api", Some(25_i64), Some(60_i64)),
+        ("github.com", "anonymous", "git", None, None),
+        ("gitlab.com", "anonymous", "api", Some(52_i64), Some(60_i64)),
+        ("gitlab.com", "anonymous", "git", None, None),
+    ] {
+        sqlx::query(
+            "INSERT INTO outbound_host_rate_limits (
+                host, auth_scope, channel, rate_limit_remaining, rate_limit_limit,
+                rate_limit_reset_at, next_request_at, last_status
+             )
+             VALUES (
+                $1, $2, $3, $4, $5,
+                CASE WHEN $3 = 'api' THEN now() + interval '1 hour' ELSE NULL END,
+                now() + interval '5 seconds', 200
+             )",
+        )
+        .bind(host)
+        .bind(auth_scope)
+        .bind(channel)
+        .bind(remaining)
+        .bind(limit)
+        .execute(pool)
+        .await
+        .expect("seed provider quota state");
+    }
+}
+
 #[tokio::test]
 async fn public_scm_settings_are_always_available_and_patchable_by_admin() {
     let Some(server) = TestServer::spawn_with_options(TestServerOptions {
@@ -133,67 +196,7 @@ async fn public_scm_settings_expose_only_the_organization_active_quota_scopes() 
         server.base_url()
     );
     let session = login(&client, server.base_url()).await;
-    let secret_id = uuid::Uuid::new_v4();
-
-    sqlx::query(
-        "INSERT INTO encrypted_secrets (
-            id, organization_id, purpose, key_id, nonce, ciphertext
-         )
-         VALUES ($1, $2, 'public_scm_github_token', 'test-key', $3, $4)",
-    )
-    .bind(secret_id)
-    .bind(organization_id)
-    .bind(vec![0_u8; 12])
-    .bind(vec![0_u8; 16])
-    .execute(server.pool())
-    .await
-    .expect("seed opaque GitHub token reference");
-    sqlx::query(
-        "INSERT INTO organization_public_scm_settings (
-            organization_id, github_token_secret_id, github_token_owner_id
-         )
-         VALUES ($1, $2, 42)",
-    )
-    .bind(organization_id)
-    .bind(secret_id)
-    .execute(server.pool())
-    .await
-    .expect("configure GitHub quota owner");
-
-    for (host, auth_scope, channel, remaining, limit) in [
-        (
-            "github.com",
-            "user:42",
-            "api",
-            Some(120_i64),
-            Some(5000_i64),
-        ),
-        ("github.com", "user:99", "api", Some(1_i64), Some(5000_i64)),
-        ("github.com", "anonymous", "api", Some(25_i64), Some(60_i64)),
-        ("github.com", "anonymous", "git", None, None),
-        ("gitlab.com", "anonymous", "api", Some(52_i64), Some(60_i64)),
-        ("gitlab.com", "anonymous", "git", None, None),
-    ] {
-        sqlx::query(
-            "INSERT INTO outbound_host_rate_limits (
-                host, auth_scope, channel, rate_limit_remaining, rate_limit_limit,
-                rate_limit_reset_at, next_request_at, last_status
-             )
-             VALUES (
-                $1, $2, $3, $4, $5,
-                CASE WHEN $3 = 'api' THEN now() + interval '1 hour' ELSE NULL END,
-                now() + interval '5 seconds', 200
-             )",
-        )
-        .bind(host)
-        .bind(auth_scope)
-        .bind(channel)
-        .bind(remaining)
-        .bind(limit)
-        .execute(server.pool())
-        .await
-        .expect("seed provider quota state");
-    }
+    seed_github_token_and_quota_states(server.pool(), organization_id).await;
 
     let response: Value = client
         .get(&settings_url)
