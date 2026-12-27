@@ -25,9 +25,10 @@ use crate::integrations::public_scm::{
     SECRET_PURPOSE_PUBLIC_SCM_GITHUB_TOKEN, SECRET_PURPOSE_PUBLIC_SCM_GITLAB_TOKEN,
 };
 use crate::integrations::rate_limit::{
-    rate_limit_delay_secs, record_host_rate_limit, record_host_success, release_host_lease,
-    reserve_host_api_request, reserve_host_request, try_acquire_host_lease, HostRateLimitKey,
-    RateLimitChannel, RateLimitHeaders, RateLimitScope, RequestPriority, ScmRateLimitHost,
+    list_host_rate_limits, rate_limit_delay_secs, record_host_rate_limit, record_host_success,
+    release_host_lease, reserve_host_api_request, reserve_host_request_with_reason,
+    try_acquire_host_lease, HostRateLimitKey, RateLimitChannel, RateLimitHeaders,
+    RateLimitRejectionReason, RateLimitScope, RequestPriority, ScmRateLimitHost,
     PUBLIC_GIT_MIN_INTERVAL_SECS,
 };
 use crate::integrations::RemoteGitReference;
@@ -55,6 +56,40 @@ pub struct PublicScmSettingsResponse {
     pub inventory_cache_ttl_secs: i32,
     /// Maximum concurrent public `ScanJobs` for this organization.
     pub max_active_scan_jobs: i16,
+    /// Provider quota/cooldown status for the scopes active in this organization.
+    #[serde(default)]
+    pub rate_limits: Vec<PublicScmQuotaStatus>,
+}
+
+/// API or Git transport whose quota is being reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicScmQuotaChannel {
+    Api,
+    Git,
+}
+
+/// Non-secret rate-limit status visible to authorized organization members.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PublicScmQuotaStatus {
+    /// Public SCM provider.
+    pub provider: PublicScmProvider,
+    /// Provider API or Git transport.
+    pub channel: PublicScmQuotaChannel,
+    /// Whether this API quota uses the organization's verified provider token.
+    pub is_authenticated: bool,
+    /// Provider quota limit for the current window.
+    pub limit: Option<i64>,
+    /// Provider quota remaining, or Ephor's conservative estimate if the latest response omitted headers.
+    pub remaining: Option<i64>,
+    /// Provider's current quota-window reset time.
+    pub reset_at: Option<DateTime<Utc>>,
+    /// Provider cooldown, if one is active.
+    pub cooldown_until: Option<DateTime<Utc>>,
+    /// Ephor's next locally reserved request slot.
+    pub next_request_at: Option<DateTime<Utc>>,
+    /// Last time Ephor observed this quota state.
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 /// Partial update for public SCM settings; tokens are write-only and cleared explicitly.
@@ -202,6 +237,7 @@ impl From<&PublicScmSettingsRow> for PublicScmSettingsResponse {
             has_gitlab_token: settings.gitlab_token_secret_id.is_some(),
             inventory_cache_ttl_secs: settings.inventory_cache_ttl_secs,
             max_active_scan_jobs: settings.max_active_scan_jobs,
+            rate_limits: Vec::new(),
         }
     }
 }
@@ -285,7 +321,9 @@ pub async fn get_public_scm_settings(
     let org = db::find_organization(&state.pool, &org_ref).await?;
     require_org_role(&state.pool, session.user.id, org.id, RbacRole::SecurityLead).await?;
     let settings = load_public_scm_settings(&state.pool, org.id).await?;
-    Ok(Json(PublicScmSettingsResponse::from(&settings)))
+    Ok(Json(
+        build_public_scm_settings_response(&state.pool, &settings).await?,
+    ))
 }
 
 async fn load_public_scm_settings(
@@ -303,6 +341,61 @@ async fn load_public_scm_settings(
     .fetch_optional(pool)
     .await?;
     Ok(settings.unwrap_or_default())
+}
+
+async fn build_public_scm_settings_response(
+    pool: &PgPool,
+    settings: &PublicScmSettingsRow,
+) -> ApiResult<PublicScmSettingsResponse> {
+    let quota_states = list_host_rate_limits(pool).await?;
+    let mut response = PublicScmSettingsResponse::from(settings);
+
+    for provider in [PublicScmProvider::GitHub, PublicScmProvider::GitLab] {
+        let (token_secret_id, token_owner_id) = match provider {
+            PublicScmProvider::GitHub => (
+                settings.github_token_secret_id,
+                settings.github_token_owner_id,
+            ),
+            PublicScmProvider::GitLab => (
+                settings.gitlab_token_secret_id,
+                settings.gitlab_token_owner_id,
+            ),
+        };
+        let (api_scope, api_is_authenticated) = if token_secret_id.is_some() {
+            let owner_id = token_owner_id.ok_or_else(|| {
+                ApiError::internal("configured public SCM token has no verified provider identity")
+            })?;
+            (format!("user:{owner_id}"), true)
+        } else {
+            ("anonymous".to_string(), false)
+        };
+        let host = probe_host(provider);
+
+        for channel in [PublicScmQuotaChannel::Api, PublicScmQuotaChannel::Git] {
+            let (channel_name, auth_scope, is_authenticated) = match channel {
+                PublicScmQuotaChannel::Api => ("api", api_scope.as_str(), api_is_authenticated),
+                PublicScmQuotaChannel::Git => ("git", "anonymous", false),
+            };
+            let state = quota_states.iter().find(|state| {
+                state.host == host
+                    && state.auth_scope == auth_scope
+                    && state.channel == channel_name
+            });
+            response.rate_limits.push(PublicScmQuotaStatus {
+                provider,
+                channel,
+                is_authenticated,
+                limit: state.and_then(|state| state.rate_limit_limit),
+                remaining: state.and_then(|state| state.rate_limit_remaining),
+                reset_at: state.and_then(|state| state.rate_limit_reset_at.clone()),
+                cooldown_until: state.and_then(|state| state.cooldown_until.clone()),
+                next_request_at: state.and_then(|state| state.next_request_at.clone()),
+                updated_at: state.map(|state| state.updated_at),
+            });
+        }
+    }
+
+    Ok(response)
 }
 
 async fn load_public_repository_probe_cache(
@@ -606,7 +699,6 @@ async fn probe_public_repository_for_org(
     let git = GitSmartHttpClient::new((*state.outbound_http).clone());
 
     let result = async {
-        let inventory = fetch_public_git_inventory(&state.pool, &git, repository).await?;
         let metadata = fetch_public_repository_metadata(
             state,
             &api,
@@ -617,6 +709,7 @@ async fn probe_public_repository_for_org(
             RequestPriority::Interactive,
         )
         .await?;
+        let inventory = fetch_public_git_inventory(&state.pool, &git, repository).await?;
         Ok::<_, ApiError>(assemble_public_repository_probe(
             repository, inventory, metadata,
         ))
@@ -1056,7 +1149,7 @@ async fn fetch_public_git_inventory(
                 ..RateLimitHeaders::default()
             };
             let retry_at = record_host_rate_limit(pool, key, 429, &headers).await?;
-            Err(ApiError::provider_rate_limited(retry_delay_until(
+            Err(ApiError::public_scm_git_rate_limited(retry_delay_until(
                 retry_at,
             )?))
         }
@@ -1116,9 +1209,9 @@ async fn fetch_public_repository_metadata(
             status, rate_limit, ..
         }) => {
             let retry_at = record_host_rate_limit(&state.pool, key, status, &rate_limit).await?;
-            Err(ApiError::provider_rate_limited(retry_delay_until(
-                retry_at,
-            )?))
+            Err(ApiError::public_scm_provider_rate_limited(
+                retry_delay_until(retry_at)?,
+            ))
         }
         Err(error @ PublicScmApiError::NotFound) => {
             if token.is_none() {
@@ -1143,14 +1236,16 @@ async fn acquire_public_request_lease(
 ) -> ApiResult<crate::integrations::rate_limit::HostRateLimitLease> {
     let lease = try_acquire_host_lease(pool, key, 1, PUBLIC_PROBE_LEASE_SECS)
         .await?
-        .ok_or_else(|| ApiError::provider_rate_limited(1))?;
-    match reserve_host_request(pool, key, min_interval_secs).await {
+        .ok_or_else(|| ApiError::public_scm_request_in_progress(1))?;
+    match reserve_host_request_with_reason(pool, key, min_interval_secs).await {
         Ok(None) => Ok(lease),
-        Ok(Some(retry_at)) => {
+        Ok(Some(rejection)) => {
             release_host_lease(pool, lease).await?;
-            Err(ApiError::provider_rate_limited(retry_delay_until(
-                retry_at,
-            )?))
+            let retry_after_secs = retry_delay_until(rejection.retry_at)?;
+            Err(map_public_git_request_rejection(
+                rejection.reason,
+                retry_after_secs,
+            ))
         }
         Err(error) => {
             release_host_lease(pool, lease).await?;
@@ -1166,14 +1261,16 @@ async fn acquire_public_api_request_lease(
 ) -> ApiResult<crate::integrations::rate_limit::HostRateLimitLease> {
     let lease = try_acquire_host_lease(pool, key, 1, PUBLIC_PROBE_LEASE_SECS)
         .await?
-        .ok_or_else(|| ApiError::provider_rate_limited(1))?;
+        .ok_or_else(|| ApiError::public_scm_request_in_progress(1))?;
     match reserve_host_api_request(pool, key, priority).await {
         Ok(None) => Ok(lease),
         Ok(Some(rejection)) => {
             release_host_lease(pool, lease).await?;
-            Err(ApiError::provider_rate_limited(retry_delay_until(
-                rejection.retry_at,
-            )?))
+            let retry_after_secs = retry_delay_until(rejection.retry_at)?;
+            Err(map_public_api_request_rejection(
+                rejection.reason,
+                retry_after_secs,
+            ))
         }
         Err(error) => {
             release_host_lease(pool, lease).await?;
@@ -1200,6 +1297,44 @@ fn rate_limit_key(
 fn retry_delay_until(retry_at: DateTime<Utc>) -> ApiResult<u64> {
     let milliseconds = (retry_at - Utc::now()).num_milliseconds().max(1);
     u64::try_from((milliseconds + 999) / 1000).map_err(ApiError::internal)
+}
+
+fn map_public_api_request_rejection(
+    reason: RateLimitRejectionReason,
+    retry_after_secs: u64,
+) -> ApiError {
+    match reason {
+        RateLimitRejectionReason::ProviderCooldown => {
+            ApiError::public_scm_provider_rate_limited(retry_after_secs)
+        }
+        RateLimitRejectionReason::LocalPacing | RateLimitRejectionReason::InteractiveReserve => {
+            ApiError::public_scm_local_pacing(retry_after_secs)
+        }
+        RateLimitRejectionReason::ConcurrentRequest => {
+            ApiError::public_scm_request_in_progress(retry_after_secs)
+        }
+        RateLimitRejectionReason::GitProviderRateLimited => {
+            ApiError::public_scm_git_rate_limited(retry_after_secs)
+        }
+    }
+}
+
+fn map_public_git_request_rejection(
+    reason: RateLimitRejectionReason,
+    retry_after_secs: u64,
+) -> ApiError {
+    match reason {
+        RateLimitRejectionReason::ProviderCooldown
+        | RateLimitRejectionReason::GitProviderRateLimited => {
+            ApiError::public_scm_git_rate_limited(retry_after_secs)
+        }
+        RateLimitRejectionReason::LocalPacing | RateLimitRejectionReason::InteractiveReserve => {
+            ApiError::public_scm_local_pacing(retry_after_secs)
+        }
+        RateLimitRejectionReason::ConcurrentRequest => {
+            ApiError::public_scm_request_in_progress(retry_after_secs)
+        }
+    }
 }
 
 fn map_public_repository_url_error(_: PublicRepositoryUrlError) -> ApiError {
@@ -1290,7 +1425,9 @@ pub async fn patch_public_scm_settings(
     cleanup_public_scm_secrets(&state.pool, org.id, &retired_secrets).await?;
 
     let settings = load_public_scm_settings(&state.pool, org.id).await?;
-    Ok(Json(PublicScmSettingsResponse::from(&settings)))
+    Ok(Json(
+        build_public_scm_settings_response(&state.pool, &settings).await?,
+    ))
 }
 
 async fn apply_public_scm_token_patch(
@@ -1439,9 +1576,9 @@ async fn verify_provider_token(
         }) => {
             let retry_at =
                 record_host_rate_limit(&state.pool, anonymous_key, status, &rate_limit).await?;
-            return Err(ApiError::provider_rate_limited(retry_delay_until(
-                retry_at,
-            )?));
+            return Err(ApiError::public_scm_provider_rate_limited(
+                retry_delay_until(retry_at)?,
+            ));
         }
         Err(error) => return Err(map_public_scm_api_error(error)),
     };
@@ -1459,7 +1596,11 @@ async fn verify_provider_token(
 fn map_public_scm_api_error(error: PublicScmApiError) -> ApiError {
     match error {
         PublicScmApiError::RateLimited { rate_limit, .. } => {
-            ApiError::provider_rate_limited(rate_limit_delay_secs(&rate_limit, Utc::now(), 1))
+            ApiError::public_scm_provider_rate_limited(rate_limit_delay_secs(
+                &rate_limit,
+                Utc::now(),
+                1,
+            ))
         }
         error @ (PublicScmApiError::InvalidCredentials
         | PublicScmApiError::PermissionDenied
@@ -1517,11 +1658,13 @@ impl std::fmt::Debug for UpdatePublicScmSettingsRequest {
 mod tests {
     use super::{
         apply_public_scm_settings_values, cache_is_fresh, create_public_project,
-        enqueue_public_import_scan, validate_settings_patch, ImportPublicRepositoryRequest,
+        enqueue_public_import_scan, map_public_api_request_rejection,
+        map_public_git_request_rejection, validate_settings_patch, ImportPublicRepositoryRequest,
         PublicRepositoryProbeCacheRow, PublicScmProbeResponse, PublicScmProvider,
         PublicScmSettingsRow, UpdatePublicScmSettingsRequest,
     };
     use crate::error::ApiResult;
+    use crate::integrations::rate_limit::RateLimitRejectionReason;
     use crate::integrations::RemoteGitReference;
     use axum::http::StatusCode;
     use chrono::{Duration, Utc};
@@ -1541,6 +1684,26 @@ mod tests {
         );
         assert!(validate_settings_patch(&request(json!({"max_active_scan_jobs": 5}))).is_err());
         assert!(validate_settings_patch(&request(json!({"github_token": "  "}))).is_err());
+    }
+
+    #[test]
+    fn public_scm_request_rejections_map_to_distinct_api_error_codes() {
+        assert_eq!(
+            map_public_api_request_rejection(RateLimitRejectionReason::LocalPacing, 5).code,
+            "public_scm_local_pacing"
+        );
+        assert_eq!(
+            map_public_api_request_rejection(RateLimitRejectionReason::ProviderCooldown, 5).code,
+            "public_scm_provider_rate_limited"
+        );
+        assert_eq!(
+            map_public_api_request_rejection(RateLimitRejectionReason::ConcurrentRequest, 5).code,
+            "public_scm_request_in_progress"
+        );
+        assert_eq!(
+            map_public_git_request_rejection(RateLimitRejectionReason::ProviderCooldown, 5).code,
+            "public_scm_git_rate_limited"
+        );
     }
 
     #[test]

@@ -30,9 +30,10 @@ use crate::integrations::public_scm::{
 };
 use crate::integrations::rate_limit::{
     record_host_rate_limit, record_host_success, release_host_lease, renew_host_lease,
-    reserve_host_api_request, reserve_host_request, try_acquire_host_lease, HostRateLimitKey,
-    HostRateLimitLease, RateLimitChannel, RateLimitHeaders, RateLimitRejectionReason,
-    RateLimitScope, RequestPriority, ScmRateLimitHost, PUBLIC_GIT_MIN_INTERVAL_SECS,
+    reserve_host_api_request, reserve_host_request_with_reason, try_acquire_host_lease,
+    HostRateLimitKey, HostRateLimitLease, RateLimitChannel, RateLimitHeaders,
+    RateLimitRejectionReason, RateLimitScope, RequestPriority, ScmRateLimitHost,
+    PUBLIC_GIT_MIN_INTERVAL_SECS,
 };
 use crate::net::{OutboundHttpClient, ProxyMode, SsrfPolicy};
 use crate::scanner::ScannerContext;
@@ -895,6 +896,22 @@ fn public_scm_rate_limit_reason(reason: RateLimitRejectionReason) -> &'static st
     }
 }
 
+fn public_scm_git_rate_limit_reason(reason: RateLimitRejectionReason) -> &'static str {
+    match reason {
+        RateLimitRejectionReason::ProviderCooldown
+        | RateLimitRejectionReason::GitProviderRateLimited => {
+            "public Git transport quota is temporarily exhausted"
+        }
+        RateLimitRejectionReason::LocalPacing => "public Git requests are locally paced",
+        RateLimitRejectionReason::InteractiveReserve => {
+            "public Git request budget is reserved for interactive work"
+        }
+        RateLimitRejectionReason::ConcurrentRequest => {
+            "another public Git fetch is currently in progress"
+        }
+    }
+}
+
 fn public_scm_api_rate_limit_key(
     provider: PublicScmProvider,
     scope: RateLimitScope,
@@ -1184,17 +1201,18 @@ async fn acquire_public_scm_git_slot(
             retry_at: Utc::now() + Duration::seconds(1),
             reason: "another public Git fetch is currently in progress".to_string(),
         })?;
-    match reserve_host_request(pool, key, PUBLIC_GIT_MIN_INTERVAL_SECS).await {
+    match reserve_host_request_with_reason(pool, key, PUBLIC_GIT_MIN_INTERVAL_SECS).await {
         Ok(None) => Ok(lease),
-        Ok(Some(retry_at)) => {
+        Ok(Some(rejection)) => {
             release_host_lease(pool, lease).await.map_err(|error| {
                 GitFetchError::Failed(format!(
-                    "public Git request must wait until {retry_at}, but lease release failed: {error}"
+                    "public Git request must wait until {}, but lease release failed: {error}",
+                    rejection.retry_at
                 ))
             })?;
             Err(GitFetchError::RateLimited {
-                retry_at,
-                reason: "public Git request budget is temporarily exhausted".to_string(),
+                retry_at: rejection.retry_at,
+                reason: public_scm_git_rate_limit_reason(rejection.reason).to_string(),
             })
         }
         Err(error) => {

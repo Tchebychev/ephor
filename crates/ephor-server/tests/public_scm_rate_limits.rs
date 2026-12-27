@@ -3,9 +3,9 @@ use ephor_server::integrations::rate_limit::{
     adaptive_api_request_policy, host_cooldown_until, is_rate_limited_response,
     list_host_rate_limits, parse_rate_limit_headers, parse_retry_after, rate_limit_delay_secs,
     record_host_rate_limit, record_host_success, release_host_lease, renew_host_lease,
-    reserve_host_api_request, reserve_host_request, try_acquire_host_lease, ApiRequestPolicy,
-    HostRateLimitKey, RateLimitChannel, RateLimitHeaders, RateLimitRejectionReason, RateLimitScope,
-    RequestPriority, ScmRateLimitHost,
+    reserve_host_api_request, reserve_host_request, reserve_host_request_with_reason,
+    try_acquire_host_lease, ApiRequestPolicy, HostRateLimitKey, RateLimitChannel, RateLimitHeaders,
+    RateLimitRejectionReason, RateLimitScope, RequestPriority, ScmRateLimitHost,
 };
 use ephor_server::test_harness::TestDb;
 use http::{HeaderMap, HeaderValue};
@@ -525,6 +525,54 @@ async fn adaptive_api_slots_are_shared_and_keep_anonymous_budget_for_interactive
         estimated_remaining,
         Some(9),
         "headers-less success preserves the decremented local budget estimate"
+    );
+
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn fixed_provider_slots_distinguish_local_pacing_from_provider_cooldown() {
+    let Some(db) = TestDb::with_migrations().await else {
+        return;
+    };
+    let pool = db.pool();
+    let key = HostRateLimitKey {
+        host: ScmRateLimitHost::GitHub,
+        scope: RateLimitScope::Anonymous,
+        channel: RateLimitChannel::Git,
+    };
+
+    assert!(reserve_host_request_with_reason(pool, key, 72)
+        .await
+        .expect("reserve initial Git request")
+        .is_none());
+    let local_rejection = reserve_host_request_with_reason(pool, key, 72)
+        .await
+        .expect("reserve concurrent Git request")
+        .expect("local pacing should reject a second request");
+    assert_eq!(
+        local_rejection.reason,
+        RateLimitRejectionReason::LocalPacing
+    );
+
+    record_host_rate_limit(
+        pool,
+        key,
+        429,
+        &RateLimitHeaders {
+            retry_after_secs: Some(60),
+            ..RateLimitHeaders::default()
+        },
+    )
+    .await
+    .expect("record a public Git provider rate limit");
+    let provider_rejection = reserve_host_request_with_reason(pool, key, 72)
+        .await
+        .expect("reserve during provider cooldown")
+        .expect("provider cooldown should reject the request");
+    assert_eq!(
+        provider_rejection.reason,
+        RateLimitRejectionReason::ProviderCooldown
     );
 
     db.cleanup().await;

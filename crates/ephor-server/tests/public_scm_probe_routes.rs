@@ -76,6 +76,66 @@ async fn seed_anonymous_provider_pacing(pool: &sqlx::PgPool) {
 }
 
 #[tokio::test]
+async fn public_probe_checks_api_budget_before_git_inventory_budget() {
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
+        bootstrap_admin_password: Some(ADMIN_PASSWORD.to_string()),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        return;
+    };
+    let client = Client::new();
+    let organization_id = server.default_organization().id;
+    let settings_url = format!(
+        "{}/api/v1/organizations/{organization_id}/integrations/public-scm",
+        server.base_url()
+    );
+    let (cookie, csrf_token) = login_admin(&client, server.base_url()).await;
+
+    sqlx::query(
+        "INSERT INTO outbound_host_rate_limits (
+            host, auth_scope, channel, next_request_at,
+            rate_limit_remaining, rate_limit_limit, rate_limit_reset_at,
+            consecutive_hits, last_status
+         )
+         VALUES
+            ('github.com', 'anonymous', 'api', now() + interval '60 seconds',
+             59, 60, now() + interval '1 hour', 0, 200),
+            ('github.com', 'anonymous', 'git', now() + interval '300 seconds',
+             NULL, NULL, NULL, 0, NULL)",
+    )
+    .execute(server.pool())
+    .await
+    .expect("seed distinct API and Git pacing deadlines");
+
+    let response = client
+        .post(format!("{settings_url}/probe"))
+        .header(COOKIE, cookie)
+        .header(ORIGIN, server.base_url())
+        .header("X-CSRF-Token", csrf_token)
+        .json(&json!({
+            "url": "https://github.com/torvalds/linux",
+            "force_refresh": true
+        }))
+        .send()
+        .await
+        .expect("public repository probe");
+
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let body: Value = response.json().await.expect("public probe error JSON");
+    assert_eq!(body["error"], "public_scm_local_pacing");
+    let retry_after_secs = body["retry_after_secs"].as_u64().expect("JSON retry delay");
+    assert!(
+        (45..=80).contains(&retry_after_secs),
+        "the API's 60-second slot should fail before Git's 300-second slot, got {retry_after_secs}s"
+    );
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn probe_returns_fresh_shared_cache_without_provider_requests() {
     let Some(server) = TestServer::spawn_with_options(TestServerOptions {
         bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),

@@ -274,6 +274,8 @@ use utoipa::OpenApi;
         crate::routes::github::ImportGitHubRepositoriesResponse,
         crate::routes::github::UpdateGitHubProjectLinkRequest,
         crate::routes::public_scm::PublicScmSettingsResponse,
+        crate::routes::public_scm::PublicScmQuotaStatus,
+        crate::routes::public_scm::PublicScmQuotaChannel,
         crate::routes::public_scm::UpdatePublicScmSettingsRequest,
         crate::routes::public_scm::PublicScmProbeRequest,
         crate::routes::public_scm::PublicScmProbeResponse,

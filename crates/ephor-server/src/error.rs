@@ -41,6 +41,9 @@ pub struct ApiErrorBody {
     pub error: String,
     /// Human-readable error message (never exposes secrets or internal SQL details).
     pub message: String,
+    /// Retry delay in seconds for rate-limited requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
 }
 
 /// Structured HTTP API error converted into a JSON response.
@@ -162,6 +165,55 @@ impl ApiError {
         }
     }
 
+    /// Returns `429 Too Many Requests` because Ephor's local provider pacing delayed a request.
+    pub fn public_scm_local_pacing(retry_after_secs: u64) -> Self {
+        Self::public_scm_rate_limited(
+            "public_scm_local_pacing",
+            "public SCM request is delayed by Ephor's local pacing policy",
+            retry_after_secs,
+        )
+    }
+
+    /// Returns `429 Too Many Requests` because another request holds the provider lease.
+    pub fn public_scm_request_in_progress(retry_after_secs: u64) -> Self {
+        Self::public_scm_rate_limited(
+            "public_scm_request_in_progress",
+            "another public SCM request is currently in progress",
+            retry_after_secs,
+        )
+    }
+
+    /// Returns `429 Too Many Requests` after a provider API rate-limit response.
+    pub fn public_scm_provider_rate_limited(retry_after_secs: u64) -> Self {
+        Self::public_scm_rate_limited(
+            "public_scm_provider_rate_limited",
+            "public SCM provider rate-limited this API request",
+            retry_after_secs,
+        )
+    }
+
+    /// Returns `429 Too Many Requests` after a public Git transport rate-limit response.
+    pub fn public_scm_git_rate_limited(retry_after_secs: u64) -> Self {
+        Self::public_scm_rate_limited(
+            "public_scm_git_rate_limited",
+            "public Git transport rate-limited this request",
+            retry_after_secs,
+        )
+    }
+
+    fn public_scm_rate_limited(
+        code: &'static str,
+        message: &'static str,
+        retry_after_secs: u64,
+    ) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code,
+            message: message.to_string(),
+            retry_after_secs: Some(retry_after_secs.max(1)),
+        }
+    }
+
     /// Returns `500 Internal Server Error` without leaking internal details.
     pub fn internal(err: impl std::fmt::Display) -> Self {
         tracing::error!(error = %err, "internal server error");
@@ -225,6 +277,7 @@ impl IntoResponse for ApiError {
             Json(ApiErrorBody {
                 error: self.code.to_string(),
                 message: self.message,
+                retry_after_secs: self.retry_after_secs,
             }),
         )
             .into_response();
@@ -241,3 +294,48 @@ impl IntoResponse for ApiError {
 
 /// Convenience result alias for HTTP route handlers.
 pub type ApiResult<T> = Result<T, ApiError>;
+
+#[cfg(test)]
+mod tests {
+    use super::ApiError;
+    use axum::body::to_bytes;
+    use axum::http::header::RETRY_AFTER;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    #[tokio::test]
+    async fn public_scm_throttle_errors_have_distinct_codes_and_retry_json() {
+        let cases = [
+            (
+                ApiError::public_scm_local_pacing(12),
+                "public_scm_local_pacing",
+            ),
+            (
+                ApiError::public_scm_request_in_progress(12),
+                "public_scm_request_in_progress",
+            ),
+            (
+                ApiError::public_scm_provider_rate_limited(12),
+                "public_scm_provider_rate_limited",
+            ),
+            (
+                ApiError::public_scm_git_rate_limited(12),
+                "public_scm_git_rate_limited",
+            ),
+        ];
+
+        for (error, expected_code) in cases {
+            let response = error.into_response();
+            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(response.headers().get(RETRY_AFTER).unwrap(), "12");
+
+            let body = to_bytes(response.into_body(), 1024)
+                .await
+                .expect("read rate-limit error body");
+            let body: serde_json::Value =
+                serde_json::from_slice(&body).expect("decode rate-limit error JSON");
+            assert_eq!(body["error"], expected_code);
+            assert_eq!(body["retry_after_secs"], 12);
+        }
+    }
+}

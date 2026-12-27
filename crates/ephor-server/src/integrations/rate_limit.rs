@@ -180,6 +180,8 @@ pub struct HostRateLimitState {
     pub rate_limit_limit: Option<i64>,
     /// Provider window reset time.
     pub rate_limit_reset_at: Option<DateTime<Utc>>,
+    /// Next request slot reserved by Ephor's local pacing.
+    pub next_request_at: Option<DateTime<Utc>>,
     /// Consecutive rate-limit responses.
     pub consecutive_hits: i32,
     /// Last observed HTTP status.
@@ -448,9 +450,18 @@ pub async fn reserve_host_request(
     key: HostRateLimitKey,
     min_interval_secs: u64,
 ) -> ServerResult<Option<DateTime<Utc>>> {
-    reserve_host_request_slot(pool, key, Some(min_interval_secs), None)
+    reserve_host_request_with_reason(pool, key, min_interval_secs)
         .await
         .map(|rejection| rejection.map(|rejection| rejection.retry_at))
+}
+
+/// Reserves a fixed-interval provider request slot and preserves its rejection reason.
+pub async fn reserve_host_request_with_reason(
+    pool: &PgPool,
+    key: HostRateLimitKey,
+    min_interval_secs: u64,
+) -> ServerResult<Option<RateLimitRejection>> {
+    reserve_host_request_slot(pool, key, Some(min_interval_secs), None).await
 }
 
 /// Reserves an API request slot using the persisted provider budget and request priority.
@@ -840,7 +851,7 @@ pub async fn list_host_rate_limits(pool: &PgPool) -> ServerResult<Vec<HostRateLi
     Ok(sqlx::query_as(
         "SELECT host, auth_scope, channel, cooldown_until,
                 rate_limit_remaining, rate_limit_limit, rate_limit_reset_at,
-                consecutive_hits, last_status, last_error_code, updated_at
+                next_request_at, consecutive_hits, last_status, last_error_code, updated_at
          FROM outbound_host_rate_limits
          ORDER BY host, auth_scope, channel",
     )
