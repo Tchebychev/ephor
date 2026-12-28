@@ -98,7 +98,7 @@ export function OrganizationScanScheduleForm({
         </div>
 
         <div className="cc-project-editor-fields">
-          <label className="cc-wizard-field">
+          <label className="cc-wizard-field" style={{ fontSize: 12 }}>
             <span>Expression cron (5 champs POSIX, intervalle ≥ 1 h)</span>
             <input
               className="cc-input font-mono"
@@ -106,15 +106,17 @@ export function OrganizationScanScheduleForm({
               value={cronExpr}
               onChange={(event) => onCronChange(event.currentTarget.value)}
               required
+              style={{ fontSize: 12 }}
             />
           </label>
-          <label className="cc-wizard-field">
+          <label className="cc-wizard-field" style={{ fontSize: 12 }}>
             <span>Fuseau horaire</span>
             <select
               className="cc-input"
               data-testid="organization-scan-schedule-timezone"
               value={timezone}
               onChange={(event) => onTimezoneChange(event.currentTarget.value)}
+              style={{ fontSize: 12 }}
             >
               {TIMEZONES.map((zone) => (
                 <option value={zone} key={zone}>

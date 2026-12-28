@@ -135,7 +135,10 @@ export function OrganizationScanSchedulesTab({ me, organization }: AdminTabProps
   }
 
   return (
-    <div data-testid="organization-scan-schedules-tab" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+    <div
+      data-testid="organization-scan-schedules-tab"
+      style={{ display: "flex", flexDirection: "column", gap: 14, fontSize: 12 }}
+    >
       {(projectsQuery.isError || schedulesQuery.isError) && (
         <p role="alert">
           {projectsQuery.isError

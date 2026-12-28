@@ -62,9 +62,21 @@ test("Admin configures cron ScanJobs for all or selected organization projects",
   await page.getByTestId("login-password-input").fill(server.adminPassword);
   await page.getByTestId("login-submit-btn").click();
   await expect(page.getByTestId("admin-page")).toBeVisible();
-  await expect(page.getByTestId("organization-scan-schedules-tab")).toBeVisible();
-  await page.setViewportSize({ width: 320, height: 800 });
   const scheduleTab = page.getByTestId("organization-scan-schedules-tab");
+  await expect(scheduleTab).toBeVisible();
+  const typography = await scheduleTab.evaluate((element) => ({
+    base: getComputedStyle(element).fontSize,
+    fieldLabels: Array.from(element.querySelectorAll(".cc-wizard-field"), (field) =>
+      getComputedStyle(field).fontSize,
+    ),
+    fieldInputs: Array.from(element.querySelectorAll(".cc-wizard-field .cc-input"), (input) =>
+      getComputedStyle(input).fontSize,
+    ),
+  }));
+  expect(typography.base).toBe("12px");
+  expect(typography.fieldLabels).toEqual(["12px", "12px"]);
+  expect(typography.fieldInputs).toEqual(["12px", "12px"]);
+  await page.setViewportSize({ width: 320, height: 800 });
   expect(
     await scheduleTab.evaluate((element) => element.scrollWidth <= element.clientWidth),
   ).toBe(true);
