@@ -18,6 +18,7 @@ use crate::db::Organization;
 use crate::error::{ApiError, ApiResult, ServerResult};
 use crate::git_refs::{GitRefKind, GitReference};
 use crate::ingestion::correlator::count_blocking_alerts_in_scope;
+use crate::ingestion::redaction::is_already_redacted;
 use crate::ingestion::{
     effective_bucket, EffectiveAlertBucket, PresenceState, QualityGateStatus, TriageDecisionKind,
 };
@@ -413,7 +414,7 @@ pub struct AlertDetailResponse {
     /// Optional SCM provider associated with the owning project (`github` or `gitlab`).
     #[serde(default)]
     pub scm_provider: Option<String>,
-    /// Optional direct permalink to the finding's file and line range in the linked SCM repository.
+    /// Optional link to the finding's file or its history in the linked SCM repository.
     #[serde(default)]
     pub scm_file_url: Option<String>,
     /// Structured finding metadata (CVE, CWE, package, etc.).
@@ -898,7 +899,7 @@ fn gitlab_web_base(base_url: &str) -> Option<String> {
 
 fn is_git_commit_sha(raw: &str) -> bool {
     let trimmed = raw.trim();
-    (7..=40).contains(&trimmed.len()) && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+    (7..=64).contains(&trimmed.len()) && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn encode_url_path_segment(segment: &str) -> String {
@@ -960,6 +961,7 @@ fn join_repo_file_path(subpath: Option<&str>, file_path: &str) -> Option<String>
 struct ScmFindingContext<'a> {
     pillar: AlertPillar,
     metadata: &'a Value,
+    ref_kind: Option<GitRefKind>,
 }
 
 fn resolve_scm_file_link(
@@ -1004,6 +1006,8 @@ fn resolve_scm_file_link(
     } else {
         None
     };
+    let finding_commit_was_redacted = finding_commit
+        .is_some_and(|commit| is_already_redacted(commit) || commit.contains("REDACTED"));
     let raw_ref = finding_commit
         .map(str::trim)
         .filter(|commit| is_git_commit_sha(commit))
@@ -1014,14 +1018,47 @@ fn resolve_scm_file_link(
                 .filter(|branch| !branch.is_empty())
         })
         .unwrap_or(link.default_branch.trim());
-    let Some(encoded_ref) = encode_slash_delimited(raw_ref) else {
-        return (Some(provider.to_string()), None);
-    };
-
     let Some(encoded_file) = join_repo_file_path(link.subpath.as_deref(), file_path) else {
         return (Some(provider.to_string()), None);
     };
 
+    if finding_commit_was_redacted {
+        // Never restore a scrubbed SHA; browse the file's history on the tracked ref instead.
+        let tracked_ref = tracked_branch_name
+            .map(str::trim)
+            .filter(|branch| !branch.is_empty());
+        let (history_ref, ref_type) = match tracked_ref {
+            Some(reference) => {
+                if finding.ref_kind == Some(GitRefKind::Tag) {
+                    (
+                        reference.strip_prefix("refs/tags/").unwrap_or(reference),
+                        "tags",
+                    )
+                } else {
+                    (
+                        reference.strip_prefix("refs/heads/").unwrap_or(reference),
+                        "heads",
+                    )
+                }
+            }
+            None => (link.default_branch.trim(), "heads"),
+        };
+        let Some(encoded_history_ref) = encode_slash_delimited(history_ref) else {
+            return (Some(provider.to_string()), None);
+        };
+        let history_url = if provider == "gitlab" {
+            format!(
+                "{web_base}/{encoded_repo}/-/commits/{encoded_history_ref}/{encoded_file}?ref_type={ref_type}"
+            )
+        } else {
+            format!("{web_base}/{encoded_repo}/commits/{encoded_history_ref}/{encoded_file}")
+        };
+        return (Some(provider.to_string()), Some(history_url));
+    }
+
+    let Some(encoded_ref) = encode_slash_delimited(raw_ref) else {
+        return (Some(provider.to_string()), None);
+    };
     let line_anchor = if start_line > 0 {
         let valid_end = end_line.filter(|&e| e > start_line);
         match (provider, valid_end) {
@@ -1647,6 +1684,7 @@ impl AlertJoinedRow {
                 ScmFindingContext {
                     pillar: meta.pillar,
                     metadata: &self.metadata_json,
+                    ref_kind: self.ref_kind,
                 },
             )
         });
@@ -2571,7 +2609,11 @@ mod scm_link_tests {
     }
 
     fn scm_finding(pillar: AlertPillar, metadata: &Value) -> ScmFindingContext<'_> {
-        ScmFindingContext { pillar, metadata }
+        ScmFindingContext {
+            pillar,
+            metadata,
+            ref_kind: None,
+        }
     }
 
     #[test]
@@ -2684,6 +2726,30 @@ mod scm_link_tests {
     }
 
     #[test]
+    fn historical_finding_permalink_accepts_sha256_git_commits() {
+        let mut gl = base_link();
+        gl.gl_path_with_namespace = Some("acme/website".to_string());
+        gl.gl_base_url = Some("https://gitlab.com".to_string());
+        let finding_commit = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let metadata = serde_json::json!({ "commit": finding_commit });
+
+        let (_, url) = resolve_scm_file_link(
+            &gl,
+            "gitlab-ci/certs/domain.key",
+            1,
+            None,
+            "a4a2680d5913be629267179d3d3e7c6cced809b6",
+            Some("production"),
+            scm_finding(AlertPillar::Secrets, &metadata),
+        );
+
+        let expected = format!(
+            "https://gitlab.com/acme/website/-/blob/{finding_commit}/gitlab-ci/certs/domain.key#L1"
+        );
+        assert_eq!(url.as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
     fn invalid_finding_commit_falls_back_to_last_seen_commit() {
         let mut gl = base_link();
         gl.gl_path_with_namespace = Some("acme/website".to_string());
@@ -2704,6 +2770,87 @@ mod scm_link_tests {
             url.as_deref(),
             Some(
                 "https://gitlab.com/acme/website/-/blob/1111111111111111111111111111111111111111/backend/.env#L57"
+            )
+        );
+    }
+
+    #[test]
+    fn redacted_finding_commit_links_to_gitlab_file_history() {
+        let mut gl = base_link();
+        gl.gl_path_with_namespace = Some("hartemis-corp/website".to_string());
+        gl.gl_base_url = Some("https://gitlab.com".to_string());
+
+        for finding_commit in ["[REDACTED]", "a4a2***REDACTED***d3e"] {
+            let metadata = serde_json::json!({ "commit": finding_commit });
+            let (_, url) = resolve_scm_file_link(
+                &gl,
+                "gitlab-ci/certs/domain.key",
+                1,
+                None,
+                "a4a2680d5913be629267179d3d3e7c6cced809b6",
+                Some("production"),
+                scm_finding(AlertPillar::Secrets, &metadata),
+            );
+
+            assert_eq!(
+                url.as_deref(),
+                Some(
+                    "https://gitlab.com/hartemis-corp/website/-/commits/production/gitlab-ci/certs/domain.key?ref_type=heads"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn redacted_finding_commit_uses_tag_history_when_alert_is_on_a_tag() {
+        let mut gl = base_link();
+        gl.gl_path_with_namespace = Some("acme/website".to_string());
+        gl.gl_base_url = Some("https://gitlab.com".to_string());
+        let metadata = serde_json::json!({ "commit": "[REDACTED]" });
+
+        let (_, url) = resolve_scm_file_link(
+            &gl,
+            "gitlab-ci/certs/domain.key",
+            1,
+            None,
+            "a4a2680d5913be629267179d3d3e7c6cced809b6",
+            Some("refs/tags/v1.2.3"),
+            ScmFindingContext {
+                pillar: AlertPillar::Secrets,
+                metadata: &metadata,
+                ref_kind: Some(GitRefKind::Tag),
+            },
+        );
+
+        assert_eq!(
+            url.as_deref(),
+            Some(
+                "https://gitlab.com/acme/website/-/commits/v1.2.3/gitlab-ci/certs/domain.key?ref_type=tags"
+            )
+        );
+    }
+
+    #[test]
+    fn redacted_finding_commit_links_to_github_file_history() {
+        let mut gh = base_link();
+        gh.gh_repo_full_name = Some("hartemis-corp/website".to_string());
+        gh.gh_api_base_url = Some("https://api.github.com".to_string());
+        let metadata = serde_json::json!({ "commit": "[REDACTED]" });
+
+        let (_, url) = resolve_scm_file_link(
+            &gh,
+            "gitlab-ci/certs/domain.key",
+            1,
+            None,
+            "a4a2680d5913be629267179d3d3e7c6cced809b6",
+            Some("production"),
+            scm_finding(AlertPillar::Secrets, &metadata),
+        );
+
+        assert_eq!(
+            url.as_deref(),
+            Some(
+                "https://github.com/hartemis-corp/website/commits/production/gitlab-ci/certs/domain.key"
             )
         );
     }
