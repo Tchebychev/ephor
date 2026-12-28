@@ -709,7 +709,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Imports a public repository after a fresh anonymous Git and provider identity check. */
+        /** Imports a public repository and queues its initial scan after a fresh identity check. */
         post: operations["import_public_repository"];
         delete?: never;
         options?: never;
@@ -1041,23 +1041,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/organizations/{org}/registries/resolution": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /** Turns registry resolution of server `ScanJob`s on or off (`Admin` only). */
-        put: operations["update_resolution"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/organizations/{org}/registries/{id}": {
         parameters: {
             query?: never;
@@ -1111,6 +1094,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{org}/scan-jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists queued and running organization ScanJobs (`SecurityLead+`) visible through project RBAC. */
+        get: operations["list_organization_scan_jobs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/scan-schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists organization cron schedules that the caller can manage (`SecurityLead+`). */
+        get: operations["list_organization_scan_schedules"];
+        put?: never;
+        /** Creates one organization cron and its per-project worker schedules. */
+        post: operations["create_organization_scan_schedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{org}/scan-schedules/preview": {
         parameters: {
             query?: never;
@@ -1126,6 +1144,24 @@ export interface paths {
          */
         post: operations["preview_scan_schedule"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/scan-schedules/{schedule_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Replaces an organization cron and its selected project set (`SecurityLead+`). */
+        put: operations["update_organization_scan_schedule"];
+        post?: never;
+        /** Deletes an organization cron and all of its per-project worker schedules. */
+        delete: operations["delete_organization_scan_schedule"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2885,16 +2921,8 @@ export interface components {
             /** @description `ScanJob` UUIDs enqueued when `trigger_initial_scan = true` and `server_scan_enabled = true`. */
             scan_job_ids?: string[];
         };
-        /** @description Request to import a public repository as a new project after a fresh identity probe. */
+        /** @description Request to import a public repository and queue its initial server scan. */
         ImportPublicRepositoryRequest: {
-            /** @description Optional project display name (defaults to the repository's final path component). */
-            name?: string | null;
-            /** @description Optional project slug (defaults to the repository's final path component). */
-            slug?: string | null;
-            /** @description Optional monorepo subpath. */
-            subpath?: string | null;
-            /** @description Queue an initial server `ScanJob` on the default branch after import. */
-            trigger_initial_scan?: boolean;
             /** @description Canonical repository URL on `github.com` or `gitlab.com`. */
             url: string;
         };
@@ -2908,7 +2936,7 @@ export interface components {
             provider: components["schemas"]["PublicScmProvider"];
             /** @description Canonical provider repository path. */
             repo_full_name: string;
-            /** @description `ScanJob` UUIDs enqueued when `trigger_initial_scan = true`. */
+            /** @description UUID of the mandatory initial `ScanJob`. */
             scan_job_ids?: string[];
         };
         /** @description Details of one imported GitLab project. */
@@ -3181,6 +3209,19 @@ export interface components {
              */
             updated_at: string;
         };
+        OrganizationActiveScanJobResponse: {
+            job: components["schemas"]["ScanJobResponse"];
+            project_name: string;
+            project_slug: string;
+        };
+        OrganizationActiveScanJobsResponse: {
+            has_more: boolean;
+            items: components["schemas"]["OrganizationActiveScanJobResponse"][];
+            /** Format: int64 */
+            limit: number;
+            /** Format: int64 */
+            offset: number;
+        };
         /** @description Organization member entry returned by `GET /api/v1/organizations/{org}/members`. */
         OrganizationMemberResponse: {
             /**
@@ -3213,6 +3254,48 @@ export interface components {
             organization_slug: string;
             /** @description Granted `Organization`-level RBAC role. */
             role: components["schemas"]["RbacRole"];
+        };
+        /** @description One organization-level cron applied to all current projects or an explicit project subset. */
+        OrganizationScanScheduleRequest: {
+            /** @description Apply to all projects that currently belong to the organization. */
+            all_projects: boolean;
+            /** @description 5-field POSIX cron expression (`minute hour dom month dow`, interval >= 1 hour). */
+            cron_expr: string;
+            /** @description Whether this schedule is active. */
+            enabled: boolean;
+            /** @description Optional pillar subset; defaults to all three pillars. */
+            pillars?: string[] | null;
+            /** @description Project UUIDs used when `all_projects` is false. */
+            project_ids?: string[];
+            ref_kind?: components["schemas"]["GitRefKind"] | null;
+            /** @description Optional short reference name; omit to follow each project's default branch. */
+            ref_name?: string | null;
+            /** @description Optional IANA timezone identifier (defaults to `"UTC"`). */
+            timezone?: string | null;
+        };
+        /** @description Public API representation of an organization-level cron. */
+        OrganizationScanScheduleResponse: {
+            all_projects: boolean;
+            /** Format: date-time */
+            created_at: string;
+            cron_expr: string;
+            enabled: boolean;
+            git_ref?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            last_run_at?: string | null;
+            /** Format: date-time */
+            next_run_at?: string | null;
+            /** Format: uuid */
+            organization_id: string;
+            pillars: string[];
+            project_ids: string[];
+            ref_kind: components["schemas"]["GitRefKind"];
+            ref_short_name?: string | null;
+            timezone: string;
+            /** Format: date-time */
+            updated_at: string;
         };
         /** @description Non-secret metadata for a configured outbound webhook endpoint. */
         OutboundWebhookResponse: {
@@ -3566,8 +3649,6 @@ export interface components {
         };
         RegistriesResponse: {
             registries: components["schemas"]["RegistryResponse"][];
-            /** @description Server `ScanJob`s only query these registries when enabled. */
-            resolution_enabled: boolean;
         };
         /**
          * @description Registry protocol: Maven repository layout or `GOPROXY`.
@@ -4385,9 +4466,6 @@ export interface components {
             password?: string | null;
             url: string;
             username?: string | null;
-        };
-        UpdateResolutionRequest: {
-            enabled: boolean;
         };
         /** @description Request body for `PUT /api/v1/organizations/{org}/retention`. */
         UpdateRetentionPolicyRequest: {
@@ -7079,7 +7157,7 @@ export interface operations {
                     "application/json": components["schemas"]["ImportPublicRepositoryResponse"];
                 };
             };
-            /** @description Invalid URL, slug, name, or subpath */
+            /** @description Invalid repository URL or generated project name */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8481,7 +8559,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Registries and resolution switch */
+            /** @description Configured package registries */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -8582,60 +8660,6 @@ export interface operations {
             };
             /** @description AEAD encryption keyring is not configured */
             503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiErrorBody"];
-                };
-            };
-        };
-    };
-    update_resolution: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Organization slug or UUID */
-                org: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdateResolutionRequest"];
-            };
-        };
-        responses: {
-            /** @description Resolution updated */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RegistriesResponse"];
-                };
-            };
-            /** @description Authentication required */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiErrorBody"];
-                };
-            };
-            /** @description Requires organization Admin role or CSRF failure */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiErrorBody"];
-                };
-            };
-            /** @description Organization not found */
-            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8943,6 +8967,147 @@ export interface operations {
             };
         };
     };
+    list_organization_scan_jobs: {
+        parameters: {
+            query?: {
+                /** @description Page size (`1..=200`, default `50`). */
+                limit?: number;
+                /** @description Page offset (`>= 0`, default `0`). */
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active organization ScanJobs the caller may view */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationActiveScanJobsResponse"];
+                };
+            };
+            /** @description Requires SecurityLead+ role in the organization or on a project */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    list_organization_scan_schedules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Organization cron schedules visible through RBAC */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationScanScheduleResponse"][];
+                };
+            };
+            /** @description Requires SecurityLead+ role in the organization or on a project */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    create_organization_scan_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrganizationScanScheduleRequest"];
+            };
+        };
+        responses: {
+            /** @description Organization scan schedule created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationScanScheduleResponse"];
+                };
+            };
+            /** @description Invalid cron, timezone, reference, or project scope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires SecurityLead+ role on the organization or selected projects */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
     preview_scan_schedule: {
         parameters: {
             query?: never;
@@ -8979,6 +9144,103 @@ export interface operations {
             };
             /** @description Requires SecurityLead+ role */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    update_organization_scan_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Organization scan schedule UUID */
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrganizationScanScheduleRequest"];
+            };
+        };
+        responses: {
+            /** @description Organization scan schedule updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationScanScheduleResponse"];
+                };
+            };
+            /** @description Invalid cron, timezone, reference, or project scope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires SecurityLead+ role on the organization or every scheduled project */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or schedule not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    delete_organization_scan_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Organization scan schedule UUID */
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Organization scan schedule deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires SecurityLead+ role on the organization or every scheduled project */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or schedule not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

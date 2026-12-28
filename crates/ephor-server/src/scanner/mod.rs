@@ -728,6 +728,70 @@ pub async fn create_or_deduplicate_scan_job(
     }
 }
 
+/// Adds the mandatory initial public-repository scan to the import transaction.
+pub async fn enqueue_public_import_scan_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    organization_id: Uuid,
+    project_id: Uuid,
+    default_branch: &str,
+    max_active_scan_jobs: i16,
+    requested_by: Uuid,
+) -> ApiResult<Uuid> {
+    let target_ref = GitReference::new(GitRefKind::Branch, default_branch.trim())?;
+    if let Some(existing) = check_public_scan_job_limit(
+        tx,
+        organization_id,
+        project_id,
+        target_ref.kind,
+        target_ref.name,
+        max_active_scan_jobs,
+    )
+    .await?
+    {
+        return Ok(existing.id);
+    }
+
+    let pillars: Vec<String> = Pillar::all()
+        .iter()
+        .map(|pillar| pillar.as_str().to_string())
+        .collect();
+    let scan_job_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO scan_jobs (
+            organization_id, project_id, trigger_kind, ref_kind, ref_short_name,
+            requested_pillars, requested_by
+         )
+         VALUES ($1, $2, 'import', $3, $4, $5, $6)
+         RETURNING id",
+    )
+    .bind(organization_id)
+    .bind(project_id)
+    .bind(target_ref.kind)
+    .bind(target_ref.name)
+    .bind(pillars)
+    .bind(requested_by)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    logs::append_scan_job_log_tx(
+        tx,
+        scan_job_id,
+        logs::ScanJobLogLevel::Info,
+        "Analyse serveur ajoutée à la file.",
+    )
+    .await?;
+    enqueue_job_in_queue_tx(
+        tx,
+        JOB_QUEUE_SCANNER,
+        JOB_TYPE_EXECUTE_SCAN_JOB,
+        json!({ "scan_job_id": scan_job_id }),
+        EXECUTE_SCAN_JOB_MAX_ATTEMPTS,
+    )
+    .await
+    .map_err(|err| ApiError::internal(format!("failed to enqueue scanner job: {err}")))?;
+
+    Ok(scan_job_id)
+}
+
 /// Fetches a single `ScanJobRow` scoped to `project_id`.
 pub async fn find_scan_job(pool: &PgPool, project_id: Uuid, job_id: Uuid) -> ApiResult<ScanJobRow> {
     let row: Option<ScanJobRow> = sqlx::query_as(
@@ -770,6 +834,65 @@ pub async fn list_project_scan_jobs(
     .await?;
 
     Ok(rows)
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct OrganizationScanJobRow {
+    #[sqlx(flatten)]
+    pub job: ScanJobRow,
+    pub project_slug: String,
+    pub project_name: String,
+}
+
+/// Lists active organization `ScanJobs` while restricting rows to projects visible to the caller.
+pub async fn list_organization_active_scan_jobs(
+    pool: &PgPool,
+    organization_id: Uuid,
+    user_id: Uuid,
+    limit: i64,
+    offset: i64,
+) -> ApiResult<(Vec<OrganizationScanJobRow>, bool)> {
+    let limit = limit.clamp(1, 200);
+    let page_size = usize::try_from(limit)
+        .map_err(|_| ApiError::internal("invalid organization ScanJob page size"))?;
+    let mut rows: Vec<OrganizationScanJobRow> = sqlx::query_as(
+        "SELECT j.id, j.organization_id, j.project_id, j.schedule_id, j.trigger_kind,
+                j.ref_kind, j.ref_short_name, j.requested_pillars, j.status, j.requested_by,
+                j.resolved_commit_sha, j.scan_run_id, j.cancel_requested_at, j.error_message,
+                j.started_at, j.finished_at, j.created_at, j.updated_at,
+                p.slug AS project_slug, p.name AS project_name
+         FROM scan_jobs j
+         JOIN projects p ON p.id = j.project_id
+         WHERE j.organization_id = $1
+           AND j.status IN ('queued', 'running')
+           AND (
+               EXISTS (
+                   SELECT 1 FROM organization_members om
+                   WHERE om.organization_id = p.organization_id AND om.user_id = $2
+               )
+               OR EXISTS (
+                   SELECT 1 FROM project_members pm
+                   WHERE pm.project_id = p.id AND pm.user_id = $2
+               )
+               OR EXISTS (
+                   SELECT 1
+                   FROM team_project_roles tpr
+                   JOIN team_members tm ON tm.team_id = tpr.team_id
+                   WHERE tpr.project_id = p.id AND tm.user_id = $2
+               )
+           )
+         ORDER BY CASE j.status WHEN 'running' THEN 0 ELSE 1 END, j.created_at DESC
+         LIMIT $3 OFFSET $4",
+    )
+    .bind(organization_id)
+    .bind(user_id)
+    .bind(limit + 1)
+    .bind(offset.max(0))
+    .fetch_all(pool)
+    .await?;
+    let has_more = rows.len() > page_size;
+    rows.truncate(page_size);
+    Ok((rows, has_more))
 }
 
 /// Cancels a `Queued` or `Running` `ScanJob` scoped to `project_id`.

@@ -502,3 +502,56 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await expect(manualJobRow).toContainText("sast, secrets");
   await page.unroute(scanJobsListRoute);
 });
+
+test("Admin sees active ScanJobs across the selected organization", async ({ page }) => {
+  const jobsUrl = `/api/v1/organizations/${encodeURIComponent(server.orgSlug)}/scan-jobs`;
+  await page.route(`**${jobsUrl}?*`, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        items: [
+          {
+            job: {
+              id: "c37a6888-608f-47b6-a93d-e342e3aa623d",
+              organization_id: "a0b7b188-ec9b-42da-a00d-c06f944bf05a",
+              project_id: "b0b7b188-ec9b-42da-a00d-c06f944bf05b",
+              schedule_id: null,
+              trigger_kind: "manual",
+              ref_kind: "branch",
+              ref_short_name: "main",
+              git_ref: "refs/heads/main",
+              requested_pillars: ["sast", "sca", "secrets"],
+              status: "running",
+              requested_by: null,
+              resolved_commit_sha: null,
+              scan_run_id: null,
+              cancel_requested_at: null,
+              error_message: null,
+              started_at: new Date().toISOString(),
+              finished_at: null,
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+            },
+            project_slug: server.projectSlug,
+            project_name: "Payments API",
+          },
+        ],
+        limit: 100,
+        offset: 0,
+        has_more: false,
+      }),
+    }),
+  );
+
+  await login(page, "/", server.adminEmail, server.adminPassword);
+  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await expect(page.getByTestId("scope-org-scan-jobs-btn")).toBeVisible();
+  await page.getByTestId("scope-org-scan-jobs-btn").click();
+
+  await expect(page.getByTestId("organization-scan-jobs-page")).toBeVisible();
+  await expect(page.getByTestId(`org-scan-job-${server.projectSlug}`)).toContainText(
+    "Payments API",
+  );
+  await expect(page.getByTestId(`org-scan-job-${server.projectSlug}`)).toContainText("En cours");
+});

@@ -33,8 +33,9 @@ Extend **ephor Server** into a **hybrid opt-in model** while keeping Push CI as 
    - Feed completed **ScanJob** outputs as standard `full` **ScanRun**s into the existing alert correlation, Security Gate, and outbound webhook pipeline (without publishing SCM Commit Statuses or Check Runs by default on branch scans).
 
 6. **V1 Triggers, scheduling, RBAC & operational guardrails**:
-   - Support manual **ScanJob**s (including optional post-import initial scan when `server_scan_enabled = true`) and **ScanSchedule**s expressed as 5-field POSIX cron with configurable IANA timezone (`UTC` default), minimum 1-hour interval floor, jitter, and re-execution even when the commit SHA has not changed.
-   - Enforce RBAC (`Viewer+` read, `Developer+` trigger/cancel manual **ScanJob**, `SecurityLead+` manage **ScanSchedule**, `Admin` toggle integration opt-in), at most one active (`Queued`/`Running`) **ScanJob** per `(Project, TrackedReference)`, cancellation for `Queued`/`Running` jobs, lease heartbeats, and configurable quotas (default: concurrency `2`, timeout `15 min`, workspace cap `2 GiB`).
+   - Support manual **ScanJob**s, optional post-import scans for private GitHub/GitLab imports, and mandatory initial scans for public-repository imports. Support project-level **ScanSchedule**s and organization-level cron groups expressed as 5-field POSIX cron with configurable IANA timezone (`UTC` default), minimum 1-hour interval floor, jitter, and re-execution even when the commit SHA has not changed.
+   - Organization cron groups materialize one existing worker schedule per target project, preserving the scheduler's HA and jitter behavior. `All projects` is a snapshot of the projects present when the group is created; newly created projects require updating the group.
+   - Enforce RBAC (`Viewer+` read, `Developer+` trigger/cancel manual **ScanJob**, `SecurityLead+` manage schedules on authorized projects, organization-wide scope requires organization `SecurityLead+`, `Admin` toggle private integration opt-in), at most one active (`Queued`/`Running`) **ScanJob** per `(Project, TrackedReference)`, cancellation for `Queued`/`Running` jobs, lease heartbeats, and configurable quotas (default: concurrency `2`, timeout `15 min`, workspace cap `2 GiB`).
 
 ## Considered Options
 

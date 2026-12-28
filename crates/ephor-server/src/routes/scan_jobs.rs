@@ -3,7 +3,7 @@
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
@@ -13,11 +13,12 @@ use crate::db;
 use crate::error::{ApiError, ApiErrorBody, ApiResult};
 use crate::git_refs::{GitRefKind, GitReference};
 use crate::middleware::SessionUser;
-use crate::rbac::{require_project_role, RbacRole};
+use crate::rbac::{require_any_org_or_project_role, require_project_role, RbacRole};
 use crate::routes::projects::find_project;
 use crate::scanner::{
     cancel_scan_job as cancel_scan_job_db, create_or_deduplicate_scan_job, find_scan_job,
-    list_project_scan_jobs, normalize_requested_pillars, ScanJobResponse, ScanJobTrigger,
+    list_organization_active_scan_jobs, list_project_scan_jobs, normalize_requested_pillars,
+    OrganizationScanJobRow, ScanJobResponse, ScanJobTrigger,
 };
 use crate::state::AppState;
 
@@ -46,6 +47,21 @@ pub struct ListScanJobsQuery {
     /// Page offset (`>= 0`, default `0`).
     #[serde(default)]
     pub offset: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct OrganizationActiveScanJobResponse {
+    pub job: ScanJobResponse,
+    pub project_slug: String,
+    pub project_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct OrganizationActiveScanJobsResponse {
+    pub items: Vec<OrganizationActiveScanJobResponse>,
+    pub limit: i64,
+    pub offset: i64,
+    pub has_more: bool,
 }
 
 /// Triggers a manual server-side `ScanJob` on a linked `Project` (`Developer+`).
@@ -186,6 +202,61 @@ pub async fn list_scan_jobs(
         .map(ScanJobResponse::try_from)
         .collect::<ApiResult<Vec<_>>>()?;
     Ok(Json(out))
+}
+
+/// Lists queued and running organization `ScanJobs` (`SecurityLead+`) visible through project RBAC.
+#[utoipa::path(
+    get,
+    path = "/api/v1/organizations/{org}/scan-jobs",
+    tag = "scan_jobs",
+    params(
+        ("org" = String, Path, description = "Organization slug or UUID"),
+        ListScanJobsQuery,
+    ),
+    responses(
+        (status = 200, description = "Active organization ScanJobs the caller may view", body = OrganizationActiveScanJobsResponse),
+        (status = 403, description = "Requires SecurityLead+ role in the organization or on a project", body = ApiErrorBody),
+        (status = 404, description = "Organization not found", body = ApiErrorBody),
+    )
+)]
+pub async fn list_organization_scan_jobs(
+    State(state): State<AppState>,
+    SessionUser(session): SessionUser,
+    Path(org_ref): Path<String>,
+    Query(query): Query<ListScanJobsQuery>,
+) -> ApiResult<Json<OrganizationActiveScanJobsResponse>> {
+    let org = db::find_organization(&state.pool, &org_ref).await?;
+    require_any_org_or_project_role(&state.pool, session.user.id, org.id, RbacRole::SecurityLead)
+        .await?;
+
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let offset = query.offset.unwrap_or(0).max(0);
+    let (rows, has_more) =
+        list_organization_active_scan_jobs(&state.pool, org.id, session.user.id, limit, offset)
+            .await?;
+    let items = rows
+        .into_iter()
+        .map(
+            |OrganizationScanJobRow {
+                 job,
+                 project_slug,
+                 project_name,
+             }| {
+                Ok(OrganizationActiveScanJobResponse {
+                    job: ScanJobResponse::try_from(job)?,
+                    project_slug,
+                    project_name,
+                })
+            },
+        )
+        .collect::<ApiResult<Vec<_>>>()?;
+
+    Ok(Json(OrganizationActiveScanJobsResponse {
+        items,
+        limit,
+        offset,
+        has_more,
+    }))
 }
 
 /// Retrieves a single `ScanJob` by UUID scoped to `project` (`Viewer+`).

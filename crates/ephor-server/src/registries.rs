@@ -1,5 +1,4 @@
-//! Private package registries of an `Organization`, queried by the opt-in dependency
-//! resolution of server-side `ScanJob`s (spec #75).
+//! Package registries used by server-side `ScanJob` dependency resolution (spec #75).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -23,6 +22,8 @@ use crate::routes::registries::RegistryEcosystem;
 pub(crate) const REGISTRY_SECRET_PURPOSE: &str = "package_registry_password";
 const MAX_DOCUMENT_BYTES: usize = 10 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
+const DEFAULT_MAVEN_REGISTRY: &str = "https://repo.maven.apache.org/maven2/";
+const DEFAULT_GO_PROXY: &str = "https://proxy.golang.org/";
 
 #[derive(Debug, sqlx::FromRow)]
 pub(crate) struct RegistryRow {
@@ -67,22 +68,13 @@ pub(crate) fn base_url(raw: &str) -> Option<Url> {
     Some(url)
 }
 
-/// Registries of `organization_id`, or `None` when resolution is off or nothing is configured.
+/// Configured registries of `organization_id` plus the default public registries.
 /// Registries whose credential cannot be decrypted are reported in the warnings.
 pub(crate) async fn load_registry_access(
     pool: &PgPool,
     keyring: Option<&KeyRing>,
     organization_id: Uuid,
-) -> ServerResult<(Option<RegistryAccess>, Vec<String>)> {
-    let enabled: Option<bool> =
-        sqlx::query_scalar("SELECT enabled FROM registry_resolution WHERE organization_id = $1")
-            .bind(organization_id)
-            .fetch_optional(pool)
-            .await?;
-    if enabled != Some(true) {
-        return Ok((None, Vec::new()));
-    }
-
+) -> ServerResult<(RegistryAccess, Vec<String>)> {
     let rows: Vec<RegistryRow> = sqlx::query_as(
         "SELECT ecosystem, name, url, username, secret_id
          FROM package_registries
@@ -128,25 +120,49 @@ pub(crate) async fn load_registry_access(
         }
         registries.push(Registry { base, credential });
     }
-    if registries.is_empty() {
-        return Ok((None, warnings));
+    if !maven.iter().any(|repository| {
+        repository.url.trim_end_matches('/') == DEFAULT_MAVEN_REGISTRY.trim_end_matches('/')
+    }) {
+        maven.push(MavenRepository {
+            id: "central".to_string(),
+            url: DEFAULT_MAVEN_REGISTRY.to_string(),
+            credential: None,
+        });
+        registries.push(Registry {
+            base: base_url(DEFAULT_MAVEN_REGISTRY).expect("default Maven URL is valid"),
+            credential: None,
+        });
+    }
+    if !proxies
+        .iter()
+        .any(|proxy| proxy.url.trim_end_matches('/') == DEFAULT_GO_PROXY.trim_end_matches('/'))
+    {
+        proxies.push(GoProxy {
+            url: DEFAULT_GO_PROXY.to_string(),
+            credential: None,
+            fallback_on_any_error: false,
+        });
+        registries.push(Registry {
+            base: base_url(DEFAULT_GO_PROXY).expect("default Go proxy URL is valid"),
+            credential: None,
+        });
     }
 
     let settings = ResolverSettings {
-        maven: (!maven.is_empty()).then(|| MavenSettings {
+        maven: Some(MavenSettings {
             repositories: maven,
             ..MavenSettings::default()
         }),
-        go: (!proxies.is_empty()).then(|| GoSettings {
+        go: Some(GoSettings {
             proxies,
             no_proxy: Vec::new(),
         }),
     };
     Ok((
-        Some(RegistryAccess {
+        RegistryAccess {
             settings,
             registries,
-        }),
+        },
         warnings,
     ))
 }
@@ -276,6 +292,7 @@ pub(crate) async fn fetch_document(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_harness::TestServer;
 
     #[test]
     fn only_urls_under_a_configured_base_are_contacted() {
@@ -297,5 +314,35 @@ mod tests {
         assert!(!matches(
             "https://nexus.corp.local/repository/maven/%2e%2e/private/a.pom"
         ));
+    }
+
+    #[tokio::test]
+    async fn server_scan_registry_access_includes_public_defaults_without_configuration() {
+        let Some(server) = TestServer::spawn().await else {
+            return;
+        };
+        let organization_id = server.default_organization().id;
+        let (access, warnings) = load_registry_access(server.pool(), None, organization_id)
+            .await
+            .expect("load default registries");
+        assert_eq!(warnings, Vec::<String>::new());
+        assert!(access
+            .settings
+            .maven
+            .as_ref()
+            .unwrap()
+            .repositories
+            .iter()
+            .any(|repository| repository.url == DEFAULT_MAVEN_REGISTRY));
+        assert!(access
+            .settings
+            .go
+            .as_ref()
+            .unwrap()
+            .proxies
+            .iter()
+            .any(|proxy| proxy.url == DEFAULT_GO_PROXY));
+
+        server.shutdown().await;
     }
 }

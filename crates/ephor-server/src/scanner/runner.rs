@@ -490,14 +490,13 @@ async fn registry_resolution(
 ) -> (Option<(RegistryAccess, OutboundHttpClient)>, Vec<String>) {
     let unavailable = |reason: String| format!("registry resolution unavailable: {reason}");
     match load_registry_access(pool, ctx.keyring.as_deref(), organization_id).await {
-        Ok((Some(access), mut warnings)) => match registry_client(&ctx.outbound_http_base) {
+        Ok((access, mut warnings)) => match registry_client(&ctx.outbound_http_base) {
             Ok(client) => (Some((access, client)), warnings),
             Err(err) => {
                 warnings.push(unavailable(err.to_string()));
                 (None, warnings)
             }
         },
-        Ok((None, warnings)) => (None, warnings),
         Err(err) => {
             tracing::warn!(error = %err, "failed to load the package registries");
             (

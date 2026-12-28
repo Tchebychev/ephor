@@ -211,10 +211,6 @@ fn dependencies_router() -> Router<AppState> {
             get(routes::registries::list_registries).post(routes::registries::create_registry),
         )
         .route(
-            "/api/v1/organizations/{org}/registries/resolution",
-            put(routes::registries::update_resolution),
-        )
-        .route(
             "/api/v1/organizations/{org}/registries/{id}",
             put(routes::registries::update_registry).delete(routes::registries::delete_registry),
         )
@@ -245,6 +241,10 @@ fn security_gates_router() -> Router<AppState> {
 fn scan_jobs_router() -> Router<AppState> {
     Router::new()
         .route(
+            "/api/v1/organizations/{org}/scan-jobs",
+            get(routes::scan_jobs::list_organization_scan_jobs),
+        )
+        .route(
             "/api/v1/organizations/{org}/projects/{project}/scan-jobs",
             get(routes::scan_jobs::list_scan_jobs).post(routes::scan_jobs::create_scan_job),
         )
@@ -269,6 +269,16 @@ fn scan_jobs_router() -> Router<AppState> {
             "/api/v1/organizations/{org}/projects/{project}/scan-schedules/{schedule_id}",
             put(routes::scan_schedules::update_scan_schedule)
                 .delete(routes::scan_schedules::delete_scan_schedule),
+        )
+        .route(
+            "/api/v1/organizations/{org}/scan-schedules",
+            get(routes::scan_schedules::list_organization_scan_schedules)
+                .post(routes::scan_schedules::create_organization_scan_schedule),
+        )
+        .route(
+            "/api/v1/organizations/{org}/scan-schedules/{schedule_id}",
+            put(routes::scan_schedules::update_organization_scan_schedule)
+                .delete(routes::scan_schedules::delete_organization_scan_schedule),
         )
         .route(
             "/api/v1/organizations/{org}/scan-schedules/preview",

@@ -45,7 +45,10 @@ import type {
   LdapTestConnectionResponse,
   LoginRequest,
   Organization,
+  OrganizationActiveScanJobsResponse,
   OrganizationMemberResponse,
+  OrganizationScanScheduleRequest,
+  OrganizationScanScheduleResponse,
   OutboundWebhookResponse,
   PreviewScanScheduleRequest,
   PreviewScanScheduleResponse,
@@ -894,6 +897,19 @@ export const api = {
     );
   },
 
+  listOrganizationActiveScanJobs(
+    org: string,
+    params: { limit?: number; offset?: number } = {},
+  ): Promise<OrganizationActiveScanJobsResponse> {
+    const query = buildQuery({
+      limit: params.limit ?? 100,
+      offset: params.offset ?? 0,
+    });
+    return apiRequest<OrganizationActiveScanJobsResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/scan-jobs${query}`,
+    );
+  },
+
   getScanJob(org: string, project: string, jobId: string): Promise<ScanJobResponse> {
     return apiRequest<ScanJobResponse>(
       `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/scan-jobs/${encodeURIComponent(jobId)}`,
@@ -933,13 +949,6 @@ export const api = {
   listRegistries(org: string): Promise<RegistriesResponse> {
     return apiRequest<RegistriesResponse>(
       `/api/v1/organizations/${encodeURIComponent(org)}/registries`,
-    );
-  },
-
-  setRegistryResolution(org: string, enabled: boolean): Promise<RegistriesResponse> {
-    return apiRequest<RegistriesResponse>(
-      `/api/v1/organizations/${encodeURIComponent(org)}/registries/resolution`,
-      { method: "PUT", body: { enabled } },
     );
   },
 
@@ -1008,6 +1017,40 @@ export const api = {
   deleteScanSchedule(org: string, project: string, scheduleId: string): Promise<void> {
     return apiRequest<void>(
       `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/scan-schedules/${encodeURIComponent(scheduleId)}`,
+      { method: "DELETE", responseType: "void" },
+    );
+  },
+
+  listOrganizationScanSchedules(org: string): Promise<OrganizationScanScheduleResponse[]> {
+    return apiRequest<OrganizationScanScheduleResponse[]>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/scan-schedules`,
+    );
+  },
+
+  createOrganizationScanSchedule(
+    org: string,
+    payload: OrganizationScanScheduleRequest,
+  ): Promise<OrganizationScanScheduleResponse> {
+    return apiRequest<OrganizationScanScheduleResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/scan-schedules`,
+      { method: "POST", body: payload },
+    );
+  },
+
+  updateOrganizationScanSchedule(
+    org: string,
+    scheduleId: string,
+    payload: OrganizationScanScheduleRequest,
+  ): Promise<OrganizationScanScheduleResponse> {
+    return apiRequest<OrganizationScanScheduleResponse>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/scan-schedules/${encodeURIComponent(scheduleId)}`,
+      { method: "PUT", body: payload },
+    );
+  },
+
+  deleteOrganizationScanSchedule(org: string, scheduleId: string): Promise<void> {
+    return apiRequest<void>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/scan-schedules/${encodeURIComponent(scheduleId)}`,
       { method: "DELETE", responseType: "void" },
     );
   },

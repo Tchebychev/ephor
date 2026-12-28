@@ -1751,8 +1751,9 @@ pub fn measure_dir_bytes(root: &Path) -> Result<u64, String> {
             .map_err(|err| format!("failed measuring workspace '{}': {err}", dir.display()))?;
         for entry in entries {
             let entry = entry.map_err(|err| format!("workspace read error: {err}"))?;
-            let meta = fs::symlink_metadata(entry.path())
-                .map_err(|err| format!("workspace metadata error: {err}"))?;
+            let Some(meta) = workspace_entry_metadata(&entry.path())? else {
+                continue;
+            };
             if meta.file_type().is_symlink() {
                 continue;
             }
@@ -1764,6 +1765,14 @@ pub fn measure_dir_bytes(root: &Path) -> Result<u64, String> {
         }
     }
     Ok(total)
+}
+
+fn workspace_entry_metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("workspace metadata error: {error}")),
+    }
 }
 
 fn build_combined_ca_pem(
@@ -2039,6 +2048,21 @@ mod public_scm_target_tests {
         assert!(settings.gitlab_token_secret.is_none());
 
         server.shutdown().await;
+    }
+
+    #[test]
+    fn workspace_metadata_lookup_skips_entries_removed_during_measurement() {
+        let directory =
+            std::env::temp_dir().join(format!("ephor-workspace-measurement-{}", Uuid::new_v4()));
+        std::fs::create_dir(&directory).expect("create temporary workspace");
+        let _cleanup = TestDirectory(directory.clone());
+        let removed = directory.join("removed-during-measurement");
+        std::fs::write(&removed, b"temporary").expect("write fixture file");
+        std::fs::remove_file(&removed).expect("remove fixture file");
+
+        assert!(super::workspace_entry_metadata(&removed)
+            .expect("missing entry should not fail workspace measurement")
+            .is_none());
     }
 
     #[tokio::test]

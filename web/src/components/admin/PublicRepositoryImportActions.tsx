@@ -25,7 +25,7 @@ export function PublicRepositoryImportActions({
         disabled={!canImport || retryBlocked}
         onClick={onImport}
       >
-        {importing ? "Import en cours…" : "Importer comme projet"}
+        {importing ? "Import en cours…" : "Importer le projet"}
       </button>
     </div>
   );

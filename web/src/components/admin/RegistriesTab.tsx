@@ -56,17 +56,8 @@ export function RegistriesTab({ organization }: AdminTabProps) {
   const [formError, setFormError] = useState<string | null>(null);
   const [toDelete, setToDelete] = useState<RegistryResponse | null>(null);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
-  const [pendingResolution, setPendingResolution] = useState<boolean | null>(null);
 
   const refresh = () => void queryClient.invalidateQueries({ queryKey });
-
-  const resolutionMutation = useMutation({
-    mutationFn: (enabled: boolean) => api.setRegistryResolution(organization.slug, enabled),
-    onSuccess: (updated) => queryClient.setQueryData(queryKey, updated),
-    onError: (error) =>
-      setFeedback({ kind: "err", text: errorMessage(error, "Impossible de modifier la résolution.") }),
-    onSettled: () => setPendingResolution(null),
-  });
 
   const saveMutation = useMutation({
     mutationFn: () => {
@@ -148,28 +139,6 @@ export function RegistriesTab({ organization }: AdminTabProps) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }} data-testid="registries-tab">
-      <section className="cc-card">
-        <label style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 13 }}>
-          <input
-            type="checkbox"
-            data-testid="registry-resolution-toggle"
-            checked={pendingResolution ?? registriesQuery.data?.resolution_enabled ?? false}
-            disabled={!registriesQuery.data || resolutionMutation.isPending}
-            onChange={(event) => {
-              setPendingResolution(event.target.checked);
-              resolutionMutation.mutate(event.target.checked);
-            }}
-          />
-          <span>
-            Résoudre les dépendances Maven, Gradle et Go pendant les ScanJobs
-            <span style={{ display: "block", fontSize: 11.5, color: "var(--text-muted)" }}>
-              Désactivé par défaut. Seuls les registres ci-dessous sont contactés, et aucun outil de
-              build n’est exécuté.
-            </span>
-          </span>
-        </label>
-      </section>
-
       {feedback && (
         <div role="status" className={`cc-conn-detail cc-conn-detail-${feedback.kind === "ok" ? "ok" : "error"}`} data-testid="registry-feedback">
           {feedback.text}
@@ -195,7 +164,7 @@ export function RegistriesTab({ organization }: AdminTabProps) {
         ) : (
           <AdminListWithDetails
             listLabel="Registres configurés"
-            emptyMessage="Aucun registre configuré : la résolution ne contacte aucun serveur."
+            emptyMessage="Aucun registre privé configuré. Maven Central et le proxy Go publics sont utilisés par défaut."
             items={registries.map((registry) => ({
               id: registry.id,
               testId: `registry-details-${registry.name}`,

@@ -153,6 +153,7 @@ async fn probe_returns_fresh_shared_cache_without_provider_requests() {
         server.base_url()
     );
     let (cookie, csrf_token) = login_admin(&client, server.base_url()).await;
+
     seed_fresh_probe_cache(server.pool()).await;
 
     let probe = client
@@ -204,6 +205,17 @@ async fn import_reuses_fresh_probe_cache_and_queues_initial_scan_during_anonymou
     );
     let (cookie, csrf_token) = login_admin(&client, server.base_url()).await;
 
+    let existing_project = client
+        .post(format!("{organization_url}/projects"))
+        .header(COOKIE, &cookie)
+        .header(ORIGIN, server.base_url())
+        .header("X-CSRF-Token", &csrf_token)
+        .json(&json!({ "slug": "ephor", "name": "Existing project" }))
+        .send()
+        .await
+        .expect("create project occupying the repository-derived slug");
+    assert_eq!(existing_project.status(), StatusCode::CREATED);
+
     seed_fresh_probe_cache(server.pool()).await;
     seed_anonymous_provider_pacing(server.pool()).await;
 
@@ -212,10 +224,7 @@ async fn import_reuses_fresh_probe_cache_and_queues_initial_scan_during_anonymou
         .header(COOKIE, &cookie)
         .header(ORIGIN, server.base_url())
         .header("X-CSRF-Token", csrf_token)
-        .json(&json!({
-            "url": "https://github.com/octo/ephor",
-            "trigger_initial_scan": true
-        }))
+        .json(&json!({ "url": "https://github.com/octo/ephor" }))
         .send()
         .await
         .expect("import public repository");
@@ -223,6 +232,9 @@ async fn import_reuses_fresh_probe_cache_and_queues_initial_scan_during_anonymou
     assert_eq!(import.status(), StatusCode::CREATED);
     let body: Value = import.json().await.expect("public import JSON");
     assert_eq!(body["project"]["server_scan_eligible"], true);
+    assert_eq!(body["project"]["name"], "ephor");
+    assert_eq!(body["project"]["slug"], "ephor-2");
+    assert!(body["project"]["subpath"].is_null());
     assert_eq!(body["scan_job_ids"].as_array().map(Vec::len), Some(1));
     let scan_job_id = uuid::Uuid::parse_str(
         body["scan_job_ids"][0]

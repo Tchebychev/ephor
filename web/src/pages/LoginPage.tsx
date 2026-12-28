@@ -258,20 +258,6 @@ export function LoginPage({ onAuthenticated, theme, onToggleTheme }: LoginPagePr
           </form>
         )}
 
-        <div
-          style={{
-            marginTop: 18,
-            paddingTop: 12,
-            borderTop: "1px solid var(--border-subtle)",
-            fontSize: 11,
-            color: "var(--text-dim)",
-            display: "flex",
-            justifyContent: "space-between",
-          }}
-        >
-          <span>Session cookie HttpOnly</span>
-          <span>100% self-hosted · Zéro CDN</span>
-        </div>
       </div>
     </div>
   );
