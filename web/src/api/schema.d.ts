@@ -1732,7 +1732,7 @@ export interface components {
             reopened_count: number;
             /** @description Engine rule identifier. */
             rule_id: string;
-            /** @description Optional direct permalink to the finding's file and line range in the linked SCM repository. */
+            /** @description Optional link to the finding's file or its history in the linked SCM repository. */
             scm_file_url?: string | null;
             /** @description Optional SCM provider associated with the owning project (`github` or `gitlab`). */
             scm_provider?: string | null;

@@ -108,6 +108,9 @@ pub fn sanitize_finding_for_persistence(finding: &mut Finding) {
     // 1. Harvest any raw secret values from sensitive metadata keys and redact metadata in place.
     let mut raw_candidates: Vec<String> = Vec::new();
     for (key, value) in &mut finding.metadata {
+        if key.eq_ignore_ascii_case("commit") && is_full_git_commit_sha(value) {
+            continue;
+        }
         let lower_key = key.to_ascii_lowercase();
         let is_sensitive_key = SENSITIVE_METADATA_KEYS
             .iter()
@@ -761,6 +764,11 @@ fn scrub_all_strings_in_secret_value(val: &mut Value) {
                 if k == "fingerprint" || k == "pillar" || k == "severity" || k == "rule_id" {
                     continue;
                 }
+                if k.eq_ignore_ascii_case("commit")
+                    && matches!(v, Value::String(commit) if is_full_git_commit_sha(commit))
+                {
+                    continue;
+                }
                 if k == "snippet" {
                     if let Value::String(s) = v {
                         *s = redact_secret_snippet(s);
@@ -788,6 +796,11 @@ fn scrub_all_strings_in_secret_value(val: &mut Value) {
         }
         _ => {}
     }
+}
+
+/// Full Git object IDs identify public source revisions, not credential values.
+fn is_full_git_commit_sha(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn scrub_known_secrets_in_json_value(val: &mut Value) {
@@ -826,4 +839,68 @@ fn scrub_known_secret_patterns(text: &str) -> String {
         }
     });
     s.into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secret_finding_with_commit(commit: &str) -> Value {
+        serde_json::json!({
+            "pillar": "secrets",
+            "rule_id": "secrets.private-key",
+            "title": "Private key",
+            "message": "Potential secret detected",
+            "severity": "critical",
+            "location": {
+                "file": "gitlab-ci/certs/domain.key",
+                "start_line": 1,
+                "end_line": null,
+                "start_column": null,
+                "end_column": null
+            },
+            "fingerprint": "",
+            "engine": "ephor-secrets",
+            "snippet": null,
+            "remediation": null,
+            "metadata": { "commit": commit }
+        })
+    }
+
+    #[test]
+    fn raw_payload_scrubbing_preserves_full_git_commit_shas_but_redacts_tokens() {
+        for commit in [
+            "a4a2680d5913be629267179d3d3e7c6cced809b6",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        ] {
+            let mut payload = serde_json::json!({
+                "findings": [secret_finding_with_commit(commit)],
+                "suppressed": []
+            });
+
+            scrub_raw_payload_for_storage(ScanFormat::EphorJson, &mut payload);
+
+            assert_eq!(
+                payload
+                    .pointer("/findings/0/metadata/commit")
+                    .and_then(Value::as_str),
+                Some(commit)
+            );
+        }
+
+        let token = ["glpat-", "abcdefghijkl", "mnopqrstuv"].concat();
+        let mut payload = serde_json::json!({
+            "findings": [secret_finding_with_commit(&token)],
+            "suppressed": []
+        });
+
+        scrub_raw_payload_for_storage(ScanFormat::EphorJson, &mut payload);
+
+        let sanitized_commit = payload
+            .pointer("/findings/0/metadata/commit")
+            .and_then(Value::as_str)
+            .expect("commit metadata string");
+        assert_ne!(sanitized_commit, token);
+        assert!(sanitized_commit.contains("REDACTED"));
+    }
 }
