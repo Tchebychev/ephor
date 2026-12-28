@@ -11,13 +11,13 @@
 
 1. **Make public GitHub.com and GitLab.com repository import available by default.** Remove the organization-level enable/disable control and its API field. SecurityLead or Admin authorization is still required for probes and imports.
 2. **Keep the existing security boundaries.** Accept canonical HTTPS URLs only on `github.com` and `gitlab.com`; verify anonymous Git reference access and immutable provider identity before import; re-check identity before each public ScanJob. Optional provider tokens remain encrypted and are used only for API reads, never Git fetches.
-3. **Keep shared rate and resource controls.** Provider cooldowns, adaptive API pacing, priority reservations for interactive probes, distributed request leases, probe-cache bounds, and the per-organization public ScanJob concurrency limit remain in force. Git Smart HTTP stays anonymous and has a separate request budget.
-4. **Backfill existing organizations as available.** Migration `0033` sets persisted legacy enable values and their default to `TRUE`. The column is retained temporarily so the preceding application version can be rolled back; the new application no longer reads or writes it.
+3. **Keep shared rate and resource controls.** Provider cooldowns, adaptive API pacing, priority reservations for interactive probes, distributed request leases, and probe-cache bounds remain in force. The organization-specific public ScanJob limit defaults to unlimited (`0`); the global worker pool still bounds execution, and an Admin can configure an optional per-organization cap. Git Smart HTTP stays anonymous and has a separate request budget.
+4. **Backfill existing organizations as available.** Migration `0033` sets persisted legacy enable values and their default to `TRUE`; migration `0035` creates missing settings rows so the preceding application version also sees existing organizations as enabled on rollback. The column is retained temporarily; the new application no longer reads or writes it.
 
 ## Considered Options
 
 - **Keep the organization opt-in**: Preserves a manual safeguard, but adds a setup step without changing the authorization required to probe or import a specific repository. Rejected because the existing provider allowlist, role checks, anonymous Git validation, and shared rate limits remain in force.
-- **Remove all rate and concurrency controls**: Would simplify configuration but could amplify anonymous provider traffic and make public ScanJobs less resilient. Rejected; these controls continue to protect deployment egress and provider quotas.
+- **Remove shared provider rate limits and worker-capacity controls**: Would simplify configuration but could amplify anonymous provider traffic and make public ScanJobs less resilient. Rejected; provider budgets and global worker capacity remain, while the organization-specific queue cap defaults to unlimited.
 
 ## Consequences
 

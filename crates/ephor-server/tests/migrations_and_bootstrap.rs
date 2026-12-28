@@ -250,6 +250,63 @@ async fn public_scm_migration_enables_existing_disabled_organizations() {
 }
 
 #[tokio::test]
+async fn public_scm_migration_backfills_organizations_without_settings_rows() {
+    let Some(db) = TestDb::with_migrations().await else {
+        return;
+    };
+
+    let organization = bootstrap_default_organization(
+        db.pool(),
+        "public-scm-missing-settings",
+        "Public SCM Missing Settings",
+    )
+    .await
+    .expect("bootstrap organization without public SCM settings");
+    let settings_exist: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM organization_public_scm_settings WHERE organization_id = $1
+         )",
+    )
+    .bind(organization.id)
+    .fetch_one(db.pool())
+    .await
+    .expect("check initial public SCM settings state");
+    assert!(
+        !settings_exist,
+        "organization should start without settings"
+    );
+
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = $1")
+        .bind(35_i64)
+        .execute(db.pool())
+        .await
+        .expect("simulate the database before migration 0035");
+    run_migrations(db.pool())
+        .await
+        .expect("apply public SCM settings backfill migration");
+
+    let (enabled, max_active_scan_jobs): (bool, i16) = sqlx::query_as(
+        "SELECT enabled, max_active_scan_jobs
+         FROM organization_public_scm_settings
+         WHERE organization_id = $1",
+    )
+    .bind(organization.id)
+    .fetch_one(db.pool())
+    .await
+    .expect("read backfilled public SCM settings");
+    assert!(
+        enabled,
+        "existing organizations must have public SCM enabled"
+    );
+    assert_eq!(
+        max_active_scan_jobs, 0,
+        "the approved default leaves ScanJobs unlimited per organization"
+    );
+
+    db.cleanup().await;
+}
+
+#[tokio::test]
 async fn public_scm_identity_schema_requires_repository_ids_and_scopes_leases() {
     let Some(db) = TestDb::with_migrations().await else {
         return;
