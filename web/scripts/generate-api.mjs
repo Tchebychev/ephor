@@ -11,9 +11,13 @@ const outputPath = path.join(webDir, "src", "api", "schema.d.ts");
 
 function findServerBinary() {
   const exe = process.platform === "win32" ? "ephor-server.exe" : "ephor-server";
+  const configuredTargetDir = process.env.CARGO_TARGET_DIR?.trim();
+  const targetDir = configuredTargetDir
+    ? path.resolve(repoRoot, configuredTargetDir)
+    : path.join(repoRoot, "target");
   const candidates = [
-    path.join(repoRoot, "target", "debug", exe),
-    path.join(repoRoot, "target", "release", exe),
+    path.join(targetDir, "debug", exe),
+    path.join(targetDir, "release", exe),
   ];
   return candidates.find((p) => fs.existsSync(p)) ?? null;
 }

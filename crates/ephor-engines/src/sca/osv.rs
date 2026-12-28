@@ -1,3 +1,4 @@
+use std::cmp::Ordering as VersionOrdering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -12,6 +13,7 @@ use ephor_core::model::{Finding, Location, Pillar, Remediation, Severity};
 use ephor_core::scanner::{
     Capabilities, DiffScope, EngineError, EngineKind, ScanMode, ScanRequest, Scanner,
 };
+use semver::Version;
 use serde::Deserialize;
 
 use crate::sca::sbom;
@@ -491,13 +493,18 @@ struct OsvAffectedPackage {
 
 #[derive(Debug, Deserialize)]
 struct OsvRange {
+    #[serde(default, rename = "type")]
+    range_type: Option<String>,
     #[serde(default)]
     events: Vec<OsvEvent>,
 }
 
 #[derive(Debug, Deserialize)]
 struct OsvEvent {
+    introduced: Option<String>,
     fixed: Option<String>,
+    last_affected: Option<String>,
+    limit: Option<String>,
 }
 
 pub fn parse_osv_json(raw: &str) -> Result<Vec<Finding>, EngineError> {
@@ -740,6 +747,80 @@ fn first_fixed_event(affected: &OsvAffected) -> Option<String> {
     None
 }
 
+fn has_semver_ranges(affected: &[&OsvAffected]) -> bool {
+    affected
+        .iter()
+        .flat_map(|entry| &entry.ranges)
+        .any(|range| range.range_type.as_deref() == Some("SEMVER"))
+}
+
+fn fixed_version_for_semver_range(range: &OsvRange, installed_version: &Version) -> Option<String> {
+    let mut introduced_at: Option<Option<Version>> = None;
+
+    for event in &range.events {
+        if let Some(introduced) = event.introduced.as_deref() {
+            let introduced = introduced.trim();
+            introduced_at = Some(if introduced == "0" {
+                None
+            } else {
+                Some(Version::parse(introduced).ok()?)
+            });
+            continue;
+        }
+
+        if let Some(fixed) = event.fixed.as_deref() {
+            let Some(lower_bound) = introduced_at.take() else {
+                continue;
+            };
+            let fixed = fixed.trim();
+            let fixed_version = Version::parse(fixed).ok()?;
+            let starts_before_installed = lower_bound.as_ref().is_none_or(|lower| {
+                installed_version.cmp_precedence(lower) != VersionOrdering::Less
+            });
+            let ends_after_installed =
+                installed_version.cmp_precedence(&fixed_version) == VersionOrdering::Less;
+
+            if starts_before_installed && ends_after_installed {
+                return Some(fixed.to_string());
+            }
+            continue;
+        }
+
+        if event.last_affected.is_some() || event.limit.is_some() {
+            introduced_at = None;
+        }
+    }
+
+    None
+}
+
+fn fixed_version_from_entries(entries: &[&OsvAffected], pkg: &OsvPackage) -> Option<String> {
+    if has_semver_ranges(entries) {
+        if entries.iter().any(|entry| {
+            entry
+                .ranges
+                .iter()
+                .any(|range| range.range_type.as_deref() != Some("SEMVER"))
+        }) {
+            return None;
+        }
+
+        let installed_version = Version::parse(&pkg.version).ok()?;
+        let fixed_versions: Vec<String> = entries
+            .iter()
+            .flat_map(|entry| &entry.ranges)
+            .filter_map(|range| fixed_version_for_semver_range(range, &installed_version))
+            .collect();
+
+        return match fixed_versions.as_slice() {
+            [fixed_version] => Some(fixed_version.clone()),
+            _ => None,
+        };
+    }
+
+    entries.iter().find_map(|entry| first_fixed_event(entry))
+}
+
 fn matches_package_name(entry: &OsvAffected, pkg: &OsvPackage) -> bool {
     let Some(affected_pkg) = &entry.package else {
         return false;
@@ -766,26 +847,33 @@ fn matches_package_and_ecosystem(entry: &OsvAffected, pkg: &OsvPackage) -> bool 
 }
 
 fn extract_fixed_version(affected: &[OsvAffected], pkg: &OsvPackage) -> Option<String> {
-    for entry in affected {
-        if !matches_package_and_ecosystem(entry, pkg) {
-            continue;
-        }
-        if let Some(fixed) = first_fixed_event(entry) {
-            return Some(fixed);
-        }
-    }
-    for entry in affected {
-        if !matches_package_name(entry, pkg) {
-            continue;
-        }
-        if let Some(fixed) = first_fixed_event(entry) {
-            return Some(fixed);
+    let package_and_ecosystem_matches: Vec<_> = affected
+        .iter()
+        .filter(|entry| matches_package_and_ecosystem(entry, pkg))
+        .collect();
+    if !package_and_ecosystem_matches.is_empty() {
+        let fixed = fixed_version_from_entries(&package_and_ecosystem_matches, pkg);
+        if fixed.is_some() || has_semver_ranges(&package_and_ecosystem_matches) {
+            return fixed;
         }
     }
-    affected
+
+    let package_name_matches: Vec<_> = affected
+        .iter()
+        .filter(|entry| matches_package_name(entry, pkg))
+        .collect();
+    if !package_name_matches.is_empty() {
+        let fixed = fixed_version_from_entries(&package_name_matches, pkg);
+        if fixed.is_some() || has_semver_ranges(&package_name_matches) {
+            return fixed;
+        }
+    }
+
+    let unspecified_package_matches: Vec<_> = affected
         .iter()
         .filter(|entry| entry.package.is_none())
-        .find_map(first_fixed_event)
+        .collect();
+    fixed_version_from_entries(&unspecified_package_matches, pkg)
 }
 
 fn map_osv_severity(raw: &str) -> Option<Severity> {
@@ -1176,6 +1264,84 @@ mod tests {
         let missing_fix = findings[1].remediation.as_ref().expect("remediation");
         assert_eq!(missing_fix.fixed_version, None);
         assert!(missing_fix.summary.contains("Review advisory GHSA-no-fix"));
+    }
+
+    #[test]
+    fn selects_fixed_version_for_the_installed_semver_range() {
+        let raw = r#"{
+          "results": [
+            {
+              "source": { "path": "package-lock.json" },
+              "packages": [
+                {
+                  "package": { "name": "axios", "version": "0.32.0", "ecosystem": "npm" },
+                  "vulnerabilities": [{
+                    "id": "GHSA-pmv8-rq9r-6j72",
+                    "affected": [
+                      {
+                        "package": { "name": "axios", "ecosystem": "npm" },
+                        "ranges": [{
+                          "type": "SEMVER",
+                          "events": [{ "introduced": "0.28.0" }, { "fixed": "0.33.0" }]
+                        }]
+                      },
+                      {
+                        "package": { "name": "axios", "ecosystem": "npm" },
+                        "ranges": [{
+                          "type": "SEMVER",
+                          "events": [{ "introduced": "1.0.0" }, { "fixed": "1.18.0" }]
+                        }]
+                      }
+                    ]
+                  }]
+                },
+                {
+                  "package": { "name": "axios", "version": "1.5.0", "ecosystem": "npm" },
+                  "vulnerabilities": [{
+                    "id": "GHSA-pmv8-rq9r-6j72",
+                    "affected": [
+                      {
+                        "package": { "name": "axios", "ecosystem": "npm" },
+                        "ranges": [{
+                          "type": "SEMVER",
+                          "events": [{ "introduced": "0.28.0" }, { "fixed": "0.33.0" }]
+                        }]
+                      },
+                      {
+                        "package": { "name": "axios", "ecosystem": "npm" },
+                        "ranges": [{
+                          "type": "SEMVER",
+                          "events": [{ "introduced": "1.0.0" }, { "fixed": "1.18.0" }]
+                        }]
+                      }
+                    ]
+                  }]
+                }
+              ]
+            }
+          ]
+        }"#;
+
+        let findings = parse_osv_json(raw).expect("must parse");
+        let fixed_versions: Vec<_> = findings
+            .iter()
+            .map(|finding| {
+                (
+                    finding.metadata.get("version").map(String::as_str),
+                    finding
+                        .remediation
+                        .as_ref()
+                        .and_then(|remediation| remediation.fixed_version.as_deref()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            fixed_versions,
+            [
+                (Some("0.32.0"), Some("0.33.0")),
+                (Some("1.5.0"), Some("1.18.0"))
+            ]
+        );
     }
 
     #[test]

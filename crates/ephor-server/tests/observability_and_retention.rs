@@ -819,6 +819,64 @@ async fn retention_sweep_purges_expired_data_preserves_all_active_alerts_and_kee
     .await
     .expect("seed oidc auth states");
 
+    let expired_log_job: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO scan_jobs (
+            organization_id, project_id, trigger_kind, ref_kind, ref_short_name,
+            requested_pillars, status, finished_at, created_at, updated_at
+         ) VALUES (
+            $1, $2, 'manual', 'branch', 'logs-expired', ARRAY['sast'], 'succeeded',
+            now() - INTERVAL '100 days', now() - INTERVAL '100 days', now() - INTERVAL '100 days'
+         )
+         RETURNING id",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .fetch_one(pool)
+    .await
+    .expect("seed expired log ScanJob");
+    let fresh_log_job: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO scan_jobs (
+            organization_id, project_id, trigger_kind, ref_kind, ref_short_name,
+            requested_pillars, status, finished_at, created_at, updated_at
+         ) VALUES (
+            $1, $2, 'manual', 'branch', 'logs-fresh', ARRAY['sast'], 'succeeded',
+            now() - INTERVAL '10 days', now() - INTERVAL '10 days', now() - INTERVAL '10 days'
+         )
+         RETURNING id",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .fetch_one(pool)
+    .await
+    .expect("seed fresh log ScanJob");
+    let active_log_job: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO scan_jobs (
+            organization_id, project_id, trigger_kind, ref_kind, ref_short_name,
+            requested_pillars, status, started_at, created_at, updated_at
+         ) VALUES (
+            $1, $2, 'manual', 'branch', 'logs-active', ARRAY['sast'], 'running',
+            now() - INTERVAL '100 days', now() - INTERVAL '100 days', now() - INTERVAL '100 days'
+         )
+         RETURNING id",
+    )
+    .bind(org_id)
+    .bind(project_id)
+    .fetch_one(pool)
+    .await
+    .expect("seed active log ScanJob");
+    sqlx::query(
+        "INSERT INTO scan_job_logs (scan_job_id, level, message)
+         VALUES ($1, 'info', 'expired'),
+                ($2, 'info', 'fresh'),
+                ($3, 'info', 'active')",
+    )
+    .bind(expired_log_job)
+    .bind(fresh_log_job)
+    .bind(active_log_job)
+    .execute(pool)
+    .await
+    .expect("seed ScanJob logs for retention");
+
     // Execute retention sweep directly (serialized via pg_advisory_xact_lock).
     let report = ephor_server::retention::run_retention_sweep(pool)
         .await
@@ -832,6 +890,20 @@ async fn retention_sweep_purges_expired_data_preserves_all_active_alerts_and_kee
     assert_eq!(report.expired_sessions_deleted, 1);
     assert_eq!(report.expired_oidc_jtis_deleted, 1);
     assert_eq!(report.expired_oidc_auth_states_deleted, 1);
+    assert_eq!(report.scan_job_logs_deleted, 1);
+    for (job_id, expected_count) in [
+        (expired_log_job, 0_i64),
+        (fresh_log_job, 1_i64),
+        (active_log_job, 1_i64),
+    ] {
+        let actual_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM scan_job_logs WHERE scan_job_id = $1")
+                .bind(job_id)
+                .fetch_one(pool)
+                .await
+                .expect("query retained ScanJob logs");
+        assert_eq!(actual_count, expected_count);
+    }
 
     // Assert failed scan raw_payload states.
     let old_payload_is_null: bool =

@@ -18,6 +18,7 @@ async function loginToGitLabAdmin(page: Page) {
   await page.getByTestId("login-password-input").fill(server.adminPassword);
   await page.getByTestId("login-submit-btn").click();
   await expect(page.getByTestId("admin-page")).toBeVisible();
+  await page.getByTestId("scm-source-mode-private-gitlab").click();
 }
 
 test("GitLab import opens one modal per connection and bulk-selects all paginated projects", async ({

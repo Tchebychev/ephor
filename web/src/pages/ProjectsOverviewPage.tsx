@@ -286,7 +286,9 @@ export function ProjectsOverviewPage({
                 const openCount = counts.open;
                 const critCount = counts.critical;
                 const isClean = openCount === 0;
-                const integrationLabel = scmProviderLabel(proj.scm_provider);
+                const providerLabel = scmProviderLabel(proj.scm_provider);
+                const integrationLabel =
+                  providerLabel && proj.is_public_scm ? `${providerLabel} public` : providerLabel;
                 const securityGateLabel =
                   proj.effective_security_gate_name ||
                   (proj.quality_gate_min_severity

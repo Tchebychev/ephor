@@ -682,6 +682,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{org}/integrations/public-scm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Reads the organization's public SCM settings without exposing configured credentials. */
+        get: operations["get_public_scm_settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Updates the organization's public SCM settings and encrypted provider tokens. */
+        patch: operations["patch_public_scm_settings"];
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/integrations/public-scm/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Imports a public repository after a fresh anonymous Git and provider identity check. */
+        post: operations["import_public_repository"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/integrations/public-scm/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Proves anonymous Git access and public provider identity before showing a repository for import. */
+        post: operations["probe_public_repository"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{org}/members": {
         parameters: {
             query?: never;
@@ -907,6 +959,28 @@ export interface paths {
         put?: never;
         /** Cancels a `Queued` or `Running` `ScanJob` (`Developer+`, recorded in `AuditLog`). */
         post: operations["cancel_scan_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/{org}/projects/{project}/scan-jobs/{job_id}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Streams persisted log events for a single `ScanJob` using Server-Sent Events (`Viewer+`).
+         * @description The stream replays retained events on connect and honors `Last-Event-ID` when `EventSource`
+         *     reconnects. A `complete` event is sent after the `ScanJob` is terminal and all retained logs
+         *     have been delivered. The event names are `log`, `complete`, and `stream_error`.
+         */
+        get: operations["stream_scan_job_logs"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1821,6 +1895,11 @@ export interface components {
             error: string;
             /** @description Human-readable error message (never exposes secrets or internal SQL details). */
             message: string;
+            /**
+             * Format: int64
+             * @description Retry delay in seconds for rate-limited requests.
+             */
+            retry_after_secs?: number | null;
         };
         /**
          * @description Fine-grained capability granted to an API token.
@@ -2806,6 +2885,32 @@ export interface components {
             /** @description `ScanJob` UUIDs enqueued when `trigger_initial_scan = true` and `server_scan_enabled = true`. */
             scan_job_ids?: string[];
         };
+        /** @description Request to import a public repository as a new project after a fresh identity probe. */
+        ImportPublicRepositoryRequest: {
+            /** @description Optional project display name (defaults to the repository's final path component). */
+            name?: string | null;
+            /** @description Optional project slug (defaults to the repository's final path component). */
+            slug?: string | null;
+            /** @description Optional monorepo subpath. */
+            subpath?: string | null;
+            /** @description Queue an initial server `ScanJob` on the default branch after import. */
+            trigger_initial_scan?: boolean;
+            /** @description Canonical repository URL on `github.com` or `gitlab.com`. */
+            url: string;
+        };
+        /** @description Imported project and its immutable public SCM identity. */
+        ImportPublicRepositoryResponse: {
+            /** @description Immutable provider repository ID. */
+            external_repo_id: string;
+            /** @description Newly created project. */
+            project: components["schemas"]["ProjectResponse"];
+            /** @description Provider hosting the public repository. */
+            provider: components["schemas"]["PublicScmProvider"];
+            /** @description Canonical provider repository path. */
+            repo_full_name: string;
+            /** @description `ScanJob` UUIDs enqueued when `trigger_initial_scan = true`. */
+            scan_job_ids?: string[];
+        };
         /** @description Details of one imported GitLab project. */
         ImportedGitLabProjectResponse: {
             /** @description Additional allowed `source_project_id`s for fork MRs. */
@@ -3222,6 +3327,8 @@ export interface components {
              * @description Unique project identifier.
              */
             id: string;
+            /** @description `true` when this Project uses an anonymous public GitHub.com or GitLab.com link. */
+            is_public_scm: boolean;
             /** @description Human-readable display name. */
             name: string;
             /**
@@ -3301,6 +3408,114 @@ export interface components {
             /** @description Unique provider slug used in `POST /api/v1/auth/ldap/{slug}/login`. */
             slug: string;
         };
+        /** @description Request to prove anonymous Git access and provider identity for a public repository URL. */
+        PublicScmProbeRequest: {
+            /** @description Bypass the fresh shared cache and request current provider data. */
+            force_refresh?: boolean;
+            /** @description URL on `github.com` or `gitlab.com`. */
+            url: string;
+        };
+        /** @description Public repository identity and references returned by a probe. */
+        PublicScmProbeResponse: {
+            /**
+             * Format: date-time
+             * @description Time the provider identity and references were checked.
+             */
+            checked_at: string;
+            /** @description Canonical anonymous Git clone URL. */
+            clone_url: string;
+            /** @description Provider's default branch when it is present in the anonymous reference inventory. */
+            default_branch?: string | null;
+            /**
+             * Format: date-time
+             * @description Time after which a new probe should be performed.
+             */
+            expires_at: string;
+            /** @description Immutable provider repository ID. */
+            external_repo_id: string;
+            /** @description Whether this result came from the shared probe cache. */
+            is_cached: boolean;
+            /** @description Whether a stale cache was returned because the provider could not be contacted. */
+            is_stale: boolean;
+            /** @description Provider hosting the repository. */
+            provider: components["schemas"]["PublicScmProvider"];
+            /** @description Branches and tags found by Git Smart HTTP. */
+            references: components["schemas"]["RemoteGitReference"][];
+            /** @description Canonical repository path returned by the provider. */
+            repo_full_name: string;
+            /** @description Git Smart HTTP protocol that produced the inventory. */
+            source_mode: string;
+            /** @description Canonical repository browser URL. */
+            web_url: string;
+        };
+        /**
+         * @description Supported public SCM providers.
+         * @enum {string}
+         */
+        PublicScmProvider: "github" | "gitlab";
+        /**
+         * @description API or Git transport whose quota is being reported.
+         * @enum {string}
+         */
+        PublicScmQuotaChannel: "api" | "git";
+        /** @description Non-secret rate-limit status visible to authorized organization members. */
+        PublicScmQuotaStatus: {
+            /** @description Provider API or Git transport. */
+            channel: components["schemas"]["PublicScmQuotaChannel"];
+            /**
+             * Format: date-time
+             * @description Provider cooldown, if one is active.
+             */
+            cooldown_until?: string | null;
+            /** @description Whether this API quota uses the organization's verified provider token. */
+            is_authenticated: boolean;
+            /**
+             * Format: int64
+             * @description Provider quota limit for the current window.
+             */
+            limit?: number | null;
+            /**
+             * Format: date-time
+             * @description Ephor's next locally reserved request slot.
+             */
+            next_request_at?: string | null;
+            /** @description Public SCM provider. */
+            provider: components["schemas"]["PublicScmProvider"];
+            /**
+             * Format: int64
+             * @description Provider quota remaining, or Ephor's conservative estimate if the latest response omitted headers.
+             */
+            remaining?: number | null;
+            /**
+             * Format: date-time
+             * @description Provider's current quota-window reset time.
+             */
+            reset_at?: string | null;
+            /**
+             * Format: date-time
+             * @description Last time Ephor observed this quota state.
+             */
+            updated_at?: string | null;
+        };
+        /** @description Non-secret public SCM configuration for one organization. */
+        PublicScmSettingsResponse: {
+            /** @description Whether an encrypted GitHub personal access token is configured. */
+            has_github_token: boolean;
+            /** @description Whether an encrypted GitLab personal access token is configured. */
+            has_gitlab_token: boolean;
+            /**
+             * Format: int32
+             * @description Per-organization reference inventory cache duration, in seconds.
+             */
+            inventory_cache_ttl_secs: number;
+            /**
+             * Format: int32
+             * @description Maximum concurrent public `ScanJobs` for this organization; zero means unlimited.
+             */
+            max_active_scan_jobs: number;
+            /** @description Provider quota/cooldown status for the scopes active in this organization. */
+            rate_limits?: components["schemas"]["PublicScmQuotaStatus"][];
+        };
         /** @description Current Security Gate evaluation summary for the queried scope (PR delta, branch, or org). */
         QualityGateOverview: {
             /**
@@ -3377,6 +3592,18 @@ export interface components {
             message: string;
             ok: boolean;
         };
+        /** @description A branch or tag returned by a connected SCM provider. */
+        RemoteGitReference: {
+            /** @description Branch or tag. */
+            kind: components["schemas"]["GitRefKind"];
+            /**
+             * Format: date-time
+             * @description Head commit time for branches; tags do not expose branch activity.
+             */
+            last_activity_at?: string | null;
+            /** @description Short branch or tag name. */
+            name: string;
+        };
         /** @description Optional request body for `POST /api/v1/alerts/{id}/reopen`. */
         ReopenAlertRequest: {
             /** @description Optional human rationale for deactivating the active `TriageDecision`. */
@@ -3425,6 +3652,25 @@ export interface components {
          * @enum {string}
          */
         ScanFormat: "ephor_json" | "sarif";
+        /**
+         * @description Severity of a persisted `ScanJob` execution log entry.
+         * @enum {string}
+         */
+        ScanJobLogLevel: "info" | "warning" | "error";
+        /** @description Public representation of one structured `ScanJob` execution log entry. */
+        ScanJobLogResponse: {
+            /**
+             * Format: date-time
+             * @description UTC timestamp when the entry was persisted.
+             */
+            created_at: string;
+            /** @description Per-ScanJob cursor used to resume the live stream. */
+            id: string;
+            /** @description Entry severity. */
+            level: components["schemas"]["ScanJobLogLevel"];
+            /** @description One-line, sanitized progress message. */
+            message: string;
+        };
         /** @description Public API representation of a `ScanJob`. */
         ScanJobResponse: {
             /**
@@ -4110,6 +4356,27 @@ export interface components {
             tags?: {
                 [key: string]: string;
             } | null;
+        };
+        /** @description Partial update for public SCM settings; tokens are write-only and cleared explicitly. */
+        UpdatePublicScmSettingsRequest: {
+            /** @description Remove the configured GitHub token. */
+            clear_github_token?: boolean;
+            /** @description Remove the configured GitLab token. */
+            clear_gitlab_token?: boolean;
+            /** @description Replace the GitHub token after provider identity validation. */
+            github_token?: string | null;
+            /** @description Replace the GitLab token after provider identity validation. */
+            gitlab_token?: string | null;
+            /**
+             * Format: int32
+             * @description Reference inventory cache duration (`60..=86400` seconds).
+             */
+            inventory_cache_ttl_secs?: number | null;
+            /**
+             * Format: int32
+             * @description Concurrent public `ScanJob` limit (`0..=4`, where zero means unlimited).
+             */
+            max_active_scan_jobs?: number | null;
         };
         UpdateRegistryRequest: {
             clear_password?: boolean;
@@ -6665,6 +6932,308 @@ export interface operations {
             };
         };
     };
+    get_public_scm_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Non-secret public SCM settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicScmSettingsResponse"];
+                };
+            };
+            /** @description Organization SecurityLead role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    patch_public_scm_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdatePublicScmSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated non-secret public SCM settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicScmSettingsResponse"];
+                };
+            };
+            /** @description Invalid settings or token payload */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Provider token could not be verified */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Provider API verification was rate-limited; includes retry delay */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Provider is temporarily unavailable */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    import_public_repository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportPublicRepositoryRequest"];
+            };
+        };
+        responses: {
+            /** @description Public repository imported as a new project */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportPublicRepositoryResponse"];
+                };
+            };
+            /** @description Invalid URL, slug, name, or subpath */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization SecurityLead role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or public repository not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Repository or project slug is already imported */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Repository is not publicly accessible */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Local pacing, a concurrent request, or provider rate limit; includes retry delay */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Public SCM provider is temporarily unavailable */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    probe_public_repository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublicScmProbeRequest"];
+            };
+        };
+        responses: {
+            /** @description Public repository identity and reference inventory */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicScmProbeResponse"];
+                };
+            };
+            /** @description Invalid URL or organization setting */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization SecurityLead role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or public repository not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Public repository integration is disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Repository is not publicly accessible */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Local pacing, a concurrent request, or provider rate limit; includes retry delay */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Public SCM provider is temporarily unavailable */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
     list_org_members: {
         parameters: {
             query?: never;
@@ -7625,6 +8194,72 @@ export interface operations {
             };
             /** @description ScanJob is already succeeded or failed */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    stream_scan_job_logs: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Last received log ID used to resume the stream */
+                "Last-Event-ID"?: string | null;
+            };
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description Project slug or UUID */
+                project: string;
+                /** @description ScanJob UUID */
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read-only Server-Sent Events log stream */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Invalid Last-Event-ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Requires Viewer+ role on project */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization, project, or ScanJob not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

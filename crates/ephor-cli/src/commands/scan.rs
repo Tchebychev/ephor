@@ -149,8 +149,13 @@ fn scan_dependencies(
     offline: bool,
 ) -> Option<Collected> {
     pillars.contains(&Pillar::Sca).then(|| {
-        let mut collected =
-            collect_dependency_graphs(&args.target, &config.scan.exclude, !offline, &[]);
+        let mut collected = collect_dependency_graphs(
+            &args.target,
+            &config.scan.exclude,
+            &config.engines.sca.exclude,
+            !offline,
+            &[],
+        );
         let missing = if config.engines.sca.provider != "osv" {
             collected.graphs.iter().map(|g| g.ecosystem).collect()
         } else if offline {

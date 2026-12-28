@@ -30,6 +30,7 @@ test("admin creation actions share their section headers and technical taglines 
   await expect(webhooksCard.getByTestId("open-webhook-editor")).toBeVisible();
 
   await page.getByTestId("admin-nav-github").click();
+  await page.getByTestId("scm-source-mode-private-github").click();
   await expect(page.getByTestId("github-section-header")).toHaveClass(
     /cc-admin-section-header/,
   );
@@ -40,6 +41,7 @@ test("admin creation actions share their section headers and technical taglines 
     page.getByTestId("gh-installations-list").getByRole("status").locator(".cc-admin-empty-state"),
   ).toHaveCSS("border-style", "dashed");
   await page.getByTestId("admin-nav-gitlab").click();
+  await page.getByTestId("scm-source-mode-private-gitlab").click();
   await expect(page.getByTestId("gitlab-section-header")).toHaveClass(
     /cc-admin-section-header/,
   );

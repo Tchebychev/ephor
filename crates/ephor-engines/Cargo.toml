@@ -13,6 +13,7 @@ ephor-core.workspace = true
 ignore.workspace = true
 rayon.workspace = true
 regex.workspace = true
+semver = "1"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

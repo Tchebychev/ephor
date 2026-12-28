@@ -29,6 +29,30 @@ pub struct RunOptions {
 #[derive(Debug, Default)]
 pub struct Runner;
 
+/// Progress notifications emitted around each active engine execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunnerEvent {
+    ScannerStarted {
+        engine: String,
+        pillar: Pillar,
+    },
+    ScannerFinished {
+        engine: String,
+        pillar: Pillar,
+        status: RunnerEventStatus,
+        findings_count: usize,
+        duration_ms: u64,
+    },
+}
+
+/// Outcome of an individual scanner, without exposing engine error text to observers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunnerEventStatus {
+    Succeeded,
+    Failed,
+    Skipped,
+}
+
 impl Runner {
     pub fn run(&self, scanners: &[Box<dyn Scanner>], options: &RunOptions) -> ScanReport {
         self.run_cancellable(scanners, options, None)
@@ -40,6 +64,23 @@ impl Runner {
         options: &RunOptions,
         cancel: Option<&AtomicBool>,
     ) -> ScanReport {
+        self.run_cancellable_with_events(scanners, options, cancel, |_| {})
+    }
+
+    /// Runs every active scanner while reporting start/finish events to a thread-safe observer.
+    ///
+    /// Error details are deliberately excluded from [`RunnerEvent`] so callers can safely
+    /// persist progress without accidentally exposing scanner output or source data.
+    pub fn run_cancellable_with_events<F>(
+        &self,
+        scanners: &[Box<dyn Scanner>],
+        options: &RunOptions,
+        cancel: Option<&AtomicBool>,
+        observer: F,
+    ) -> ScanReport
+    where
+        F: Fn(RunnerEvent) + Send + Sync,
+    {
         let (exclude_matcher, mut warnings) =
             ExcludeMatcher::from_patterns(&options.request.excludes);
 
@@ -51,7 +92,7 @@ impl Runner {
 
         let results: Vec<(EngineOutcome, Vec<Finding>)> = active_scanners
             .par_iter()
-            .map(|scanner| execute_one(*scanner, &options.request, cancel))
+            .map(|scanner| execute_one(*scanner, &options.request, cancel, &observer))
             .collect();
 
         let target = &options.request.target;
@@ -179,16 +220,23 @@ fn execute_one(
     scanner: &dyn Scanner,
     request: &ScanRequest,
     cancel: Option<&AtomicBool>,
+    observer: &(dyn Fn(RunnerEvent) + Sync),
 ) -> (EngineOutcome, Vec<Finding>) {
     let start = Instant::now();
+    let engine = scanner.name().to_string();
+    let pillar = scanner.pillar();
+    observer(RunnerEvent::ScannerStarted {
+        engine: engine.clone(),
+        pillar,
+    });
     let result = scanner.scan_cancellable(request, cancel);
     let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
 
-    match result {
+    let (outcome, findings) = match result {
         Ok(findings) => {
             let outcome = EngineOutcome {
-                engine: scanner.name().to_string(),
-                pillar: scanner.pillar(),
+                engine: engine.clone(),
+                pillar,
                 status: EngineStatus::Succeeded,
                 findings_count: findings.len(),
                 duration_ms,
@@ -197,8 +245,8 @@ fn execute_one(
         }
         Err(EngineError::Skipped(reason)) => {
             let outcome = EngineOutcome {
-                engine: scanner.name().to_string(),
-                pillar: scanner.pillar(),
+                engine: engine.clone(),
+                pillar,
                 status: EngineStatus::Skipped { reason },
                 findings_count: 0,
                 duration_ms,
@@ -207,8 +255,8 @@ fn execute_one(
         }
         Err(err) => {
             let outcome = EngineOutcome {
-                engine: scanner.name().to_string(),
-                pillar: scanner.pillar(),
+                engine: engine.clone(),
+                pillar,
                 status: EngineStatus::Failed {
                     reason: err.to_string(),
                 },
@@ -217,7 +265,22 @@ fn execute_one(
             };
             (outcome, Vec::new())
         }
-    }
+    };
+
+    let status = match outcome.status {
+        EngineStatus::Succeeded => RunnerEventStatus::Succeeded,
+        EngineStatus::Failed { .. } => RunnerEventStatus::Failed,
+        EngineStatus::Skipped { .. } => RunnerEventStatus::Skipped,
+    };
+    observer(RunnerEvent::ScannerFinished {
+        engine,
+        pillar,
+        status,
+        findings_count: outcome.findings_count,
+        duration_ms,
+    });
+
+    (outcome, findings)
 }
 
 fn build_summary(
@@ -261,6 +324,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use super::*;
     use crate::model::{Location, Severity};
@@ -392,6 +456,85 @@ mod tests {
         assert_eq!(report.warnings, Vec::<String>::new());
         assert_eq!(report.summary.engines_succeeded, 1);
         assert_eq!(report.summary.engines_failed, 1);
+    }
+
+    #[test]
+    fn notifies_observer_when_each_active_scanner_starts_and_finishes() {
+        let scanners: Vec<Box<dyn Scanner>> = vec![
+            Box::new(FakeScanner {
+                name: "sast-engine",
+                pillar: Pillar::Sast,
+                findings: Vec::new(),
+                fail: false,
+            }),
+            Box::new(FakeScanner {
+                name: "sca-engine",
+                pillar: Pillar::Sca,
+                findings: Vec::new(),
+                fail: true,
+            }),
+        ];
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let observed_events = Arc::clone(&events);
+
+        let report = Runner.run_cancellable_with_events(
+            &scanners,
+            &RunOptions {
+                request: ScanRequest {
+                    target: PathBuf::from("."),
+                    mode: ScanMode::Full,
+                    diff_scope: None,
+                    excludes: Vec::new(),
+                    offline: true,
+                },
+                pillars: vec![Pillar::Sast, Pillar::Sca],
+                honor_legacy_ignores: false,
+                baseline: None,
+                today_ymd: Some("2026-12-17".to_string()),
+            },
+            None,
+            move |event| observed_events.lock().expect("lock events").push(event),
+        );
+
+        assert_eq!(report.outcomes.len(), 2);
+        let events = events.lock().expect("lock events");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, RunnerEvent::ScannerStarted { .. }))
+                .count(),
+            2
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, RunnerEvent::ScannerFinished { .. }))
+                .count(),
+            2
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            RunnerEvent::ScannerFinished {
+                engine,
+                status: RunnerEventStatus::Failed,
+                findings_count: 0,
+                ..
+            } if engine == "sca-engine"
+        )));
+        for engine in ["sast-engine", "sca-engine"] {
+            let started = events
+                .iter()
+                .position(|event| matches!(event, RunnerEvent::ScannerStarted { engine: name, .. } if name == engine))
+                .expect("scanner start event");
+            let finished = events
+                .iter()
+                .position(|event| matches!(event, RunnerEvent::ScannerFinished { engine: name, .. } if name == engine))
+                .expect("scanner finish event");
+            assert!(
+                started < finished,
+                "each scanner must finish after it starts"
+            );
+        }
     }
 
     #[test]
