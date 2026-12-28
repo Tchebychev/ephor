@@ -72,6 +72,8 @@ test("Admin configures cron ScanJobs for all or selected organization projects",
     await scheduleTab.evaluate((element) => element.scrollWidth <= element.clientWidth),
   ).toBe(true);
   await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(scheduleTab.getByRole("table", { name: "Projets accessibles" })).toBeVisible();
+  await expect(scheduleTab.getByRole("columnheader", { name: "Slug" })).toBeVisible();
   await expect(page.getByTestId("organization-scan-schedule-project-payments-api")).toBeVisible();
 
   await page.getByTestId("organization-scan-schedule-project-payments-api").check();
