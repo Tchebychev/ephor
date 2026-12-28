@@ -217,7 +217,7 @@ test("an administrator configures a private registry without ever reading its pa
   await login(page);
   await page.getByTestId("admin-nav-registries").click();
   const tab = page.getByTestId("registries-tab");
-  await expect(tab.getByTestId("registry-resolution-toggle")).not.toBeChecked();
+  await expect(tab.getByTestId("registry-resolution-toggle")).toHaveCount(0);
 
   await tab.getByTestId("add-registry-btn").click();
   const modal = page.getByTestId("registry-editor-modal");
@@ -239,9 +239,6 @@ test("an administrator configures a private registry without ever reading its pa
   await modal.getByTestId("save-registry-btn").click();
   await expect(modal.getByTestId("registry-editor-error")).toContainText("password");
   await modal.getByRole("button", { name: "Annuler" }).click();
-
-  await tab.getByTestId("registry-resolution-toggle").check();
-  await expect(tab.getByTestId("registry-resolution-toggle")).toBeChecked();
 
   await tab.getByTestId("delete-registry-corp").click();
   await page.getByTestId("confirm-dialog-confirm").click();
