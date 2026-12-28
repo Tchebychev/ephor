@@ -80,7 +80,7 @@ export function OrganizationScanScheduleList({
                 </div>
                 <div className="cc-conn-card-meta">
                   {schedule.all_projects
-                    ? `Tous les projets actuels (${schedule.project_ids.length})`
+                    ? "Tous les projets de l’organisation"
                     : schedule.project_ids.map((id) => projectName(projects, id)).join(", ")}
                 </div>
                 <div className="cc-conn-card-meta">

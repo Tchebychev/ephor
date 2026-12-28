@@ -3255,9 +3255,9 @@ export interface components {
             /** @description Granted `Organization`-level RBAC role. */
             role: components["schemas"]["RbacRole"];
         };
-        /** @description One organization-level cron applied to all current projects or an explicit project subset. */
+        /** @description One organization-level cron applied to all current and future projects or an explicit subset. */
         OrganizationScanScheduleRequest: {
-            /** @description Apply to all projects that currently belong to the organization. */
+            /** @description Apply to all projects that currently belong to the organization and any added later. */
             all_projects: boolean;
             /** @description 5-field POSIX cron expression (`minute hour dom month dow`, interval >= 1 hour). */
             cron_expr: string;
@@ -3275,6 +3275,7 @@ export interface components {
         };
         /** @description Public API representation of an organization-level cron. */
         OrganizationScanScheduleResponse: {
+            /** @description Whether this schedule includes all current and future organization projects. */
             all_projects: boolean;
             /** Format: date-time */
             created_at: string;
@@ -3290,6 +3291,7 @@ export interface components {
             /** Format: uuid */
             organization_id: string;
             pillars: string[];
+            /** @description Project targets currently synchronized to per-project schedules. */
             project_ids: string[];
             ref_kind: components["schemas"]["GitRefKind"];
             ref_short_name?: string | null;

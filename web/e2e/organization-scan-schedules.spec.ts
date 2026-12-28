@@ -44,17 +44,6 @@ test("Admin configures cron ScanJobs for all or selected organization projects",
     schedules.push(schedule);
     await route.fulfill({ status: 201, json: schedule });
   });
-  await page.route(`**${organizationPath}/scan-schedules/preview`, async (route) => {
-    await route.fulfill({
-      status: 200,
-      json: {
-        cron_expr: "0 2 * * *",
-        timezone: "UTC",
-        next_runs: [new Date(Date.now() + 3_600_000).toISOString()],
-      },
-    });
-  });
-
   await page.goto(`${server.baseUrl}/admin/scan-schedules`);
   await expect(page.getByText("Session cookie HttpOnly")).toHaveCount(0);
   await expect(page.getByText("100% self-hosted · Zéro CDN")).toHaveCount(0);
@@ -62,9 +51,23 @@ test("Admin configures cron ScanJobs for all or selected organization projects",
   await page.getByTestId("login-password-input").fill(server.adminPassword);
   await page.getByTestId("login-submit-btn").click();
   await expect(page.getByTestId("admin-page")).toBeVisible();
-  await expect(page.getByTestId("organization-scan-schedules-tab")).toBeVisible();
-  await page.setViewportSize({ width: 320, height: 800 });
   const scheduleTab = page.getByTestId("organization-scan-schedules-tab");
+  await expect(scheduleTab).toBeVisible();
+  const typography = await scheduleTab.evaluate((element) => ({
+    base: getComputedStyle(element).fontSize,
+    fieldLabels: Array.from(element.querySelectorAll(".cc-wizard-field"), (field) =>
+      getComputedStyle(field).fontSize,
+    ),
+    fieldInputs: Array.from(element.querySelectorAll(".cc-wizard-field .cc-input"), (input) =>
+      getComputedStyle(input).fontSize,
+    ),
+  }));
+  expect(typography.base).toBe("12px");
+  expect(typography.fieldLabels).toEqual(["12px", "12px"]);
+  expect(typography.fieldInputs).toEqual(["12px", "12px"]);
+  await expect(scheduleTab).toContainText("inclut automatiquement les projets ajoutés ultérieurement");
+  await expect(page.getByTestId("preview-organization-scan-schedule")).toHaveCount(0);
+  await page.setViewportSize({ width: 320, height: 800 });
   expect(
     await scheduleTab.evaluate((element) => element.scrollWidth <= element.clientWidth),
   ).toBe(true);
@@ -72,10 +75,6 @@ test("Admin configures cron ScanJobs for all or selected organization projects",
   await expect(page.getByTestId("organization-scan-schedule-project-payments-api")).toBeVisible();
 
   await page.getByTestId("organization-scan-schedule-project-payments-api").check();
-  await page.getByTestId("preview-organization-scan-schedule").click();
-  await expect(page.getByTestId("organization-scan-schedule-preview")).toContainText(
-    "Prochaines exécutions",
-  );
   await page.getByTestId("save-organization-scan-schedule").click();
   await expect(page.getByTestId("organization-scan-schedule-schedule-1")).toContainText(
     "payments-api",
@@ -84,7 +83,7 @@ test("Admin configures cron ScanJobs for all or selected organization projects",
   await page.getByTestId("organization-scan-schedule-scope-all").check();
   await page.getByTestId("save-organization-scan-schedule").click();
   await expect(page.getByTestId("organization-scan-schedule-schedule-2")).toContainText(
-    "Tous les projets actuels",
+    "Tous les projets de l’organisation",
   );
   expect(schedules.map((schedule) => schedule.all_projects)).toEqual([false, true]);
 });

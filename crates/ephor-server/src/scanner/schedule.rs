@@ -515,6 +515,113 @@ struct DueScheduleRow {
     pillars: Vec<String>,
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct MissingOrganizationScheduleProjectRow {
+    schedule_id: Uuid,
+    organization_id: Uuid,
+    project_id: Uuid,
+    ref_kind: GitRefKind,
+    ref_short_name: Option<String>,
+    cron_expr: String,
+    timezone: String,
+    pillars: Vec<String>,
+    enabled: bool,
+    created_by: Option<Uuid>,
+    existing_next_run_at: Option<DateTime<Utc>>,
+}
+
+async fn sync_future_organization_schedule_projects(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    now_utc: DateTime<Utc>,
+) -> ServerResult<()> {
+    let missing: Vec<MissingOrganizationScheduleProjectRow> = sqlx::query_as(
+        "SELECT os.id AS schedule_id, os.organization_id, p.id AS project_id,
+                os.ref_kind, os.ref_short_name, os.cron_expr, os.timezone,
+                os.pillars, os.enabled, os.created_by, runs.next_run_at AS existing_next_run_at
+         FROM organization_scan_schedules os
+         JOIN projects p ON p.organization_id = os.organization_id
+         LEFT JOIN scan_schedules ss
+           ON ss.organization_schedule_id = os.id AND ss.project_id = p.id
+         LEFT JOIN LATERAL (
+             SELECT MIN(existing.next_run_at) AS next_run_at
+             FROM scan_schedules existing
+             WHERE existing.organization_schedule_id = os.id
+         ) runs ON TRUE
+         WHERE os.all_projects = TRUE AND ss.id IS NULL
+         ORDER BY os.id, p.id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+
+    for row in missing {
+        let cron = match CronSchedule::parse(&row.cron_expr) {
+            Ok(cron) => cron,
+            Err(error) => {
+                tracing::error!(
+                    organization_schedule_id = %row.schedule_id,
+                    project_id = %row.project_id,
+                    %error,
+                    "cannot add project to organization scan schedule"
+                );
+                continue;
+            }
+        };
+        let timezone = match Tz::from_str(&row.timezone) {
+            Ok(timezone) => timezone,
+            Err(error) => {
+                tracing::error!(
+                    organization_schedule_id = %row.schedule_id,
+                    project_id = %row.project_id,
+                    timezone = %row.timezone,
+                    %error,
+                    "cannot add project to organization scan schedule"
+                );
+                continue;
+            }
+        };
+        let id = Uuid::new_v4();
+        // Keep new projects on the same cron occurrence while existing projects are in its jitter window.
+        let after_utc = row.existing_next_run_at.map_or(now_utc, |next_run_at| {
+            next_run_at - ChronoDuration::seconds(MAX_SCHEDULE_JITTER_SECS + 1)
+        });
+        let Some(nominal_next_run) = cron.next_after(after_utc, timezone) else {
+            tracing::error!(
+                organization_schedule_id = %row.schedule_id,
+                project_id = %row.project_id,
+                "organization scan schedule has no reachable next run"
+            );
+            continue;
+        };
+        let next_run_at = nominal_next_run + compute_schedule_jitter(id, nominal_next_run);
+
+        sqlx::query(
+            "INSERT INTO scan_schedules (
+                id, organization_id, project_id, organization_schedule_id,
+                ref_kind, ref_short_name, cron_expr, timezone, pillars,
+                enabled, next_run_at, created_by
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(row.organization_id)
+        .bind(row.project_id)
+        .bind(row.schedule_id)
+        .bind(row.ref_kind)
+        .bind(row.ref_short_name)
+        .bind(&row.cron_expr)
+        .bind(&row.timezone)
+        .bind(&row.pillars)
+        .bind(row.enabled)
+        .bind(next_run_at)
+        .bind(row.created_by)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    Ok(())
+}
+
 /// Summary returned by [`tick_due_scan_schedules_at`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ScheduleTickSummary {
@@ -524,8 +631,8 @@ pub struct ScheduleTickSummary {
     pub jobs_created: usize,
 }
 
-/// Evaluates all enabled `ScanSchedule`s due at `now_utc` under a PostgreSQL transaction advisory
-/// lock so concurrent HA worker pods never double-trigger a schedule.
+/// Synchronizes all-project organization schedules, then evaluates due `ScanSchedule`s under a
+/// PostgreSQL transaction advisory lock so concurrent HA worker pods never double-trigger a schedule.
 #[allow(clippy::too_many_lines)]
 pub async fn tick_due_scan_schedules_at(
     pool: &PgPool,
@@ -541,6 +648,8 @@ pub async fn tick_due_scan_schedules_at(
         tx.rollback().await?;
         return Ok(ScheduleTickSummary::default());
     }
+
+    sync_future_organization_schedule_projects(&mut tx, now_utc).await?;
 
     let due: Vec<DueScheduleRow> = sqlx::query_as(
         "SELECT s.id, s.organization_id, s.project_id, s.ref_kind, s.ref_short_name,
