@@ -116,7 +116,7 @@ async function uploadGraph(page: Page) {
     .toBe("completed");
 }
 
-test("the dependency tree expands, searches, filters vulnerabilities and opens alerts", async ({
+test("the dependency tree expands, filters and focuses a selected vulnerable package", async ({
   page,
 }) => {
   await login(page);
@@ -165,13 +165,17 @@ test("the dependency tree expands, searches, filters vulnerabilities and opens a
   await expect(row("fastapi@0.115.0")).toHaveCount(0);
 
   await row("urllib3@2.2.3").click();
-  await expect(page.getByTestId("dependency-paths")).toContainText(
+  const dependencyFocus = page.getByTestId("dependency-focus-view");
+  await expect(dependencyFocus).toBeVisible();
+  await expect(dependencyFocus).toContainText("CVE-2025-4812");
+  await expect(dependencyFocus).toContainText("2.3.1");
+  await expect(page.getByTestId("alert-inspector")).toHaveCount(0);
+  await dependencyFocus.getByText("Chemins d’introduction").click();
+  await expect(dependencyFocus.getByTestId("dependency-paths")).toContainText(
     "requests@2.32.3 › urllib3@2.2.3",
   );
-  await page.getByTestId("dependency-open-alert").click();
-  await expect(page.getByTestId("alert-inspector")).toContainText("CVE-2025-4812");
-
-  await page.getByRole("button", { name: "Fermer le détail de l'alerte" }).click();
+  await dependencyFocus.getByTestId("dependency-focus-back").click();
+  await expect(tree).toBeVisible();
   await page.setViewportSize({ width: 320, height: 640 });
   await expect(projectNavigation).toBeVisible();
   await expect(projectNavigation.getByTestId("project-view-dependencies")).toBeVisible();
