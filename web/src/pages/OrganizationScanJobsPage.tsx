@@ -95,7 +95,7 @@ export function OrganizationScanJobsPage({
               Impossible de charger les analyses de cette organisation.
             </div>
           ) : jobs.length === 0 ? (
-            <div role="status" className="cc-card">
+            <div role="status" className="cc-card" style={{ fontSize: 12 }}>
               Aucune analyse serveur en attente ou en cours.
             </div>
           ) : (

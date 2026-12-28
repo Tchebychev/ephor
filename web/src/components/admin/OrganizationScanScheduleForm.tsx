@@ -1,8 +1,7 @@
 import type { FormEvent } from "react";
-import { CalendarClock, Save, X } from "lucide-react";
+import { Save, X } from "lucide-react";
 
-import type { PreviewScanScheduleResponse, ProjectResponse } from "../../types/domain";
-import { formatTimestamp } from "../../types/domain";
+import type { ProjectResponse } from "../../types/domain";
 import { OrganizationScanScheduleProjectPicker } from "./OrganizationScanScheduleProjectPicker";
 
 const CRON_PRESETS = [
@@ -24,8 +23,6 @@ export interface OrganizationScanScheduleFormProps {
   scope: "selected" | "all";
   projectSearch: string;
   selectedProjectIds: string[];
-  preview: PreviewScanScheduleResponse | null;
-  previewPending: boolean;
   savePending: boolean;
   canSave: boolean;
   feedback: { kind: "ok" | "err"; text: string } | null;
@@ -34,7 +31,6 @@ export interface OrganizationScanScheduleFormProps {
   onScopeChange: (value: "selected" | "all") => void;
   onProjectSearchChange: (value: string) => void;
   onToggleProject: (projectId: string) => void;
-  onPreview: () => void;
   onCancel: () => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }
@@ -50,8 +46,6 @@ export function OrganizationScanScheduleForm({
   scope,
   projectSearch,
   selectedProjectIds,
-  preview,
-  previewPending,
   savePending,
   canSave,
   feedback,
@@ -60,7 +54,6 @@ export function OrganizationScanScheduleForm({
   onScopeChange,
   onProjectSearchChange,
   onToggleProject,
-  onPreview,
   onCancel,
   onSubmit,
 }: OrganizationScanScheduleFormProps) {
@@ -72,8 +65,9 @@ export function OrganizationScanScheduleForm({
             Planification cron par organisation
           </h2>
           <p style={{ margin: "5px 0 0", color: "var(--text-muted)", fontSize: 12 }}>
-            Chaque échéance crée un ScanJob pour les projets ciblés. « Tous » prend un instantané
-            des projets actuels. Les projets doivent être liés à un SCM autorisant les ScanJobs.
+            Chaque échéance crée un ScanJob pour les projets ciblés. « Tous » inclut automatiquement
+            les projets ajoutés ultérieurement. Les projets doivent être liés à un SCM autorisant les
+            ScanJobs.
           </p>
         </div>
       </div>
@@ -149,7 +143,7 @@ export function OrganizationScanScheduleForm({
                   checked={scope === "all"}
                   onChange={() => onScopeChange("all")}
                 />
-                Tous les projets actuels de l’organisation
+                Tous les projets de l’organisation
               </label>
             )}
           </div>
@@ -167,18 +161,6 @@ export function OrganizationScanScheduleForm({
           />
         )}
 
-        {scope === "all" && (
-          <p style={{ margin: 0, color: "var(--text-muted)", fontSize: 11.5 }}>
-            Les projets ajoutés plus tard ne seront pas inclus automatiquement.
-          </p>
-        )}
-
-        {preview && (
-          <div role="status" data-testid="organization-scan-schedule-preview">
-            Prochaines exécutions :{" "}
-            {preview.next_runs.map(formatTimestamp).join(" · ")}
-          </div>
-        )}
         {feedback && (
           <p
             role={feedback.kind === "err" ? "alert" : "status"}
@@ -192,16 +174,6 @@ export function OrganizationScanScheduleForm({
         )}
 
         <div className="cc-dialog-actions">
-          <button
-            type="button"
-            className="cc-btn"
-            data-testid="preview-organization-scan-schedule"
-            onClick={onPreview}
-            disabled={previewPending || !cronExpr.trim()}
-          >
-            <CalendarClock size={12} />
-            {previewPending ? "Calcul…" : "Prévisualiser"}
-          </button>
           {editing && (
             <button type="button" className="cc-btn" onClick={onCancel}>
               <X size={12} /> Annuler la modification

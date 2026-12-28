@@ -39,10 +39,6 @@ export function useOrganizationScanSchedules(organization: Organization) {
       queryKey: ["organization-scan-schedules", organization.slug],
     });
   };
-  const previewMutation = useMutation({
-    mutationFn: ({ cronExpr, timezone }: { cronExpr: string; timezone: string }) =>
-      api.previewScanSchedule(organization.slug, { cron_expr: cronExpr, timezone }),
-  });
   const saveMutation = useMutation({
     mutationFn: ({
       scheduleId,
@@ -77,7 +73,6 @@ export function useOrganizationScanSchedules(organization: Organization) {
   return {
     projectsQuery,
     schedulesQuery,
-    previewMutation,
     saveMutation,
     toggleMutation,
     deleteMutation,

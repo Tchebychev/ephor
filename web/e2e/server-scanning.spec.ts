@@ -555,3 +555,24 @@ test("Admin sees active ScanJobs across the selected organization", async ({ pag
   );
   await expect(page.getByTestId(`org-scan-job-${server.projectSlug}`)).toContainText("En cours");
 });
+
+test("Organization ScanJobs empty state uses compact typography", async ({ page }) => {
+  const jobsUrl = `/api/v1/organizations/${encodeURIComponent(server.orgSlug)}/scan-jobs`;
+  await page.route(`**${jobsUrl}?*`, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ items: [], limit: 100, offset: 0, has_more: false }),
+    }),
+  );
+
+  await login(page, "/", server.adminEmail, server.adminPassword);
+  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await page.getByTestId("scope-org-scan-jobs-btn").click();
+
+  const emptyState = page.getByText("Aucune analyse serveur en attente ou en cours.", {
+    exact: true,
+  });
+  await expect(emptyState).toBeVisible();
+  expect(await emptyState.evaluate((element) => getComputedStyle(element).fontSize)).toBe("12px");
+});

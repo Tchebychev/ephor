@@ -4,7 +4,6 @@ import type { AdminTabProps } from "../../extensions/registry";
 import type {
   OrganizationScanScheduleRequest,
   OrganizationScanScheduleResponse,
-  PreviewScanScheduleResponse,
 } from "../../types/domain";
 import {
   effectiveOrgRole,
@@ -26,7 +25,6 @@ export function OrganizationScanSchedulesTab({ me, organization }: AdminTabProps
   const [scope, setScope] = useState<"selected" | "all">("selected");
   const [projectSearch, setProjectSearch] = useState("");
   const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([]);
-  const [preview, setPreview] = useState<PreviewScanScheduleResponse | null>(null);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [scheduleToDelete, setScheduleToDelete] =
     useState<OrganizationScanScheduleResponse | null>(null);
@@ -38,7 +36,6 @@ export function OrganizationScanSchedulesTab({ me, organization }: AdminTabProps
   const {
     projectsQuery,
     schedulesQuery,
-    previewMutation,
     saveMutation,
     toggleMutation,
     deleteMutation,
@@ -60,7 +57,6 @@ export function OrganizationScanSchedulesTab({ me, organization }: AdminTabProps
     setScope("selected");
     setProjectSearch("");
     setSelectedProjectIds([]);
-    setPreview(null);
   }
 
   function startEditing(schedule: OrganizationScanScheduleResponse) {
@@ -69,7 +65,6 @@ export function OrganizationScanSchedulesTab({ me, organization }: AdminTabProps
     setTimezone(schedule.timezone);
     setScope(schedule.all_projects ? "all" : "selected");
     setSelectedProjectIds(schedule.all_projects ? [] : schedule.project_ids);
-    setPreview(null);
     setFeedback(null);
   }
 
@@ -110,22 +105,6 @@ export function OrganizationScanSchedulesTab({ me, organization }: AdminTabProps
     );
   }
 
-  function previewSchedule() {
-    previewMutation.mutate(
-      { cronExpr: cronExpr.trim(), timezone: timezone.trim() || "UTC" },
-      {
-        onSuccess: (result) => {
-          setPreview(result);
-          setFeedback(null);
-        },
-        onError: (error) => {
-          setPreview(null);
-          setFeedback({ kind: "err", text: messageFromError(error, "Expression cron invalide.") });
-        },
-      },
-    );
-  }
-
   function toggleProject(projectId: string) {
     setSelectedProjectIds((current) =>
       current.includes(projectId)
@@ -157,8 +136,6 @@ export function OrganizationScanSchedulesTab({ me, organization }: AdminTabProps
         scope={scope}
         projectSearch={projectSearch}
         selectedProjectIds={selectedProjectIds}
-        preview={preview}
-        previewPending={previewMutation.isPending}
         savePending={saveMutation.isPending}
         canSave={
           !projectsQuery.isPending &&
@@ -168,16 +145,13 @@ export function OrganizationScanSchedulesTab({ me, organization }: AdminTabProps
         feedback={feedback}
         onCronChange={(value) => {
           setCronExpr(value);
-          setPreview(null);
         }}
         onTimezoneChange={(value) => {
           setTimezone(value);
-          setPreview(null);
         }}
         onScopeChange={setScope}
         onProjectSearchChange={setProjectSearch}
         onToggleProject={toggleProject}
-        onPreview={previewSchedule}
         onCancel={resetForm}
         onSubmit={submit}
       />
