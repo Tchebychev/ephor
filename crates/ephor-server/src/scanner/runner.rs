@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Instant;
 
+use chrono::{DateTime, Utc};
 use ephor_core::dependencies::{mark_unanalyzed, DependencyGraph};
 use ephor_core::exclude::ExcludeMatcher;
 use ephor_core::model::Pillar;
@@ -204,6 +205,10 @@ async fn handle_claimed_scanner_job(
             let _ =
                 fail_claimed_job(&pool, &queue_job, ctx.config.base_retry_backoff, &reason).await;
         }
+        Err(ScanJobExecError::RateLimited { retry_at, reason }) => {
+            handle_rate_limited_scan_job(&pool, &ctx, &queue_job, scan_job_id, retry_at, &reason)
+                .await;
+        }
         Err(
             ScanJobExecError::Permanent(reason)
             | ScanJobExecError::QuotaExceeded(reason)
@@ -272,8 +277,63 @@ enum ScanJobExecError {
     QuotaExceeded(String),
     Timeout(String),
     Transient(String),
+    RateLimited {
+        retry_at: DateTime<Utc>,
+        reason: String,
+    },
     Cancelled,
     PodShutdown,
+}
+
+async fn handle_rate_limited_scan_job(
+    pool: &PgPool,
+    ctx: &ScannerContext,
+    queue_job: &Job,
+    scan_job_id: Uuid,
+    retry_at: DateTime<Utc>,
+    reason: &str,
+) {
+    match defer_scan_job_for_rate_limit(pool, scan_job_id, queue_job, retry_at, reason).await {
+        Ok(true) => {
+            tracing::info!(
+                %scan_job_id,
+                retry_at = %retry_at,
+                "deferred public ScanJob until provider quota is available"
+            );
+        }
+        Ok(false) => {
+            let _ = mark_scan_job_cancelled(pool, scan_job_id).await;
+            let _ = complete_claimed_job(pool, queue_job.id).await;
+        }
+        Err(error) => {
+            tracing::error!(
+                %scan_job_id,
+                error = %error,
+                "failed deferring rate-limited public ScanJob"
+            );
+            let retry_reason = format!("failed deferring rate-limited public ScanJob: {error}");
+            let _ = fail_claimed_job(
+                pool,
+                queue_job,
+                ctx.config.base_retry_backoff,
+                &retry_reason,
+            )
+            .await;
+        }
+    }
+}
+
+fn map_git_fetch_error(error: GitFetchError, cancel: &CancellationToken) -> ScanJobExecError {
+    match error {
+        GitFetchError::Cancelled => ScanJobExecError::Cancelled,
+        GitFetchError::QuotaExceeded(reason) => ScanJobExecError::QuotaExceeded(reason),
+        GitFetchError::RateLimited { retry_at, reason } => {
+            ScanJobExecError::RateLimited { retry_at, reason }
+        }
+        GitFetchError::Transient(reason) => ScanJobExecError::Transient(reason),
+        GitFetchError::Failed(_) if cancel.is_cancelled() => ScanJobExecError::Cancelled,
+        GitFetchError::Failed(reason) => ScanJobExecError::Permanent(reason),
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -409,6 +469,14 @@ async fn execute_scan_job(
             );
             Err(ScanJobExecError::Permanent(reason))
         }
+        Err(error @ ScanJobExecError::RateLimited { .. }) => {
+            record_scan_job_finished(
+                &scan_job.trigger_kind,
+                "rate_limited",
+                started.elapsed().as_secs_f64(),
+            );
+            Err(error)
+        }
         Err(err) => Err(err),
     }
 }
@@ -444,12 +512,18 @@ async fn registry_resolution(
 fn collect_dependencies(
     target: &Path,
     excludes: &[String],
+    sca_excludes: &[String],
     database: Option<&Path>,
     registries: Option<(RegistryAccess, OutboundHttpClient)>,
     runtime: &Handle,
     cancel: Arc<AtomicBool>,
 ) -> (Vec<DependencyGraph>, Vec<String>) {
-    let (matcher, mut warnings) = ExcludeMatcher::from_patterns(excludes);
+    let exclusion_patterns = excludes
+        .iter()
+        .chain(sca_excludes)
+        .cloned()
+        .collect::<Vec<_>>();
+    let (matcher, mut warnings) = ExcludeMatcher::from_patterns(&exclusion_patterns);
     let collected = ephor_lockfiles::collect(target, &matcher);
     let mut graphs = collected.graphs;
     warnings.extend(collected.warnings);
@@ -499,9 +573,10 @@ async fn run_scan_pipeline(
     .await;
     let target = resolve_scm_git_target(pool, ctx, scan_job.organization_id, scan_job.project_id)
         .await
-        .map_err(ScanJobExecError::Permanent)?;
+        .map_err(|error| map_git_fetch_error(error, cancel))?;
 
     let fetched = fetch_repo_reference(
+        pool,
         scan_job.id,
         &target,
         scan_job.ref_kind,
@@ -513,17 +588,7 @@ async fn run_scan_pipeline(
         cancel,
     )
     .await
-    .map_err(|err| match err {
-        GitFetchError::Cancelled => ScanJobExecError::Cancelled,
-        GitFetchError::QuotaExceeded(msg) => ScanJobExecError::QuotaExceeded(msg),
-        GitFetchError::Failed(msg) => {
-            if cancel.is_cancelled() {
-                ScanJobExecError::Cancelled
-            } else {
-                ScanJobExecError::Permanent(msg)
-            }
-        }
-    })?;
+    .map_err(|error| map_git_fetch_error(error, cancel))?;
 
     append_progress_log(
         pool,
@@ -584,6 +649,7 @@ async fn run_scan_pipeline(
             collect_dependencies(
                 &scan_target,
                 &safe_cfg.excludes,
+                &safe_cfg.sca_excludes,
                 engine_provider.offline_database_dir().as_deref(),
                 registries,
                 &runtime,
@@ -786,7 +852,8 @@ async fn mark_scan_job_failed(
     scan_job_id: Uuid,
     reason: &str,
 ) -> Result<(), sqlx::Error> {
-    let truncated: String = reason.chars().take(1024).collect();
+    let sanitized_reason = crate::ingestion::redaction::scrub_text_for_secrets(reason);
+    let truncated: String = sanitized_reason.chars().take(1024).collect();
     let mut tx = pool.begin().await?;
     let result = sqlx::query(
         "UPDATE scan_jobs
@@ -801,13 +868,9 @@ async fn mark_scan_job_failed(
     .execute(&mut *tx)
     .await?;
     if result.rows_affected() > 0 {
-        logs::append_scan_job_log_tx(
-            &mut tx,
-            scan_job_id,
-            ScanJobLogLevel::Error,
-            "Analyse serveur échouée.",
-        )
-        .await?;
+        let log_message = format!("Analyse serveur échouée : {truncated}");
+        logs::append_scan_job_log_tx(&mut tx, scan_job_id, ScanJobLogLevel::Error, &log_message)
+            .await?;
     }
     tx.commit().await?;
     Ok(())
@@ -853,6 +916,64 @@ async fn requeue_scan_job_for_shutdown(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+async fn defer_scan_job_for_rate_limit(
+    pool: &PgPool,
+    scan_job_id: Uuid,
+    queue_job: &Job,
+    retry_at: DateTime<Utc>,
+    reason: &str,
+) -> Result<bool, sqlx::Error> {
+    let truncated_reason: String = reason.chars().take(1024).collect();
+    let log_message = format!(
+        "Public SCM provider quota unavailable; retry scheduled for {}.",
+        retry_at.to_rfc3339()
+    );
+    let mut tx = pool.begin().await?;
+    let scan_job_updated = sqlx::query(
+        "UPDATE scan_jobs
+         SET status = 'queued',
+             error_message = $2,
+             rate_limit_deferrals = rate_limit_deferrals + 1,
+             last_rate_limited_at = now(),
+             updated_at = now()
+         WHERE id = $1 AND status = 'running' AND cancel_requested_at IS NULL",
+    )
+    .bind(scan_job_id)
+    .bind(&truncated_reason)
+    .execute(&mut *tx)
+    .await?;
+    if scan_job_updated.rows_affected() != 1 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    logs::append_scan_job_log_tx(&mut tx, scan_job_id, ScanJobLogLevel::Warning, &log_message)
+        .await?;
+    let queue_job_updated = sqlx::query(
+        "UPDATE jobs
+         SET status = 'pending',
+             attempts = GREATEST(attempts - 1, 0),
+             locked_at = NULL,
+             locked_by = NULL,
+             run_at = GREATEST($2, now()),
+             last_error = $3,
+             updated_at = now()
+         WHERE id = $1 AND status = 'running'
+           AND locked_by IS NOT DISTINCT FROM $4",
+    )
+    .bind(queue_job.id)
+    .bind(retry_at)
+    .bind(&truncated_reason)
+    .bind(&queue_job.locked_by)
+    .execute(&mut *tx)
+    .await?;
+    if queue_job_updated.rows_affected() != 1 {
+        tx.rollback().await?;
+        return Err(sqlx::Error::RowNotFound);
+    }
+    tx.commit().await?;
+    Ok(true)
 }
 
 fn runner_event_log(event: RunnerEvent) -> (ScanJobLogLevel, String) {
@@ -908,10 +1029,19 @@ async fn persist_runner_events(
 
 #[cfg(test)]
 mod tests {
-    use super::runner_event_log;
+    use super::{
+        collect_dependencies, defer_scan_job_for_rate_limit, mark_scan_job_failed, runner_event_log,
+    };
     use crate::scanner::logs::ScanJobLogLevel as PersistedLogLevel;
+    use crate::scanner::{create_or_deduplicate_scan_job, ScanJobTrigger};
+    use crate::test_harness::TestDb;
+    use crate::{db, git_refs::GitRefKind, worker::Job};
+    use chrono::{Duration, Utc};
     use ephor_core::model::Pillar;
     use ephor_core::runner::{RunnerEvent, RunnerEventStatus};
+    use std::path::PathBuf;
+    use std::sync::{atomic::AtomicBool, Arc};
+    use uuid::Uuid;
 
     #[test]
     fn failed_engine_progress_log_omits_raw_error_details() {
@@ -925,5 +1055,291 @@ mod tests {
 
         assert_eq!(level, PersistedLogLevel::Error);
         assert_eq!(message, "Le moteur semgrep (sast) a échoué après 17 ms.");
+    }
+
+    #[tokio::test]
+    async fn failed_scan_job_log_includes_the_failure_reason() {
+        let Some((db, scan_job_id, _queue_job)) = running_public_scan_job_fixture().await else {
+            return;
+        };
+        let pool = db.pool();
+        let reason = "Workspace Git dépassant le quota autorisé (2149452417 octets > 2147483648 octets); password=example-only-not-a-real-secret";
+
+        mark_scan_job_failed(pool, scan_job_id, reason)
+            .await
+            .expect("mark ScanJob failed");
+
+        let message: String = sqlx::query_scalar(
+            "SELECT message FROM scan_job_logs
+             WHERE scan_job_id = $1 AND level = 'error'",
+        )
+        .bind(scan_job_id)
+        .fetch_one(pool)
+        .await
+        .expect("read failed ScanJob log");
+        assert_eq!(
+            message,
+            "Analyse serveur échouée : Workspace Git dépassant le quota autorisé (2149452417 octets > 2147483648 octets); password=[REDACTED]"
+        );
+
+        db.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn rate_limit_deferral_requeues_without_consuming_a_queue_attempt() {
+        let Some((db, scan_job_id, queue_job)) = running_public_scan_job_fixture().await else {
+            return;
+        };
+        let pool = db.pool();
+        let retry_at = Utc::now() + Duration::seconds(30);
+
+        assert!(defer_scan_job_for_rate_limit(
+            pool,
+            scan_job_id,
+            &queue_job,
+            retry_at,
+            "provider rate limit",
+        )
+        .await
+        .expect("defer public ScanJob"));
+
+        let (status, deferrals, last_limited): (String, i32, Option<chrono::DateTime<Utc>>) =
+            sqlx::query_as(
+                "SELECT status, rate_limit_deferrals, last_rate_limited_at
+                 FROM scan_jobs WHERE id = $1",
+            )
+            .bind(scan_job_id)
+            .fetch_one(pool)
+            .await
+            .expect("read deferred ScanJob");
+        assert_eq!(status, "queued");
+        assert_eq!(deferrals, 1);
+        assert!(last_limited.is_some());
+
+        let (queue_status, attempts, run_at, database_now): (
+            String,
+            i32,
+            chrono::DateTime<Utc>,
+            chrono::DateTime<Utc>,
+        ) = sqlx::query_as("SELECT status, attempts, run_at, now() FROM jobs WHERE id = $1")
+            .bind(queue_job.id)
+            .fetch_one(pool)
+            .await
+            .expect("read deferred queue job");
+        assert_eq!(queue_status, "pending");
+        assert_eq!(attempts, 0);
+        assert!(
+            run_at.timestamp_micros() >= retry_at.timestamp_micros(),
+            "scheduled run_at {run_at} is before retry_at {retry_at}; database now is {database_now}"
+        );
+
+        sqlx::query("UPDATE scan_jobs SET status = 'running' WHERE id = $1")
+            .bind(scan_job_id)
+            .execute(pool)
+            .await
+            .expect("simulate stale scanner execution");
+        sqlx::query(
+            "UPDATE jobs
+             SET status = 'running', locked_by = 'replacement-worker', locked_at = now()
+             WHERE id = $1",
+        )
+        .bind(queue_job.id)
+        .execute(pool)
+        .await
+        .expect("simulate queue lease takeover");
+        assert!(
+            defer_scan_job_for_rate_limit(
+                pool,
+                scan_job_id,
+                &queue_job,
+                retry_at,
+                "stale worker rate limit",
+            )
+            .await
+            .is_err(),
+            "a stale scanner worker must not requeue a job claimed by another worker"
+        );
+        let scan_status: String = sqlx::query_scalar("SELECT status FROM scan_jobs WHERE id = $1")
+            .bind(scan_job_id)
+            .fetch_one(pool)
+            .await
+            .expect("read scan status after stale deferral");
+        assert_eq!(scan_status, "running");
+
+        db.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn unlimited_public_scan_jobs_allow_another_job_while_one_is_running() {
+        let Some((db, active_scan_job_id, _queue_job)) = running_public_scan_job_fixture().await
+        else {
+            return;
+        };
+        let pool = db.pool();
+        let (organization_id, project_id): (Uuid, Uuid) =
+            sqlx::query_as("SELECT organization_id, project_id FROM scan_jobs WHERE id = $1")
+                .bind(active_scan_job_id)
+                .fetch_one(pool)
+                .await
+                .expect("read active public ScanJob owner");
+        sqlx::query(
+            "UPDATE organization_public_scm_settings
+             SET max_active_scan_jobs = 0
+             WHERE organization_id = $1",
+        )
+        .bind(organization_id)
+        .execute(pool)
+        .await
+        .expect("set unlimited public ScanJob concurrency");
+
+        let outcome = create_or_deduplicate_scan_job(
+            pool,
+            organization_id,
+            project_id,
+            None,
+            ScanJobTrigger::Manual,
+            GitRefKind::Branch,
+            "next",
+            &Pillar::all(),
+            None,
+        )
+        .await
+        .expect("queue public ScanJob without an organization limit");
+        assert!(outcome.created);
+        assert_eq!(outcome.job.status, "queued");
+
+        let active_jobs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)
+             FROM scan_jobs j
+             JOIN public_project_links l ON l.project_id = j.project_id
+             WHERE j.organization_id = $1
+               AND j.status IN ('queued', 'running')",
+        )
+        .bind(organization_id)
+        .fetch_one(pool)
+        .await
+        .expect("count active public ScanJobs");
+        assert_eq!(active_jobs, 2);
+
+        db.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn sca_only_exclusions_skip_fixture_lockfiles() {
+        struct TempRepo(PathBuf);
+
+        impl Drop for TempRepo {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let repo =
+            TempRepo(std::env::temp_dir().join(format!("ephor-sca-exclude-{}", Uuid::new_v4())));
+        let fixtures = repo.0.join("tests").join("fixtures");
+        std::fs::create_dir_all(&fixtures).expect("create SCA fixture directory");
+        let lockfile = r#"version = 3
+
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = ["direct"]
+
+[[package]]
+name = "direct"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+        std::fs::write(repo.0.join("Cargo.lock"), lockfile).expect("write project lockfile");
+        std::fs::write(fixtures.join("Cargo.lock"), lockfile).expect("write fixture lockfile");
+
+        let (graphs, _) = collect_dependencies(
+            &repo.0,
+            &[],
+            &["**/tests/fixtures/**".to_string()],
+            None,
+            None,
+            &tokio::runtime::Handle::current(),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        assert_eq!(graphs.len(), 1);
+        assert_eq!(graphs[0].manifest, "Cargo.lock");
+    }
+
+    async fn running_public_scan_job_fixture() -> Option<(TestDb, Uuid, Job)> {
+        let db = TestDb::with_migrations().await?;
+        let pool = db.pool();
+        let organization =
+            db::bootstrap_default_organization(pool, "rate-deferral-test", "Rate deferral test")
+                .await
+                .expect("bootstrap scan deferral organization");
+        sqlx::query(
+            "INSERT INTO organization_public_scm_settings (
+                organization_id, enabled, max_active_scan_jobs
+             )
+             VALUES ($1, TRUE, 1)",
+        )
+        .bind(organization.id)
+        .execute(pool)
+        .await
+        .expect("enable public scanning for deferral test");
+        let project_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO projects (
+                organization_id, slug, name, default_branch,
+                scm_provider, scm_external_repo_id, scm_repo_full_name
+             )
+             VALUES ($1, 'rate-limited', 'Rate limited', 'main',
+                     'github', '12345', 'octo/rate-limited')
+             RETURNING id",
+        )
+        .bind(organization.id)
+        .fetch_one(pool)
+        .await
+        .expect("create project");
+        sqlx::query(
+            "INSERT INTO public_project_links (
+                project_id, provider, host, repo_full_name, clone_url, web_url,
+                external_repo_id, identity_status
+             )
+             VALUES ($1, 'github', 'github.com', 'octo/rate-limited',
+                     'https://github.com/octo/rate-limited.git',
+                     'https://github.com/octo/rate-limited', '12345', 'active')",
+        )
+        .bind(project_id)
+        .execute(pool)
+        .await
+        .expect("link public repository");
+        let outcome = create_or_deduplicate_scan_job(
+            pool,
+            organization.id,
+            project_id,
+            None,
+            ScanJobTrigger::Manual,
+            GitRefKind::Branch,
+            "main",
+            &Pillar::all(),
+            None,
+        )
+        .await
+        .expect("create public ScanJob");
+        let scan_job_id = outcome.job.id;
+        sqlx::query("UPDATE scan_jobs SET status = 'running' WHERE id = $1")
+            .bind(scan_job_id)
+            .execute(pool)
+            .await
+            .expect("mark ScanJob running");
+        let queue_job: Job = sqlx::query_as(
+            "UPDATE jobs
+             SET status = 'running', attempts = 1, locked_at = now(), locked_by = 'test'
+             WHERE payload->>'scan_job_id' = $1
+             RETURNING id, job_type, payload, status, attempts, max_attempts, run_at,
+                       locked_at, locked_by, last_error, completed_at, created_at, updated_at",
+        )
+        .bind(scan_job_id.to_string())
+        .fetch_one(pool)
+        .await
+        .expect("claim scanner queue job");
+        Some((db, scan_job_id, queue_job))
     }
 }

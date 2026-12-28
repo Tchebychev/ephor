@@ -2,7 +2,11 @@ import { generateKeyPairSync, randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 import { expect, test, type Page } from "@playwright/test";
 
-import { startE2eServer, type E2eServerContext } from "./helpers/server-harness";
+import {
+  createE2eProject,
+  startE2eServer,
+  type E2eServerContext,
+} from "./helpers/server-harness";
 
 let server: E2eServerContext;
 
@@ -20,6 +24,9 @@ async function loginToAdmin(page: Page, tab: string) {
   await page.getByTestId("login-password-input").fill(server.adminPassword);
   await page.getByTestId("login-submit-btn").click();
   await expect(page.getByTestId("admin-page")).toBeVisible();
+  if (tab === "github" || tab === "gitlab") {
+    await page.getByTestId(`scm-source-mode-private-${tab}`).click();
+  }
 }
 
 test("admin list pages use list-and-detail views by default", async ({ page }) => {
@@ -28,6 +35,9 @@ test("admin list pages use list-and-detail views by default", async ({ page }) =
   for (const tab of ["github", "gitlab", "sso", "ldap", "tokens", "webhooks"]) {
     await page.goto(`${server.baseUrl}/admin/${tab}`);
     await expect(page.getByTestId("admin-page")).toBeVisible();
+    if (tab === "github" || tab === "gitlab") {
+      await page.getByTestId(`scm-source-mode-private-${tab}`).click();
+    }
     await expect(page.getByTestId("admin-list-with-details")).toBeVisible();
     await expect(page.getByTestId("admin-list-prototype-switcher")).toHaveCount(0);
   }
@@ -180,6 +190,7 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
   ];
   await page.reload();
   await expect(page.getByTestId("admin-page")).toBeVisible();
+  await page.getByTestId("scm-source-mode-private-gitlab").click();
   await expect(page.getByTestId(`gitlab-health-${createdBody.id}`)).toContainText("En échec");
   await expect(page.getByTestId(`gitlab-health-${createdBody.id}`)).toContainText(
     "Succès : Jamais",
@@ -800,6 +811,10 @@ test("Developer can create, use, and revoke a personal token scoped to their own
 test("Deleting projects, SCM integrations, SSO, and LDAP providers requires explicit confirmation", async ({
   page,
 }) => {
+  await createE2eProject(server, {
+    slug: "temp-delete-project",
+    name: "Temp Delete Project",
+  });
   await page.route(/\/integrations\/(gitlab|github)\/[^/]+\/(projects\?|repositories$)/, (route) =>
     route.fulfill({ json: [] }),
   );
@@ -842,12 +857,6 @@ test("Deleting projects, SCM integrations, SSO, and LDAP providers requires expl
   }
 
   // 1. Project deletion
-  await page.getByTestId("open-project-create-modal").click();
-  const projectEditor = page.getByTestId("project-editor-modal");
-  await expect(projectEditor.getByTestId("project-slug-input")).toHaveCount(0);
-  await projectEditor.getByTestId("project-name-input").fill("Temp Delete Project");
-  await projectEditor.getByTestId("create-project-btn").click();
-  await expect(projectEditor).toBeHidden();
   await expect(page.getByTestId("project-row-temp-delete-project")).toBeVisible();
   await expectCancelThenDelete(
     page.getByTestId("delete-project-temp-delete-project"),
@@ -875,6 +884,7 @@ test("Deleting projects, SCM integrations, SSO, and LDAP providers requires expl
 
   // 4. GitLab connection deletion
   await page.getByTestId("admin-nav-gitlab").click();
+  await page.getByTestId("scm-source-mode-private-gitlab").click();
   const updatedGitLabSelector = page
     .locator('[data-testid^="gitlab-conn-select-"]')
     .filter({ hasText: "GitLab configuration updated" });
@@ -887,6 +897,7 @@ test("Deleting projects, SCM integrations, SSO, and LDAP providers requires expl
 
   // 5. GitHub installation deletion
   await page.getByTestId("admin-nav-github").click();
+  await page.getByTestId("scm-source-mode-private-github").click();
   const ghList = page.getByTestId("gh-installations-list");
   const githubSelector = ghList
     .locator('[data-testid^="gh-inst-select-"]')

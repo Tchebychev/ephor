@@ -20,10 +20,16 @@ use ephor_toolchain::resolver::ToolchainResolver;
 pub fn collect_dependency_graphs(
     target: &Path,
     excludes: &[String],
+    sca_excludes: &[String],
     online: bool,
     maven_profiles: &[String],
 ) -> Collected {
-    let (matcher, mut warnings) = ExcludeMatcher::from_patterns(excludes);
+    let exclusion_patterns = excludes
+        .iter()
+        .chain(sca_excludes)
+        .cloned()
+        .collect::<Vec<_>>();
+    let (matcher, mut warnings) = ExcludeMatcher::from_patterns(&exclusion_patterns);
     let mut collected = ephor_lockfiles::collect(target, &matcher);
     warnings.append(&mut collected.warnings);
     if online {

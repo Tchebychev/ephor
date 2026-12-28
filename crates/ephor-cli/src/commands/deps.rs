@@ -68,6 +68,7 @@ pub fn run(args: &DepsArgs) -> ExitCode {
     let collected = collect_dependency_graphs(
         &args.target,
         &config.scan.exclude,
+        &config.engines.sca.exclude,
         args.online,
         &args.maven_profiles,
     );

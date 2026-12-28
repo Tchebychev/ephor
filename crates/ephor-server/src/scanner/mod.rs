@@ -37,6 +37,7 @@ use crate::crypto::KeyRing;
 use crate::error::{ApiError, ApiResult};
 use crate::git_refs::{GitRefKind, GitReference};
 use crate::integrations::github::GitHubRuntime;
+use crate::integrations::public_scm::DEFAULT_MAX_ACTIVE_SCAN_JOBS;
 use crate::net::OutboundHttpConfig;
 use crate::worker::{enqueue_job_in_queue_tx, JOB_QUEUE_SCANNER};
 
@@ -104,7 +105,7 @@ pub enum ScanJobTrigger {
     Manual,
     /// Triggered automatically by a periodic cron `ScanSchedule`.
     Schedule,
-    /// Triggered automatically right after guided GitLab / GitHub import.
+    /// Triggered after a private or public SCM import when an initial scan was requested.
     Import,
 }
 
@@ -487,7 +488,7 @@ pub fn normalize_requested_pillars(raw: Option<&[String]>) -> ApiResult<Vec<Pill
 pub async fn check_project_server_scan_eligibility(
     pool: &PgPool,
     project_id: Uuid,
-) -> ApiResult<()> {
+) -> ApiResult<Option<i16>> {
     let gitlab_flag: Option<bool> = sqlx::query_scalar(
         "SELECT c.server_scan_enabled
          FROM gitlab_project_links l
@@ -500,7 +501,7 @@ pub async fn check_project_server_scan_eligibility(
 
     if let Some(enabled) = gitlab_flag {
         if enabled {
-            return Ok(());
+            return Ok(None);
         }
         return Err(ApiError::unprocessable(
             "server_scan_disabled",
@@ -520,7 +521,7 @@ pub async fn check_project_server_scan_eligibility(
 
     if let Some(enabled) = github_flag {
         if enabled {
-            return Ok(());
+            return Ok(None);
         }
         return Err(ApiError::unprocessable(
             "server_scan_disabled",
@@ -528,10 +529,86 @@ pub async fn check_project_server_scan_eligibility(
         ));
     }
 
+    let public_link: Option<(String, i16)> = sqlx::query_as(
+        "SELECT l.identity_status,
+                COALESCE(s.max_active_scan_jobs, $2)
+         FROM public_project_links l
+         JOIN projects p ON p.id = l.project_id
+         LEFT JOIN organization_public_scm_settings s ON s.organization_id = p.organization_id
+         WHERE l.project_id = $1",
+    )
+    .bind(project_id)
+    .bind(DEFAULT_MAX_ACTIVE_SCAN_JOBS)
+    .fetch_optional(pool)
+    .await?;
+    if let Some((identity_status, max_active_scan_jobs)) = public_link {
+        if identity_status != "active" {
+            return Err(ApiError::unprocessable(
+                "public_repository_needs_confirmation",
+                "public repository identity must be confirmed again before server scanning",
+            ));
+        }
+        return Ok(Some(max_active_scan_jobs));
+    }
+
     Err(ApiError::unprocessable(
         "project_not_scm_linked",
-        "Ce projet n’est lié à aucune intégration GitLab ou GitHub. Importez-le ou liez-le pour activer l’analyse côté serveur.",
+        "Ce projet n’est lié à aucune intégration GitLab, GitHub ou dépôt public. Importez-le ou liez-le pour activer l’analyse côté serveur.",
     ))
+}
+
+async fn check_public_scan_job_limit(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    organization_id: Uuid,
+    project_id: Uuid,
+    ref_kind: GitRefKind,
+    ref_short_name: &str,
+    max_active_scan_jobs: i16,
+) -> ApiResult<Option<ScanJobRow>> {
+    let lock_key = format!("ephor-public-scan-limit:{organization_id}");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(lock_key)
+        .execute(&mut **tx)
+        .await?;
+
+    let existing: Option<ScanJobRow> = sqlx::query_as(
+        "SELECT id, organization_id, project_id, schedule_id, trigger_kind,
+                ref_kind, ref_short_name, requested_pillars, status, requested_by,
+                resolved_commit_sha, scan_run_id, cancel_requested_at, error_message,
+                started_at, finished_at, created_at, updated_at
+         FROM scan_jobs
+         WHERE project_id = $1 AND ref_kind = $2 AND ref_short_name = $3
+           AND status IN ('queued', 'running')
+         ORDER BY created_at DESC
+         LIMIT 1",
+    )
+    .bind(project_id)
+    .bind(ref_kind)
+    .bind(ref_short_name)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if existing.is_some() {
+        return Ok(existing);
+    }
+
+    if max_active_scan_jobs > 0 {
+        let active_public_jobs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)
+             FROM scan_jobs j
+             JOIN public_project_links l ON l.project_id = j.project_id
+             WHERE j.organization_id = $1
+               AND j.status IN ('queued', 'running')",
+        )
+        .bind(organization_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if active_public_jobs >= i64::from(max_active_scan_jobs) {
+            return Err(ApiError::conflict(
+                "the organization's concurrent public ScanJob limit has been reached",
+            ));
+        }
+    }
+    Ok(None)
 }
 
 /// Atomically creates a queued `ScanJob` + `jobs(queue='scanner')` entry, or returns the already
@@ -549,11 +626,30 @@ pub async fn create_or_deduplicate_scan_job(
     requested_by: Option<Uuid>,
 ) -> ApiResult<EnqueueScanJobOutcome> {
     let validated_ref = GitReference::new(ref_kind, ref_short_name.trim())?;
-    check_project_server_scan_eligibility(pool, project_id).await?;
+    let public_scan_limit = check_project_server_scan_eligibility(pool, project_id).await?;
 
     let pillar_strings: Vec<String> = pillars.iter().map(|p| p.as_str().to_string()).collect();
 
     let mut tx = pool.begin().await?;
+    if let Some(limit) = public_scan_limit {
+        if let Some(job) = check_public_scan_job_limit(
+            &mut tx,
+            organization_id,
+            project_id,
+            validated_ref.kind,
+            validated_ref.name,
+            limit,
+        )
+        .await?
+        {
+            tx.rollback().await?;
+            return Ok(EnqueueScanJobOutcome {
+                job,
+                created: false,
+            });
+        }
+    }
+
     let inserted: Option<ScanJobRow> = sqlx::query_as(
         "INSERT INTO scan_jobs (
             organization_id, project_id, schedule_id, trigger_kind,
@@ -787,8 +883,7 @@ pub async fn cancel_scan_job(
     }
 }
 
-/// Enqueues optional initial post-import `ScanJob`s across freshly imported projects when
-/// `trigger_initial_scan` and the SCM integration's `server_scan_enabled` flag are both true.
+/// Enqueues optional initial post-import `ScanJob`s for imported projects that are server-scan eligible.
 pub async fn enqueue_post_import_scans(
     pool: &PgPool,
     organization_id: Uuid,

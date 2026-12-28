@@ -25,6 +25,8 @@ import {
 } from "./AdminListWithDetails";
 import { GitHubProjectImportModal } from "./GitHubProjectImportModal";
 import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
+import { PublicScmProviderPanel } from "./PublicScmProviderPanel";
+import { ScmSourceModeSelector, type ScmIntegrationMode } from "./ScmSourceModeSelector";
 import { useIntegrationHealth } from "./useIntegrationHealth";
 
 const POSITIVE_ID_PATTERN = "[0-9]*[1-9][0-9]*";
@@ -39,6 +41,7 @@ function parsePositiveId(value: string): number | null {
 export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
   const queryClient = useQueryClient();
   const isAdmin = roleSatisfies(effectiveOrgRole(me, organization.id), "admin");
+  const [sourceMode, setSourceMode] = useState<ScmIntegrationMode>("public");
 
   const [selectedInstallationId, setSelectedInstallationId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -341,6 +344,15 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }} data-testid="github-tab">
+      <ScmSourceModeSelector
+        provider="github"
+        mode={sourceMode}
+        onModeChange={setSourceMode}
+      />
+      {sourceMode === "public" ? (
+        <PublicScmProviderPanel me={me} organization={organization} provider="github" />
+      ) : (
+        <>
       {isAdmin && (
         <AdminWizardModal
           key={formVersion}
@@ -773,6 +785,8 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
           if (installationToDelete) deleteMutation.mutate(installationToDelete.id);
         }}
       />
+        </>
+      )}
     </div>
   );
 }

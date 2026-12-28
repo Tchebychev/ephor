@@ -1300,11 +1300,11 @@ label.cc-wizard-field > span:first-child,
   font-weight: 600;
 }
 
-.cc-scan-job-log-entry[data-level="warning"] .cc-scan-job-log-level {
+.cc-scan-job-logs-compact-entry[data-level="warning"] .cc-scan-job-log-level {
   color: var(--scan-terminal-amber);
 }
 
-.cc-scan-job-log-entry[data-level="error"] .cc-scan-job-log-level {
+.cc-scan-job-logs-compact-entry[data-level="error"] .cc-scan-job-log-level {
   color: var(--scan-terminal-red);
 }
 

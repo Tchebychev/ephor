@@ -17,6 +17,7 @@ use crate::db::{self, Organization};
 use crate::error::{ApiError, ApiErrorBody, ApiResult};
 use crate::git_refs::GitRefKind;
 use crate::integrations::github::client::{split_repo_full_name, GitHubApiClient};
+use crate::integrations::public_scm::PublicScmProvider;
 use crate::integrations::RemoteGitReference;
 use crate::middleware::SessionUser;
 use crate::rbac::{
@@ -281,6 +282,8 @@ pub struct ProjectResponse {
     pub scm_external_repo_id: Option<String>,
     /// Optional SCM repository full name.
     pub scm_repo_full_name: Option<String>,
+    /// `true` when this Project uses an anonymous public GitHub.com or GitLab.com link.
+    pub is_public_scm: bool,
     /// Configured `TrackedBranch` entries for this project.
     pub tracked_branches: Vec<TrackedBranch>,
     /// Organization-defined key/value tags assigned to this project.
@@ -299,6 +302,14 @@ pub struct ProjectResponse {
     pub created_at: DateTime<Utc>,
     /// Last modification timestamp (UTC).
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct RemoteReferenceInventoryCacheRow {
+    items_json: serde_json::Value,
+    cache_status: String,
+    expires_at: DateTime<Utc>,
+    stale_until: DateTime<Utc>,
 }
 
 /// Request payload for `POST /api/v1/organizations/{org}/projects`.
@@ -550,21 +561,11 @@ async fn load_project_branches(
     Ok(branches_by_project)
 }
 
-pub(crate) async fn hydrate_projects(
+async fn load_project_alert_counts(
     pool: &PgPool,
-    org: &Organization,
-    rows: Vec<ProjectRow>,
-) -> ApiResult<Vec<ProjectResponse>> {
-    if rows.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let project_ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
-    let gate_names = load_project_security_gate_names(pool, org, &rows).await?;
-
-    let mut branches_by_project = load_project_branches(pool, &project_ids).await?;
-    let mut tags_by_project = load_project_tags(pool, &project_ids).await?;
-    let count_rows: Vec<ProjectAlertCountsRow> = sqlx::query_as(
+    project_ids: &[Uuid],
+) -> ApiResult<HashMap<Uuid, (i64, i64)>> {
+    let rows: Vec<ProjectAlertCountsRow> = sqlx::query_as(
         "SELECT
             a.project_id,
             COUNT(*) AS open_alerts_count,
@@ -582,11 +583,10 @@ pub(crate) async fn hydrate_projects(
            AND td.id IS NULL
          GROUP BY a.project_id",
     )
-    .bind(&project_ids)
+    .bind(project_ids)
     .fetch_all(pool)
     .await?;
-
-    let counts_by_project: HashMap<Uuid, (i64, i64)> = count_rows
+    Ok(rows
         .into_iter()
         .map(|row| {
             (
@@ -594,7 +594,24 @@ pub(crate) async fn hydrate_projects(
                 (row.open_alerts_count, row.critical_alerts_count),
             )
         })
-        .collect();
+        .collect())
+}
+
+pub(crate) async fn hydrate_projects(
+    pool: &PgPool,
+    org: &Organization,
+    rows: Vec<ProjectRow>,
+) -> ApiResult<Vec<ProjectResponse>> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let project_ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+    let gate_names = load_project_security_gate_names(pool, org, &rows).await?;
+
+    let mut branches_by_project = load_project_branches(pool, &project_ids).await?;
+    let mut tags_by_project = load_project_tags(pool, &project_ids).await?;
+    let counts_by_project = load_project_alert_counts(pool, &project_ids).await?;
 
     let eligible_ids: std::collections::HashSet<Uuid> = sqlx::query_scalar(
         "SELECT l.project_id
@@ -605,13 +622,20 @@ pub(crate) async fn hydrate_projects(
          SELECT l.project_id
          FROM github_project_links l
          JOIN github_installations i ON i.id = l.installation_id
-         WHERE l.project_id = ANY($1) AND i.server_scan_enabled = TRUE",
+         WHERE l.project_id = ANY($1) AND i.server_scan_enabled = TRUE
+         UNION
+         SELECT l.project_id
+         FROM public_project_links l
+         WHERE l.project_id = ANY($1)
+           AND l.identity_status = 'active'",
     )
     .bind(&project_ids)
     .fetch_all(pool)
     .await?
     .into_iter()
     .collect();
+
+    let public_scm_project_ids = load_public_scm_project_ids(pool, &project_ids).await?;
 
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
@@ -641,6 +665,7 @@ pub(crate) async fn hydrate_projects(
             scm_provider: row.scm_provider,
             scm_external_repo_id: row.scm_external_repo_id,
             scm_repo_full_name: row.scm_repo_full_name,
+            is_public_scm: public_scm_project_ids.contains(&row.id),
             tracked_branches: branches,
             tags: tags_by_project.remove(&row.id).unwrap_or_default(),
             open_alerts_count,
@@ -652,6 +677,22 @@ pub(crate) async fn hydrate_projects(
     }
 
     Ok(out)
+}
+
+async fn load_public_scm_project_ids(
+    pool: &PgPool,
+    project_ids: &[Uuid],
+) -> ApiResult<HashSet<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT project_id
+         FROM public_project_links
+         WHERE project_id = ANY($1)",
+    )
+    .bind(project_ids)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .collect())
 }
 
 async fn load_project_security_gate_names(
@@ -1108,21 +1149,159 @@ async fn list_remote_references(
     .bind(project.id)
     .fetch_optional(&state.pool)
     .await?;
+    let public_link: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT provider, identity_status, web_url
+         FROM public_project_links
+         WHERE project_id = $1",
+    )
+    .bind(project.id)
+    .fetch_optional(&state.pool)
+    .await?;
 
-    match (github_link, gitlab_link) {
-        (Some(_), Some(_)) => Err(ApiError::internal(
+    let link_count = usize::from(github_link.is_some())
+        + usize::from(gitlab_link.is_some())
+        + usize::from(public_link.is_some());
+    if link_count > 1 {
+        return Err(ApiError::internal(
             "project is linked to multiple SCM providers",
-        )),
-        (Some((installation_id, repo_full_name)), None) => {
-            list_github_references(state, project, installation_id, &repo_full_name).await
-        }
-        (None, Some((connection_id, gitlab_project_id))) => {
-            list_gitlab_references(state, project, connection_id, gitlab_project_id).await
-        }
-        (None, None) => Err(ApiError::conflict(
-            "project must be linked to a GitHub or GitLab remote to list references",
-        )),
+        ));
     }
+    if let Some((installation_id, repo_full_name)) = github_link {
+        return list_github_references(state, project, installation_id, &repo_full_name).await;
+    }
+    if let Some((connection_id, gitlab_project_id)) = gitlab_link {
+        return list_gitlab_references(state, project, connection_id, gitlab_project_id).await;
+    }
+    if let Some((provider, identity_status, web_url)) = public_link {
+        if identity_status != "active" {
+            return Err(ApiError::unprocessable(
+                "public_repository_needs_confirmation",
+                "public repository identity must be confirmed again before listing references",
+            ));
+        }
+        let provider = match provider.as_str() {
+            "github" => PublicScmProvider::GitHub,
+            "gitlab" => PublicScmProvider::GitLab,
+            _ => return Err(ApiError::internal("unknown public SCM provider")),
+        };
+        return list_public_references(state, project, provider, &web_url).await;
+    }
+    Err(ApiError::conflict(
+        "project must be linked to a GitHub, GitLab, or public repository to list references",
+    ))
+}
+
+async fn list_public_references(
+    state: &AppState,
+    project: &ProjectRow,
+    provider: PublicScmProvider,
+    web_url: &str,
+) -> ApiResult<Vec<RemoteGitReference>> {
+    let cache: Option<RemoteReferenceInventoryCacheRow> = sqlx::query_as(
+        "SELECT items_json, cache_status, expires_at, stale_until
+         FROM remote_reference_inventory_cache
+         WHERE project_id = $1",
+    )
+    .bind(project.id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let now = Utc::now();
+    if let Some(cache) = cache.as_ref() {
+        if cache.cache_status == "fresh" && cache.expires_at > now {
+            return cached_remote_references(cache);
+        }
+    }
+    let stale_references = cache
+        .as_ref()
+        .filter(|cache| {
+            matches!(cache.cache_status.as_str(), "fresh" | "unknown") && cache.stale_until > now
+        })
+        .map(cached_remote_references)
+        .transpose()?;
+
+    match crate::routes::public_scm::refresh_public_repository_references(
+        state,
+        project.organization_id,
+        provider,
+        web_url,
+    )
+    .await
+    {
+        Ok(probe) => {
+            if !probe.is_stale {
+                store_project_reference_inventory_cache(&state.pool, project.id, &probe).await?;
+            }
+            Ok(probe.references)
+        }
+        Err(error)
+            if stale_references.is_some()
+                && (error.status == StatusCode::TOO_MANY_REQUESTS
+                    || error.status == StatusCode::BAD_GATEWAY
+                    || error.status == StatusCode::SERVICE_UNAVAILABLE) =>
+        {
+            stale_references.ok_or_else(|| ApiError::internal("stale reference cache disappeared"))
+        }
+        Err(error) => {
+            if error.code == "public_repository_not_public" || error.status == StatusCode::NOT_FOUND
+            {
+                sqlx::query(
+                    "UPDATE public_project_links
+                     SET identity_status = 'not_public', updated_at = now()
+                     WHERE project_id = $1",
+                )
+                .bind(project.id)
+                .execute(&state.pool)
+                .await?;
+            }
+            Err(error)
+        }
+    }
+}
+
+fn cached_remote_references(
+    cache: &RemoteReferenceInventoryCacheRow,
+) -> ApiResult<Vec<RemoteGitReference>> {
+    serde_json::from_value(cache.items_json.clone()).map_err(ApiError::internal)
+}
+
+async fn store_project_reference_inventory_cache(
+    pool: &PgPool,
+    project_id: Uuid,
+    probe: &crate::routes::public_scm::PublicScmProbeResponse,
+) -> ApiResult<()> {
+    let items = serde_json::to_value(&probe.references).map_err(ApiError::internal)?;
+    let stale_until = probe
+        .expires_at
+        .checked_add_signed(chrono::Duration::hours(24))
+        .ok_or_else(|| ApiError::internal("public reference inventory expiry is out of range"))?;
+    sqlx::query(
+        "INSERT INTO remote_reference_inventory_cache (
+            project_id, items_json, source_mode, fetched_at, expires_at,
+            cache_status, stale_until, etag, last_modified,
+            last_http_status, last_error_code
+         )
+         VALUES ($1, $2, 'git_smart_http', $3, $4, 'fresh', $5, NULL, NULL, NULL, NULL)
+         ON CONFLICT (project_id) DO UPDATE SET
+            items_json = EXCLUDED.items_json,
+            source_mode = EXCLUDED.source_mode,
+            fetched_at = EXCLUDED.fetched_at,
+            expires_at = EXCLUDED.expires_at,
+            cache_status = EXCLUDED.cache_status,
+            stale_until = EXCLUDED.stale_until,
+            etag = NULL,
+            last_modified = NULL,
+            last_http_status = NULL,
+            last_error_code = NULL,
+            updated_at = now()",
+    )
+    .bind(project_id)
+    .bind(items)
+    .bind(probe.checked_at)
+    .bind(probe.expires_at)
+    .bind(stale_until)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 async fn list_github_references(

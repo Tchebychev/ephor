@@ -1,6 +1,10 @@
 import { expect, test } from "@playwright/test";
 
-import { startE2eServer, type E2eServerContext } from "./helpers/server-harness";
+import {
+  createE2eProject,
+  startE2eServer,
+  type E2eServerContext,
+} from "./helpers/server-harness";
 
 let server: E2eServerContext;
 
@@ -17,6 +21,7 @@ test.afterAll(async () => {
 test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live triage, QG update, and admin views", async ({
   page,
 }) => {
+  await createE2eProject(server, { slug: "checkout-web", name: "Checkout Web" });
   const externalRequests: string[] = [];
   const pageErrors: string[] = [];
 
@@ -249,7 +254,7 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await expect(page.getByTestId("bucket-count-triaged")).toHaveText("3");
   await expect(page.getByTestId("quality-gate-badge")).toHaveText("PASS");
 
-  // 7. Admin Views: Team CRUD, Project CRUD, One-Time API Token, and AuditLog
+  // 7. Admin Views: Team CRUD, project management, One-Time API Token, and AuditLog
   await page.getByTestId("admin-nav-organizations").click();
   await expect(page.getByTestId("admin-page")).toBeVisible();
   await page.getByTestId("open-teams-modal").click();
@@ -262,14 +267,8 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await teamsDialog.getByRole("button", { name: "Fermer" }).click();
 
   await page.getByTestId("admin-nav-projects").click();
-  await page.getByTestId("open-project-create-modal").click();
-  const projectEditor = page.getByTestId("project-editor-modal");
-  await expect(projectEditor).toBeVisible();
-  await expect(projectEditor.getByTestId("project-slug-input")).toHaveCount(0);
-  await projectEditor.getByTestId("project-name-input").fill("Checkout Web");
-  await projectEditor.getByTestId("create-project-btn").click();
-  await expect(projectEditor).toBeHidden();
-  await expect(page.getByTestId("project-row-checkout-web")).toBeVisible();
+  await expect(page.getByTestId(`project-row-${server.projectSlug}`)).toBeVisible();
+  await expect(page.getByTestId("open-project-create-modal")).toHaveCount(0);
 
   await page.getByTestId("admin-nav-tokens").click();
   await page.getByTestId("open-token-create-modal").click();

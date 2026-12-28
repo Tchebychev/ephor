@@ -5,6 +5,64 @@ use ephor_server::test_harness::TestDb;
 use sqlx::{migrate::Migrator, PgPool};
 use uuid::Uuid;
 
+#[test]
+fn public_scm_migration_is_registered() {
+    let migrations = MIGRATOR
+        .iter()
+        .map(|migration| (migration.version, migration.description.as_ref()))
+        .collect::<Vec<_>>();
+    assert!(
+        migrations.iter().any(|(version, description)| {
+            *version == 30 && *description == "public repositories and rate limits"
+        }),
+        "expected public SCM migration 0030 to be embedded; discovered {migrations:?}"
+    );
+}
+
+#[test]
+fn public_scm_identity_and_lease_migration_is_registered() {
+    let migrations = MIGRATOR
+        .iter()
+        .map(|migration| (migration.version, migration.description.as_ref()))
+        .collect::<Vec<_>>();
+    assert!(
+        migrations.iter().any(|(version, description)| {
+            *version == 31 && *description == "public scm identity and leases"
+        }),
+        "expected public SCM identity migration 0031 to be embedded; discovered {migrations:?}"
+    );
+}
+
+#[test]
+fn public_scm_request_budget_migration_is_registered() {
+    let migrations = MIGRATOR
+        .iter()
+        .map(|migration| (migration.version, migration.description.as_ref()))
+        .collect::<Vec<_>>();
+    assert!(
+        migrations
+            .iter()
+            .any(|(version, description)| {
+                *version == 32 && *description == "public scm request budget and probe inventory"
+            }),
+        "expected public SCM request budget migration 0032 to be embedded; discovered {migrations:?}"
+    );
+}
+
+#[test]
+fn public_scm_always_enabled_migration_is_registered() {
+    let migrations = MIGRATOR
+        .iter()
+        .map(|migration| (migration.version, migration.description.as_ref()))
+        .collect::<Vec<_>>();
+    assert!(
+        migrations.iter().any(|(version, description)| {
+            *version == 33 && *description == "public scm always enabled"
+        }),
+        "expected public SCM default-on migration 0033 to be embedded; discovered {migrations:?}"
+    );
+}
+
 #[tokio::test]
 async fn concurrent_migrations_succeed_idempotently_via_advisory_lock() {
     let Some(db) = TestDb::connect_or_skip().await else {
@@ -80,6 +138,304 @@ async fn concurrent_migrations_succeed_idempotently_via_advisory_lock() {
         index_exists,
         "expected an index covering (status, run_at) on `jobs`"
     );
+
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn public_scm_migration_defaults_to_enabled_and_bounds_cache_ttl() {
+    let Some(db) = TestDb::with_migrations().await else {
+        return;
+    };
+
+    let organization =
+        bootstrap_default_organization(db.pool(), "public-scm-test", "Public SCM Test")
+            .await
+            .expect("bootstrap public SCM test organization");
+
+    let (enabled, cache_ttl_secs): (bool, i32) = sqlx::query_as(
+        "INSERT INTO organization_public_scm_settings (organization_id)
+         VALUES ($1)
+         RETURNING enabled, inventory_cache_ttl_secs",
+    )
+    .bind(organization.id)
+    .fetch_one(db.pool())
+    .await
+    .expect("insert organization public SCM settings with defaults");
+
+    assert!(
+        enabled,
+        "public repository support must be available by default"
+    );
+    assert_eq!(
+        cache_ttl_secs, 600,
+        "inventory cache defaults to ten minutes"
+    );
+
+    let invalid_ttl = sqlx::query(
+        "UPDATE organization_public_scm_settings
+         SET inventory_cache_ttl_secs = 59
+         WHERE organization_id = $1",
+    )
+    .bind(organization.id)
+    .execute(db.pool())
+    .await;
+    assert!(
+        invalid_ttl.is_err(),
+        "cache TTL below 60 seconds must be rejected"
+    );
+
+    for table in [
+        "public_project_links",
+        "outbound_host_rate_limits",
+        "remote_reference_inventory_cache",
+    ] {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = $1
+            )",
+        )
+        .bind(table)
+        .fetch_one(db.pool())
+        .await
+        .expect("public SCM table existence query should succeed");
+        assert!(exists, "expected public SCM table `{table}`");
+    }
+
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn public_scm_migration_enables_existing_disabled_organizations() {
+    let Some(db) = TestDb::with_migrations().await else {
+        return;
+    };
+
+    let organization =
+        bootstrap_default_organization(db.pool(), "public-scm-legacy", "Public SCM Legacy")
+            .await
+            .expect("bootstrap public SCM legacy organization");
+    sqlx::query(
+        "INSERT INTO organization_public_scm_settings (organization_id, enabled)
+         VALUES ($1, FALSE)",
+    )
+    .bind(organization.id)
+    .execute(db.pool())
+    .await
+    .expect("insert legacy disabled public SCM setting");
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = $1")
+        .bind(33_i64)
+        .execute(db.pool())
+        .await
+        .expect("simulate the database before migration 0033");
+
+    run_migrations(db.pool())
+        .await
+        .expect("reapply public SCM default-on migration");
+
+    let enabled: bool = sqlx::query_scalar(
+        "SELECT enabled FROM organization_public_scm_settings WHERE organization_id = $1",
+    )
+    .bind(organization.id)
+    .fetch_one(db.pool())
+    .await
+    .expect("read migrated public SCM setting");
+    assert!(
+        enabled,
+        "existing organizations must become available by default"
+    );
+
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn public_scm_migration_backfills_organizations_without_settings_rows() {
+    let Some(db) = TestDb::with_migrations().await else {
+        return;
+    };
+
+    let organization = bootstrap_default_organization(
+        db.pool(),
+        "public-scm-missing-settings",
+        "Public SCM Missing Settings",
+    )
+    .await
+    .expect("bootstrap organization without public SCM settings");
+    let settings_exist: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM organization_public_scm_settings WHERE organization_id = $1
+         )",
+    )
+    .bind(organization.id)
+    .fetch_one(db.pool())
+    .await
+    .expect("check initial public SCM settings state");
+    assert!(
+        !settings_exist,
+        "organization should start without settings"
+    );
+
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = $1")
+        .bind(35_i64)
+        .execute(db.pool())
+        .await
+        .expect("simulate the database before migration 0035");
+    run_migrations(db.pool())
+        .await
+        .expect("apply public SCM settings backfill migration");
+
+    let (enabled, max_active_scan_jobs): (bool, i16) = sqlx::query_as(
+        "SELECT enabled, max_active_scan_jobs
+         FROM organization_public_scm_settings
+         WHERE organization_id = $1",
+    )
+    .bind(organization.id)
+    .fetch_one(db.pool())
+    .await
+    .expect("read backfilled public SCM settings");
+    assert!(
+        enabled,
+        "existing organizations must have public SCM enabled"
+    );
+    assert_eq!(
+        max_active_scan_jobs, 0,
+        "the approved default leaves ScanJobs unlimited per organization"
+    );
+
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn public_scm_identity_schema_requires_repository_ids_and_scopes_leases() {
+    let Some(db) = TestDb::with_migrations().await else {
+        return;
+    };
+    let pool = db.pool();
+    let organization = bootstrap_default_organization(
+        pool,
+        "public-scm-identity-test",
+        "Public SCM Identity Test",
+    )
+    .await
+    .expect("bootstrap public SCM identity test organization");
+
+    let max_active_jobs: i16 = sqlx::query_scalar(
+        "INSERT INTO organization_public_scm_settings (organization_id)
+         VALUES ($1)
+         RETURNING max_active_scan_jobs",
+    )
+    .bind(organization.id)
+    .fetch_one(pool)
+    .await
+    .expect("insert public SCM settings with safe scan concurrency default");
+    assert_eq!(max_active_jobs, 0);
+
+    let project_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO projects (organization_id, slug, name, default_branch)
+         VALUES ($1, 'public-project', 'Public project', 'main')
+         RETURNING id",
+    )
+    .bind(organization.id)
+    .fetch_one(pool)
+    .await
+    .expect("create project for public SCM link");
+
+    assert!(
+        sqlx::query(
+            "INSERT INTO public_project_links
+                (project_id, provider, host, repo_full_name, clone_url, web_url)
+             VALUES ($1, 'github', 'github.com', 'octo/repo',
+                     'https://github.com/octo/repo.git', 'https://github.com/octo/repo')",
+        )
+        .bind(project_id)
+        .execute(pool)
+        .await
+        .is_err(),
+        "a public link must not be created without its immutable provider repository ID"
+    );
+
+    sqlx::query(
+        "INSERT INTO public_project_links
+            (project_id, provider, host, repo_full_name, clone_url, web_url, external_repo_id)
+         VALUES ($1, 'github', 'github.com', 'octo/repo',
+                 'https://github.com/octo/repo.git', 'https://github.com/octo/repo', '12345')",
+    )
+    .bind(project_id)
+    .execute(pool)
+    .await
+    .expect("create identity-bound public repository link");
+
+    sqlx::query(
+        "INSERT INTO outbound_host_rate_limits (host, auth_scope, channel)
+         VALUES ('github.com', 'user:42', 'api')",
+    )
+    .execute(pool)
+    .await
+    .expect("store provider-user scoped rate-limit state");
+
+    for (table, column) in [
+        ("outbound_host_rate_limits", "next_request_at"),
+        ("public_repository_probe_cache", "references_json"),
+        ("public_repository_probe_cache", "source_mode"),
+        ("public_repository_probe_cache", "stale_until"),
+    ] {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = $1
+                  AND column_name = $2
+            )",
+        )
+        .bind(table)
+        .bind(column)
+        .fetch_one(pool)
+        .await
+        .expect("public SCM request-budget column query should succeed");
+        assert!(exists, "expected `{table}.{column}` from migration 0032");
+    }
+
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn public_scm_migration_makes_existing_scan_job_limits_unlimited() {
+    let Some(db) = TestDb::with_migrations().await else {
+        return;
+    };
+    let organization =
+        bootstrap_default_organization(db.pool(), "public-scm-unlimited", "Public SCM Unlimited")
+            .await
+            .expect("bootstrap organization with an existing public scan limit");
+    sqlx::query(
+        "INSERT INTO organization_public_scm_settings (organization_id, max_active_scan_jobs)
+         VALUES ($1, 3)",
+    )
+    .bind(organization.id)
+    .execute(db.pool())
+    .await
+    .expect("insert existing public scan limit");
+
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = $1")
+        .bind(34_i64)
+        .execute(db.pool())
+        .await
+        .expect("simulate the database before migration 0034");
+    run_migrations(db.pool())
+        .await
+        .expect("apply unlimited public scan job migration");
+
+    let max_active_jobs: i16 = sqlx::query_scalar(
+        "SELECT max_active_scan_jobs
+         FROM organization_public_scm_settings
+         WHERE organization_id = $1",
+    )
+    .bind(organization.id)
+    .fetch_one(db.pool())
+    .await
+    .expect("read migrated public scan limit");
+    assert_eq!(max_active_jobs, 0);
 
     db.cleanup().await;
 }

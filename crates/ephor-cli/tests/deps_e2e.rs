@@ -145,6 +145,33 @@ fn deps_emits_json_and_requires_the_database_for_vulnerable_only() {
 }
 
 #[test]
+fn deps_applies_sca_only_exclusions_to_manifest_discovery() {
+    let project = Project::new("sca-excludes");
+    let fixture_dir = project.0.join("tests/fixtures");
+    fs::create_dir_all(&fixture_dir).expect("create fixture directory");
+    let lockfile = fs::read(project.0.join("Cargo.lock")).expect("read root Cargo.lock");
+    fs::write(fixture_dir.join("Cargo.lock"), lockfile).expect("write fixture Cargo.lock");
+    fs::write(
+        project.0.join("ephor.toml"),
+        r#"
+version = 1
+
+[engines.sca]
+exclude = ["**/tests/fixtures/**"]
+"#,
+    )
+    .expect("write SCA exclusion configuration");
+
+    let output = project.ephor(&["deps", "--format", "json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    let document: Value = serde_json::from_str(&stdout(&output)).expect("dependency JSON");
+    let graphs = document["graphs"].as_array().expect("dependency graphs");
+
+    assert_eq!(graphs.len(), 1);
+    assert_eq!(graphs[0]["manifest"], "Cargo.lock");
+}
+
+#[test]
 fn deps_vulnerable_keeps_only_the_paths_to_vulnerable_packages() {
     if std::env::var_os("EPHOR_RUN_REAL_ENGINES").is_none() {
         return;

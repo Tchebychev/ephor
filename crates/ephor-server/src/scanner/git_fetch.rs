@@ -4,10 +4,12 @@ use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
+use chrono::{DateTime, Duration, Utc};
 use sqlx::PgPool;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
@@ -21,7 +23,19 @@ use crate::integrations::github::client::GitHubApiClient;
 use crate::integrations::github::GitHubInstallationRow;
 use crate::integrations::gitlab::models::GitLabConnectionRow;
 use crate::integrations::gitlab::SECRET_PURPOSE_GITLAB_TOKEN;
-use crate::net::{ProxyMode, SsrfPolicy};
+use crate::integrations::public_scm::{
+    parse_public_repository_url, PublicRepositoryUrl, PublicScmApiClient, PublicScmApiError,
+    PublicScmApiJsonResponse, PublicScmProvider, SECRET_PURPOSE_PUBLIC_SCM_GITHUB_TOKEN,
+    SECRET_PURPOSE_PUBLIC_SCM_GITLAB_TOKEN,
+};
+use crate::integrations::rate_limit::{
+    earliest_active_host_lease_expiry, record_host_rate_limit, record_host_success,
+    release_host_lease, renew_host_lease, reserve_host_api_request,
+    reserve_host_request_with_reason, try_acquire_host_lease, HostRateLimitKey, HostRateLimitLease,
+    RateLimitChannel, RateLimitHeaders, RateLimitRejectionReason, RateLimitScope, RequestPriority,
+    ScmRateLimitHost, PUBLIC_GIT_MIN_INTERVAL_SECS,
+};
+use crate::net::{OutboundHttpClient, ProxyMode, SsrfPolicy};
 use crate::scanner::ScannerContext;
 
 const MAX_GIT_PIPE_CAPTURE_BYTES: usize = 256 * 1024;
@@ -31,6 +45,11 @@ const MAX_GIT_PIPE_CAPTURE_BYTES: usize = 256 * 1024;
 pub enum GitFetchError {
     Cancelled,
     QuotaExceeded(String),
+    RateLimited {
+        retry_at: DateTime<Utc>,
+        reason: String,
+    },
+    Transient(String),
     Failed(String),
 }
 
@@ -39,7 +58,14 @@ impl fmt::Display for GitFetchError {
         match self {
             Self::Cancelled => f.write_str("ScanJob annulé pendant le fetch Git."),
             Self::QuotaExceeded(msg) | Self::Failed(msg) => f.write_str(msg),
+            Self::RateLimited { reason, .. } | Self::Transient(reason) => f.write_str(reason),
         }
+    }
+}
+
+impl From<String> for GitFetchError {
+    fn from(reason: String) -> Self {
+        Self::Failed(reason)
     }
 }
 
@@ -167,12 +193,37 @@ pub struct ScmGitTarget {
     pub clone_url: String,
     /// Optional relative monorepo subpath configured on the `Project`.
     pub subpath: Option<String>,
-    /// Basic-auth username (`oauth2` for GitLab, `x-access-token` for GitHub).
-    pub auth_username: String,
-    /// Decrypted token / short-lived Installation Access Token kept exclusively in memory.
-    pub auth_secret: Zeroizing<String>,
+    /// Ephemeral SCM credentials; `None` means anonymous public Git access.
+    pub auth: Option<GitBasicAuth>,
+    /// Public cloud provider; set only for anonymous public repository targets.
+    public_provider: Option<PublicScmProvider>,
     /// Optional combined PEM CA bundle (global CA + per-integration private CA).
     pub ca_pem: Option<Vec<u8>>,
+}
+
+/// Ephemeral HTTP Basic credentials used only for the Git fetch process.
+pub struct GitBasicAuth {
+    username: String,
+    secret: Zeroizing<String>,
+}
+
+impl GitBasicAuth {
+    fn new(username: impl Into<String>, secret: Zeroizing<String>) -> Self {
+        Self {
+            username: username.into(),
+            secret,
+        }
+    }
+}
+
+impl fmt::Debug for GitBasicAuth {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GitBasicAuth")
+            .field("username", &self.username)
+            .field("secret", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl fmt::Debug for ScmGitTarget {
@@ -180,10 +231,27 @@ impl fmt::Debug for ScmGitTarget {
         f.debug_struct("ScmGitTarget")
             .field("clone_url", &self.clone_url)
             .field("subpath", &self.subpath)
-            .field("auth_username", &self.auth_username)
-            .field("auth_secret", &"[REDACTED]")
+            .field("has_auth", &self.auth.is_some())
+            .field("public_provider", &self.public_provider)
             .field("has_ca_pem", &self.ca_pem.is_some())
             .finish()
+    }
+}
+
+impl ScmGitTarget {
+    fn anonymous_public(
+        provider: PublicScmProvider,
+        clone_url: String,
+        subpath: Option<String>,
+        ca_pem: Option<Vec<u8>>,
+    ) -> Self {
+        Self {
+            clone_url,
+            subpath,
+            auth: None,
+            public_provider: Some(provider),
+            ca_pem,
+        }
     }
 }
 
@@ -207,7 +275,7 @@ pub async fn resolve_scm_git_target(
     ctx: &ScannerContext,
     organization_id: Uuid,
     project_id: Uuid,
-) -> Result<ScmGitTarget, String> {
+) -> Result<ScmGitTarget, GitFetchError> {
     let subpath: Option<String> =
         sqlx::query_scalar("SELECT subpath FROM projects WHERE id = $1 AND organization_id = $2")
             .bind(project_id)
@@ -247,7 +315,8 @@ pub async fn resolve_scm_git_target(
         if !conn.server_scan_enabled {
             return Err(
                 "L’analyse côté serveur est désactivée sur la connexion GitLab associée."
-                    .to_string(),
+                    .to_string()
+                    .into(),
             );
         }
 
@@ -284,8 +353,8 @@ pub async fn resolve_scm_git_target(
         return Ok(ScmGitTarget {
             clone_url,
             subpath,
-            auth_username: "oauth2".to_string(),
-            auth_secret: token,
+            auth: Some(GitBasicAuth::new("oauth2", token)),
+            public_provider: None,
             ca_pem,
         });
     }
@@ -320,7 +389,8 @@ pub async fn resolve_scm_git_target(
         if !inst.server_scan_enabled {
             return Err(
                 "L’analyse côté serveur est désactivée sur l’installation GitHub associée."
-                    .to_string(),
+                    .to_string()
+                    .into(),
             );
         }
 
@@ -345,13 +415,570 @@ pub async fn resolve_scm_git_target(
         return Ok(ScmGitTarget {
             clone_url,
             subpath,
-            auth_username: "x-access-token".to_string(),
-            auth_secret: iat,
+            auth: Some(GitBasicAuth::new("x-access-token", iat)),
+            public_provider: None,
             ca_pem,
         });
     }
 
-    Err("Project is not linked to any GitLab or GitHub integration".to_string())
+    let public_link: Option<(String, String, String, String, String, String, String)> =
+        sqlx::query_as(
+            "SELECT provider, host, repo_full_name, clone_url, web_url,
+                    external_repo_id, identity_status
+             FROM public_project_links
+             WHERE project_id = $1",
+        )
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|err| format!("failed querying public_project_links: {err}"))?;
+    if let Some((provider, host, repo_full_name, clone_url, web_url, external_repo_id, status)) =
+        public_link
+    {
+        return resolve_public_scm_target(
+            pool,
+            ctx,
+            organization_id,
+            project_id,
+            subpath,
+            &provider,
+            &host,
+            &repo_full_name,
+            &clone_url,
+            &web_url,
+            &external_repo_id,
+            &status,
+        )
+        .await;
+    }
+
+    Err(
+        "Project is not linked to a GitLab, GitHub, or public SCM repository"
+            .to_string()
+            .into(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_public_scm_target(
+    pool: &PgPool,
+    ctx: &ScannerContext,
+    organization_id: Uuid,
+    project_id: Uuid,
+    subpath: Option<String>,
+    provider_name: &str,
+    host: &str,
+    repo_full_name: &str,
+    stored_clone_url: &str,
+    web_url: &str,
+    external_repo_id: &str,
+    identity_status: &str,
+) -> Result<ScmGitTarget, GitFetchError> {
+    if identity_status != "active" {
+        return Err(GitFetchError::Failed(
+            "public repository identity must be confirmed before scanning".to_string(),
+        ));
+    }
+    let provider = match provider_name {
+        "github" => PublicScmProvider::GitHub,
+        "gitlab" => PublicScmProvider::GitLab,
+        _ => {
+            return Err(GitFetchError::Failed(
+                "unknown public SCM provider".to_string(),
+            ))
+        }
+    };
+    let repository = parse_public_repository_url(web_url)
+        .map_err(|error| GitFetchError::Failed(error.to_string()))?;
+    if repository.provider != provider
+        || repository.host != host
+        || !repository
+            .repo_full_name
+            .eq_ignore_ascii_case(repo_full_name)
+        || repository.clone_url != stored_clone_url
+    {
+        mark_public_repository_identity_status(pool, project_id, "needs_confirmation").await?;
+        return Err(GitFetchError::Failed(
+            "stored public repository URL or provider identity does not match".to_string(),
+        ));
+    }
+
+    revalidate_public_repository_identity(
+        pool,
+        ctx,
+        organization_id,
+        project_id,
+        provider,
+        &repository,
+        external_repo_id,
+    )
+    .await?;
+    let ca_pem = build_combined_ca_pem(
+        ctx.outbound_http_base.extra_ca_certs_path.as_deref(),
+        &ctx.outbound_http_base.extra_ca_certs_pem,
+        None,
+    )?;
+    Ok(ScmGitTarget::anonymous_public(
+        provider,
+        repository.clone_url,
+        subpath,
+        ca_pem,
+    ))
+}
+
+#[derive(Debug, Default, sqlx::FromRow)]
+struct PublicScmScannerSettings {
+    github_token_secret: Option<Uuid>,
+    github_token_owner: Option<i64>,
+    gitlab_token_secret: Option<Uuid>,
+    gitlab_token_owner: Option<i64>,
+}
+
+struct PublicScmMetadataScanRequest<'a> {
+    project_id: Uuid,
+    provider: PublicScmProvider,
+    scope: RateLimitScope,
+    repository: &'a PublicRepositoryUrl,
+    expected_external_repo_id: &'a str,
+    token: Option<&'a str>,
+}
+
+async fn revalidate_public_repository_identity(
+    pool: &PgPool,
+    ctx: &ScannerContext,
+    organization_id: Uuid,
+    project_id: Uuid,
+    provider: PublicScmProvider,
+    repository: &PublicRepositoryUrl,
+    expected_external_repo_id: &str,
+) -> Result<(), GitFetchError> {
+    let settings = load_public_scm_scanner_settings(pool, organization_id).await?;
+    let (token, scope) =
+        load_public_scm_api_token(pool, ctx, organization_id, provider, &settings).await?;
+    let response = fetch_public_scm_metadata_for_scan(
+        pool,
+        ctx,
+        PublicScmMetadataScanRequest {
+            project_id,
+            provider,
+            scope,
+            repository,
+            expected_external_repo_id,
+            token: token.as_deref().map(String::as_str),
+        },
+    )
+    .await?;
+
+    match response {
+        PublicScmApiJsonResponse::Fresh(metadata) => {
+            if metadata.external_repo_id != expected_external_repo_id {
+                mark_public_repository_identity_status(pool, project_id, "needs_confirmation")
+                    .await?;
+                return Err(GitFetchError::Failed(
+                    "public repository immutable identity changed; confirm the link again"
+                        .to_string(),
+                ));
+            }
+            update_public_repository_probe_validators(
+                pool,
+                repository,
+                expected_external_repo_id,
+                metadata.etag.as_deref(),
+                metadata.last_modified.as_deref(),
+                false,
+            )
+            .await?;
+        }
+        PublicScmApiJsonResponse::NotModified {
+            etag,
+            last_modified,
+            ..
+        } => {
+            update_public_repository_probe_validators(
+                pool,
+                repository,
+                expected_external_repo_id,
+                etag.as_deref(),
+                last_modified.as_deref(),
+                true,
+            )
+            .await?;
+        }
+    }
+    let updated = sqlx::query(
+        "UPDATE public_project_links
+         SET last_identity_verified_at = now(), updated_at = now()
+         WHERE project_id = $1 AND identity_status = 'active'
+           AND external_repo_id = $2",
+    )
+    .bind(project_id)
+    .bind(expected_external_repo_id)
+    .execute(pool)
+    .await
+    .map_err(|error| {
+        GitFetchError::Failed(format!("failed recording public identity check: {error}"))
+    })?;
+    if updated.rows_affected() != 1 {
+        return Err(GitFetchError::Failed(
+            "public repository link changed during identity revalidation".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+async fn load_public_scm_scanner_settings(
+    pool: &PgPool,
+    organization_id: Uuid,
+) -> Result<PublicScmScannerSettings, GitFetchError> {
+    let settings: Option<PublicScmScannerSettings> = sqlx::query_as(
+        "SELECT github_token_secret_id AS github_token_secret,
+                github_token_owner_id AS github_token_owner,
+                gitlab_token_secret_id AS gitlab_token_secret,
+                gitlab_token_owner_id AS gitlab_token_owner
+         FROM organization_public_scm_settings
+         WHERE organization_id = $1",
+    )
+    .bind(organization_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| {
+        GitFetchError::Failed(format!("failed loading public SCM settings: {error}"))
+    })?;
+    Ok(settings.unwrap_or_default())
+}
+
+async fn load_public_scm_api_token(
+    pool: &PgPool,
+    ctx: &ScannerContext,
+    organization_id: Uuid,
+    provider: PublicScmProvider,
+    settings: &PublicScmScannerSettings,
+) -> Result<(Option<Zeroizing<String>>, RateLimitScope), GitFetchError> {
+    let (secret_id, provider_user_id, purpose) = match provider {
+        PublicScmProvider::GitHub => (
+            settings.github_token_secret,
+            settings.github_token_owner,
+            SECRET_PURPOSE_PUBLIC_SCM_GITHUB_TOKEN,
+        ),
+        PublicScmProvider::GitLab => (
+            settings.gitlab_token_secret,
+            settings.gitlab_token_owner,
+            SECRET_PURPOSE_PUBLIC_SCM_GITLAB_TOKEN,
+        ),
+    };
+    let Some(secret_id) = secret_id else {
+        return Ok((None, RateLimitScope::Anonymous));
+    };
+    let provider_user_id = provider_user_id.ok_or_else(|| {
+        GitFetchError::Failed("public SCM token has no verified provider identity".to_string())
+    })?;
+    let keyring = ctx
+        .keyring
+        .as_deref()
+        .ok_or_else(|| GitFetchError::Failed("scanner encryption keyring is missing".into()))?;
+    let decrypted = load_encrypted_secret(pool, keyring, organization_id, purpose, secret_id)
+        .await
+        .map_err(|error| {
+            GitFetchError::Failed(format!("failed loading public SCM token: {error}"))
+        })?
+        .ok_or_else(|| GitFetchError::Failed("public SCM token secret is missing".to_string()))?;
+    let token = Zeroizing::new(
+        String::from_utf8(decrypted.to_vec())
+            .map_err(|_| GitFetchError::Failed("public SCM token is not valid UTF-8".into()))?,
+    );
+    Ok((Some(token), RateLimitScope::ProviderUser(provider_user_id)))
+}
+
+async fn load_public_scm_metadata_etag(
+    pool: &PgPool,
+    repository: &PublicRepositoryUrl,
+    expected_external_repo_id: &str,
+) -> Result<Option<String>, GitFetchError> {
+    let provider = match repository.provider {
+        PublicScmProvider::GitHub => "github",
+        PublicScmProvider::GitLab => "gitlab",
+    };
+    let normalized_repo_path = repository.repo_full_name.to_ascii_lowercase();
+    sqlx::query_scalar(
+        "SELECT etag
+         FROM public_repository_probe_cache
+         WHERE host = $1 AND normalized_repo_path = $2 AND provider = $3
+           AND status = 'public' AND external_repo_id = $4 AND etag IS NOT NULL",
+    )
+    .bind(repository.host)
+    .bind(normalized_repo_path)
+    .bind(provider)
+    .bind(expected_external_repo_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| {
+        GitFetchError::Failed(format!(
+            "failed loading cached public SCM validator: {error}"
+        ))
+    })
+}
+
+async fn update_public_repository_probe_validators(
+    pool: &PgPool,
+    repository: &PublicRepositoryUrl,
+    expected_external_repo_id: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+    preserve_missing_validators: bool,
+) -> Result<(), GitFetchError> {
+    let provider = match repository.provider {
+        PublicScmProvider::GitHub => "github",
+        PublicScmProvider::GitLab => "gitlab",
+    };
+    let normalized_repo_path = repository.repo_full_name.to_ascii_lowercase();
+    sqlx::query(
+        "UPDATE public_repository_probe_cache
+         SET etag = CASE WHEN $5 THEN COALESCE($6, etag) ELSE $6 END,
+             last_modified = CASE WHEN $5 THEN COALESCE($7, last_modified) ELSE $7 END,
+             updated_at = now()
+         WHERE host = $1 AND normalized_repo_path = $2 AND provider = $3
+           AND status = 'public' AND external_repo_id = $4",
+    )
+    .bind(repository.host)
+    .bind(normalized_repo_path)
+    .bind(provider)
+    .bind(expected_external_repo_id)
+    .bind(preserve_missing_validators)
+    .bind(etag)
+    .bind(last_modified)
+    .execute(pool)
+    .await
+    .map_err(|error| {
+        GitFetchError::Failed(format!(
+            "failed updating cached public SCM validators: {error}"
+        ))
+    })?;
+    Ok(())
+}
+
+async fn fetch_public_scm_metadata_for_scan(
+    pool: &PgPool,
+    ctx: &ScannerContext,
+    request: PublicScmMetadataScanRequest<'_>,
+) -> Result<
+    crate::integrations::public_scm::PublicScmApiJsonResponse<
+        crate::integrations::public_scm::PublicRepositoryMetadata,
+    >,
+    GitFetchError,
+> {
+    let PublicScmMetadataScanRequest {
+        project_id,
+        provider,
+        scope,
+        repository,
+        expected_external_repo_id,
+        token,
+    } = request;
+    let key = public_scm_api_rate_limit_key(provider, scope);
+    let cached_etag = if token.is_some() {
+        load_public_scm_metadata_etag(pool, repository, expected_external_repo_id).await?
+    } else {
+        None
+    };
+    let lease = acquire_public_scm_api_slot(pool, key, RequestPriority::Background).await?;
+    let http = OutboundHttpClient::new(ctx.outbound_http_base.clone())
+        .map_err(|error| GitFetchError::Failed(format!("public SCM HTTP client error: {error}")))?;
+    let api = PublicScmApiClient::new(http);
+    let response = api
+        .get_repository_metadata(repository, token, cached_etag.as_deref())
+        .await;
+    release_host_lease(pool, lease).await.map_err(|error| {
+        GitFetchError::Failed(format!("failed releasing public SCM lease: {error}"))
+    })?;
+
+    match response {
+        Ok(PublicScmApiJsonResponse::Fresh(metadata)) => {
+            record_host_success(pool, key, 200, &metadata.rate_limit)
+                .await
+                .map_err(|error| {
+                    GitFetchError::Failed(format!("failed recording public SCM quota: {error}"))
+                })?;
+            Ok(PublicScmApiJsonResponse::Fresh(metadata))
+        }
+        Ok(PublicScmApiJsonResponse::NotModified {
+            rate_limit,
+            etag,
+            last_modified,
+        }) if token.is_some() && cached_etag.is_some() => {
+            record_host_success(pool, key, 304, &rate_limit)
+                .await
+                .map_err(|error| {
+                    GitFetchError::Failed(format!("failed recording public SCM quota: {error}"))
+                })?;
+            Ok(PublicScmApiJsonResponse::NotModified {
+                rate_limit,
+                etag,
+                last_modified,
+            })
+        }
+        Ok(PublicScmApiJsonResponse::NotModified { .. }) => Err(GitFetchError::Failed(
+            "provider returned 304 without a cached authenticated repository ETag".to_string(),
+        )),
+        Err(PublicScmApiError::RateLimited {
+            status, rate_limit, ..
+        }) => {
+            let retry_at = record_host_rate_limit(pool, key, status, &rate_limit)
+                .await
+                .map_err(|error| {
+                    GitFetchError::Failed(format!("failed recording public SCM cooldown: {error}"))
+                })?;
+            Err(GitFetchError::RateLimited {
+                retry_at,
+                reason: "public SCM provider rate-limited the identity revalidation".to_string(),
+            })
+        }
+        Err(PublicScmApiError::Transient) => Err(GitFetchError::Transient(
+            "public SCM provider is temporarily unavailable during identity revalidation"
+                .to_string(),
+        )),
+        Err(PublicScmApiError::NotPublic) => {
+            mark_public_repository_identity_status(pool, project_id, "not_public").await?;
+            Err(GitFetchError::Failed(
+                "public repository is no longer publicly accessible".to_string(),
+            ))
+        }
+        Err(PublicScmApiError::NotFound | PublicScmApiError::InvalidResponse) => {
+            mark_public_repository_identity_status(pool, project_id, "needs_confirmation").await?;
+            Err(GitFetchError::Failed(
+                "public repository identity changed or could not be verified".to_string(),
+            ))
+        }
+        Err(error) => Err(GitFetchError::Failed(format!(
+            "public SCM token or provider permission error: {error}"
+        ))),
+    }
+}
+
+async fn public_scm_lease_retry_at(
+    pool: &PgPool,
+    key: HostRateLimitKey,
+) -> Result<DateTime<Utc>, GitFetchError> {
+    let retry_at = earliest_active_host_lease_expiry(pool, key)
+        .await
+        .map_err(|error| {
+            GitFetchError::Failed(format!("failed reading public SCM lease expiry: {error}"))
+        })?;
+    Ok(retry_at.unwrap_or_else(|| Utc::now() + Duration::seconds(1)))
+}
+
+async fn acquire_public_scm_api_slot(
+    pool: &PgPool,
+    key: HostRateLimitKey,
+    priority: RequestPriority,
+) -> Result<HostRateLimitLease, GitFetchError> {
+    let lease = match try_acquire_host_lease(pool, key, 1, 120).await {
+        Ok(Some(lease)) => lease,
+        Ok(None) => {
+            return Err(GitFetchError::RateLimited {
+                retry_at: public_scm_lease_retry_at(pool, key).await?,
+                reason: "another public SCM request is currently in progress".to_string(),
+            });
+        }
+        Err(error) => {
+            return Err(GitFetchError::Failed(format!(
+                "failed acquiring public SCM lease: {error}"
+            )));
+        }
+    };
+    match reserve_host_api_request(pool, key, priority).await {
+        Ok(None) => Ok(lease),
+        Ok(Some(rejection)) => {
+            release_host_lease(pool, lease).await.map_err(|error| {
+                GitFetchError::Failed(format!("failed releasing public SCM lease: {error}"))
+            })?;
+            Err(GitFetchError::RateLimited {
+                retry_at: rejection.retry_at,
+                reason: public_scm_rate_limit_reason(rejection.reason).to_string(),
+            })
+        }
+        Err(error) => {
+            release_host_lease(pool, lease)
+                .await
+                .map_err(|release_error| {
+                    GitFetchError::Failed(format!(
+                    "failed releasing public SCM lease after reservation error: {release_error}"
+                ))
+                })?;
+            Err(GitFetchError::Failed(format!(
+                "failed reserving public SCM request slot: {error}"
+            )))
+        }
+    }
+}
+
+fn public_scm_rate_limit_reason(reason: RateLimitRejectionReason) -> &'static str {
+    match reason {
+        RateLimitRejectionReason::ProviderCooldown => {
+            "public SCM provider quota is temporarily exhausted"
+        }
+        RateLimitRejectionReason::LocalPacing => "public SCM API requests are locally paced",
+        RateLimitRejectionReason::InteractiveReserve => {
+            "public SCM API budget is reserved for interactive requests"
+        }
+        RateLimitRejectionReason::ConcurrentRequest => {
+            "another public SCM API request is currently in progress"
+        }
+        RateLimitRejectionReason::GitProviderRateLimited => {
+            "public Git transport rate-limited the request"
+        }
+    }
+}
+
+fn public_scm_git_rate_limit_reason(reason: RateLimitRejectionReason) -> &'static str {
+    match reason {
+        RateLimitRejectionReason::ProviderCooldown
+        | RateLimitRejectionReason::GitProviderRateLimited => {
+            "public Git transport quota is temporarily exhausted"
+        }
+        RateLimitRejectionReason::LocalPacing => "public Git requests are locally paced",
+        RateLimitRejectionReason::InteractiveReserve => {
+            "public Git request budget is reserved for interactive work"
+        }
+        RateLimitRejectionReason::ConcurrentRequest => {
+            "another public Git fetch is currently in progress"
+        }
+    }
+}
+
+fn public_scm_api_rate_limit_key(
+    provider: PublicScmProvider,
+    scope: RateLimitScope,
+) -> HostRateLimitKey {
+    HostRateLimitKey {
+        host: match provider {
+            PublicScmProvider::GitHub => ScmRateLimitHost::GitHub,
+            PublicScmProvider::GitLab => ScmRateLimitHost::GitLab,
+        },
+        scope,
+        channel: RateLimitChannel::Api,
+    }
+}
+
+async fn mark_public_repository_identity_status(
+    pool: &PgPool,
+    project_id: Uuid,
+    status: &'static str,
+) -> Result<(), GitFetchError> {
+    sqlx::query(
+        "UPDATE public_project_links
+         SET identity_status = $2, updated_at = now()
+         WHERE project_id = $1",
+    )
+    .bind(project_id)
+    .bind(status)
+    .execute(pool)
+    .await
+    .map_err(|error| {
+        GitFetchError::Failed(format!(
+            "failed updating public repository identity status: {error}"
+        ))
+    })?;
+    Ok(())
 }
 
 /// Derives the canonical Git HTTPS clone URL from a GitHub.com or GHES `api_base_url`.
@@ -493,6 +1120,204 @@ fn is_bypassed_by_no_proxy(host: &str, no_proxy: Option<&str>) -> bool {
 /// Performs a hardened, ephemeral, single-ref full-history Git fetch for `(ref_kind, ref_short_name)`.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub async fn fetch_repo_reference(
+    pool: &PgPool,
+    job_id: Uuid,
+    target: &ScmGitTarget,
+    ref_kind: GitRefKind,
+    ref_short_name: &str,
+    ssrf_policy: &SsrfPolicy,
+    proxy_mode: &ProxyMode,
+    work_dir: Option<&Path>,
+    max_workspace_bytes: u64,
+    cancel: &CancellationToken,
+) -> Result<FetchedWorkspace, GitFetchError> {
+    let Some(provider) = target.public_provider else {
+        return fetch_repo_reference_inner(
+            job_id,
+            target,
+            ref_kind,
+            ref_short_name,
+            ssrf_policy,
+            proxy_mode,
+            work_dir,
+            max_workspace_bytes,
+            cancel,
+        )
+        .await;
+    };
+
+    let key = public_scm_git_rate_limit_key(provider);
+    let lease = acquire_public_scm_git_slot(pool, key).await?;
+    let fetch_cancel = cancel.child_token();
+    let renewal_cancel = CancellationToken::new();
+    let lease_lost = Arc::new(AtomicBool::new(false));
+    let renewal_task = spawn_public_scm_git_lease_renewal(
+        pool.clone(),
+        lease,
+        fetch_cancel.clone(),
+        renewal_cancel.clone(),
+        Arc::clone(&lease_lost),
+    );
+    let mut result = fetch_repo_reference_inner(
+        job_id,
+        target,
+        ref_kind,
+        ref_short_name,
+        ssrf_policy,
+        proxy_mode,
+        work_dir,
+        max_workspace_bytes,
+        &fetch_cancel,
+    )
+    .await;
+    renewal_cancel.cancel();
+    if let Err(error) = renewal_task.await {
+        result = Err(GitFetchError::Failed(format!(
+            "public Git request lease renewal task failed: {error}"
+        )));
+    }
+
+    if lease_lost.load(Ordering::SeqCst) {
+        result = match public_scm_lease_retry_at(pool, key).await {
+            Ok(retry_at) => Err(GitFetchError::RateLimited {
+                retry_at,
+                reason: "public Git request lease was lost; scan will be deferred".to_string(),
+            }),
+            Err(error) => Err(error),
+        };
+    } else if let Err(GitFetchError::Failed(reason)) = &result {
+        if looks_like_git_provider_rate_limit(reason) {
+            result =
+                match record_host_rate_limit(pool, key, 429, &RateLimitHeaders::default()).await {
+                    Ok(retry_at) => Err(GitFetchError::RateLimited {
+                        retry_at,
+                        reason: "public Git provider rate-limited the fetch".to_string(),
+                    }),
+                    Err(error) => Err(GitFetchError::Failed(format!(
+                    "Git provider rate limit detected but its cooldown could not be stored: {error}"
+                ))),
+                };
+        }
+    }
+
+    let release_result = release_host_lease(pool, lease).await;
+    match (result, release_result) {
+        (Ok(workspace), Ok(())) => Ok(workspace),
+        (Err(error), Ok(())) => Err(error),
+        (Ok(_), Err(error)) => Err(GitFetchError::Failed(format!(
+            "public Git fetch completed but its distributed lease could not be released: {error}"
+        ))),
+        (Err(fetch_error), Err(release_error)) => Err(GitFetchError::Failed(format!(
+            "{fetch_error}; public Git lease release also failed: {release_error}"
+        ))),
+    }
+}
+
+fn public_scm_git_rate_limit_key(provider: PublicScmProvider) -> HostRateLimitKey {
+    HostRateLimitKey {
+        host: match provider {
+            PublicScmProvider::GitHub => ScmRateLimitHost::GitHub,
+            PublicScmProvider::GitLab => ScmRateLimitHost::GitLab,
+        },
+        scope: RateLimitScope::Anonymous,
+        channel: RateLimitChannel::Git,
+    }
+}
+
+async fn acquire_public_scm_git_slot(
+    pool: &PgPool,
+    key: HostRateLimitKey,
+) -> Result<HostRateLimitLease, GitFetchError> {
+    let lease = match try_acquire_host_lease(pool, key, 1, 120).await {
+        Ok(Some(lease)) => lease,
+        Ok(None) => {
+            return Err(GitFetchError::RateLimited {
+                retry_at: public_scm_lease_retry_at(pool, key).await?,
+                reason: "another public Git fetch is currently in progress".to_string(),
+            });
+        }
+        Err(error) => {
+            return Err(GitFetchError::Failed(format!(
+                "failed acquiring public Git lease: {error}"
+            )));
+        }
+    };
+    match reserve_host_request_with_reason(pool, key, PUBLIC_GIT_MIN_INTERVAL_SECS).await {
+        Ok(None) => Ok(lease),
+        Ok(Some(rejection)) => {
+            release_host_lease(pool, lease).await.map_err(|error| {
+                GitFetchError::Failed(format!(
+                    "public Git request must wait until {}, but lease release failed: {error}",
+                    rejection.retry_at
+                ))
+            })?;
+            Err(GitFetchError::RateLimited {
+                retry_at: rejection.retry_at,
+                reason: public_scm_git_rate_limit_reason(rejection.reason).to_string(),
+            })
+        }
+        Err(error) => {
+            release_host_lease(pool, lease).await.map_err(|release_error| {
+                GitFetchError::Failed(format!(
+                    "failed reserving public Git request slot ({error}) and releasing lease ({release_error})"
+                ))
+            })?;
+            Err(GitFetchError::Failed(format!(
+                "failed reserving public Git request slot: {error}"
+            )))
+        }
+    }
+}
+
+fn spawn_public_scm_git_lease_renewal(
+    pool: PgPool,
+    lease: HostRateLimitLease,
+    fetch_cancel: CancellationToken,
+    renewal_cancel: CancellationToken,
+    lease_lost: Arc<AtomicBool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                () = renewal_cancel.cancelled() => break,
+                _ = ticker.tick() => {
+                    match renew_host_lease(&pool, lease, 120).await {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            lease_lost.store(true, Ordering::SeqCst);
+                            fetch_cancel.cancel();
+                            break;
+                        }
+                        Err(error) => {
+                            tracing::error!(lease_id = %lease.id, error = %error, "failed renewing public Git lease");
+                            lease_lost.store(true, Ordering::SeqCst);
+                            fetch_cancel.cancel();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn looks_like_git_provider_rate_limit(reason: &str) -> bool {
+    let reason = reason.to_ascii_lowercase();
+    [
+        "http 429",
+        "returned error: 429",
+        "too many requests",
+        "rate limit",
+        "rate-limit",
+    ]
+    .iter()
+    .any(|needle| reason.contains(needle))
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+async fn fetch_repo_reference_inner(
     job_id: Uuid,
     target: &ScmGitTarget,
     ref_kind: GitRefKind,
@@ -517,15 +1342,27 @@ pub async fn fetch_repo_reference(
         _ => None,
     };
 
-    let basic_raw = Zeroizing::new(format!(
-        "{}:{}",
-        target.auth_username,
-        target.auth_secret.trim()
-    ));
-    let basic_header = Zeroizing::new(format!(
-        "Authorization: Basic {}",
-        BASE64.encode(basic_raw.as_bytes())
-    ));
+    let operation_cancel = cancel.child_token();
+    let quota_monitor = WorkspaceQuotaMonitor::start(
+        workspace.root().to_path_buf(),
+        max_workspace_bytes,
+        operation_cancel.clone(),
+    );
+    let result = async {
+    let basic_header = target.auth.as_ref().map(|auth| {
+        let basic_raw = Zeroizing::new(format!("{}:{}", auth.username, auth.secret.trim()));
+        Zeroizing::new(format!(
+            "Authorization: Basic {}",
+            BASE64.encode(basic_raw.as_bytes())
+        ))
+    });
+    let mut redact_values = Vec::new();
+    if let Some(auth) = target.auth.as_ref() {
+        redact_values.push(auth.secret.as_str());
+    }
+    if let Some(header) = basic_header.as_ref() {
+        redact_values.push(header.as_str());
+    }
 
     let full_ref = ref_kind.qualify(ref_short_name);
     let local_ref = "refs/remotes/origin/ephor-target";
@@ -539,8 +1376,8 @@ pub async fn fetch_repo_reference(
         ca_file.as_deref(),
         allow_http,
         proxy_mode,
-        &[target.auth_secret.as_str(), basic_header.as_str()],
-        cancel,
+        &redact_values,
+        &operation_cancel,
     )
     .await?;
 
@@ -554,12 +1391,12 @@ pub async fn fetch_repo_reference(
             &target.clone_url,
             &refspec,
         ],
-        Some(&basic_header),
+        basic_header.as_ref(),
         ca_file.as_deref(),
         allow_http,
         proxy_mode,
-        &[target.auth_secret.as_str(), basic_header.as_str()],
-        cancel,
+        &redact_values,
+        &operation_cancel,
     )
     .await?;
 
@@ -577,8 +1414,8 @@ pub async fn fetch_repo_reference(
         ca_file.as_deref(),
         allow_http,
         proxy_mode,
-        &[target.auth_secret.as_str(), basic_header.as_str()],
-        cancel,
+        &redact_values,
+        &operation_cancel,
     )
     .await?;
 
@@ -596,8 +1433,8 @@ pub async fn fetch_repo_reference(
         ca_file.as_deref(),
         allow_http,
         proxy_mode,
-        &[target.auth_secret.as_str(), basic_header.as_str()],
-        cancel,
+        &redact_values,
+        &operation_cancel,
     )
     .await?;
     let commit_sha = sha_out.trim().to_string();
@@ -616,6 +1453,59 @@ pub async fn fetch_repo_reference(
         commit_sha,
         workspace_bytes,
     })
+    }
+    .await;
+    let quota_result = quota_monitor.finish().await;
+    match (result, quota_result) {
+        (_, Err(quota_error)) => Err(quota_error),
+        (result, Ok(())) => result,
+    }
+}
+
+struct WorkspaceQuotaMonitor {
+    shutdown: CancellationToken,
+    task: tokio::task::JoinHandle<Result<(), GitFetchError>>,
+}
+
+impl WorkspaceQuotaMonitor {
+    fn start(root: PathBuf, max_workspace_bytes: u64, operation_cancel: CancellationToken) -> Self {
+        let shutdown = CancellationToken::new();
+        let shutdown_task = shutdown.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = shutdown_task.cancelled() => return Ok(()),
+                    () = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
+                        let measure_root = root.clone();
+                        let bytes = tokio::task::spawn_blocking(move || measure_dir_bytes(&measure_root))
+                            .await
+                            .map_err(|error| {
+                                operation_cancel.cancel();
+                                GitFetchError::Failed(format!("workspace quota monitor failed: {error}"))
+                            })?
+                            .map_err(|error| {
+                                operation_cancel.cancel();
+                                GitFetchError::Failed(error)
+                            })?;
+                        if bytes > max_workspace_bytes {
+                            operation_cancel.cancel();
+                            return Err(GitFetchError::QuotaExceeded(format!(
+                                "Workspace Git dépassant le quota autorisé ({bytes} octets > {max_workspace_bytes} octets)."
+                            )));
+                        }
+                    }
+                }
+            }
+        });
+        Self { shutdown, task }
+    }
+
+    async fn finish(self) -> Result<(), GitFetchError> {
+        self.shutdown.cancel();
+        self.task.await.map_err(|error| {
+            GitFetchError::Failed(format!("workspace quota monitor task failed: {error}"))
+        })?
+    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -1061,5 +1951,116 @@ mod tests {
         )
         .await
         .expect("hardened Git checkout should support paths over MAX_PATH");
+    }
+}
+
+#[cfg(test)]
+mod public_scm_target_tests {
+    use super::{load_public_scm_metadata_etag, ScmGitTarget, WorkspaceQuotaMonitor};
+    use crate::integrations::public_scm::{parse_public_repository_url, PublicScmProvider};
+    use crate::test_harness::TestServer;
+    use tokio_util::sync::CancellationToken;
+    use uuid::Uuid;
+
+    struct TestDirectory(std::path::PathBuf);
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn public_scm_git_target_is_anonymous() {
+        let target = ScmGitTarget::anonymous_public(
+            PublicScmProvider::GitHub,
+            "https://github.com/octo/ephor.git".to_string(),
+            None,
+            None,
+        );
+
+        assert!(target.auth.is_none());
+    }
+
+    #[tokio::test]
+    async fn scanner_etag_is_bound_to_the_cached_public_repository_id() {
+        let Some(server) = TestServer::spawn().await else {
+            return;
+        };
+        let repository =
+            parse_public_repository_url("https://github.com/octo/ephor").expect("valid URL");
+
+        sqlx::query(
+            "INSERT INTO public_repository_probe_cache (
+                host, normalized_repo_path, provider, repo_full_name, status,
+                external_repo_id, etag, checked_at, expires_at, stale_until
+             )
+             VALUES (
+                'github.com', 'octo/ephor', 'github', 'octo/ephor', 'public',
+                '12345', '\"repo-v1\"', now(), now() + interval '10 minutes',
+                now() + interval '1 day'
+             )",
+        )
+        .execute(server.pool())
+        .await
+        .expect("seed public repository metadata cache");
+
+        let etag = load_public_scm_metadata_etag(server.pool(), &repository, "12345")
+            .await
+            .expect("load matching repository ETag");
+        assert_eq!(etag.as_deref(), Some("\"repo-v1\""));
+
+        let mismatched = load_public_scm_metadata_etag(server.pool(), &repository, "54321")
+            .await
+            .expect("ignore ETag associated with another immutable ID");
+        assert!(mismatched.is_none());
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn missing_public_scm_settings_use_anonymous_scanner_defaults() {
+        let Some(server) = crate::test_harness::TestServer::spawn().await else {
+            return;
+        };
+        let organization_id = server.default_organization().id;
+
+        sqlx::query("DELETE FROM organization_public_scm_settings WHERE organization_id = $1")
+            .bind(organization_id)
+            .execute(server.pool())
+            .await
+            .expect("remove public SCM settings");
+
+        let settings = super::load_public_scm_scanner_settings(server.pool(), organization_id)
+            .await
+            .expect("missing public SCM settings should use anonymous access");
+
+        assert!(settings.github_token_secret.is_none());
+        assert!(settings.gitlab_token_secret.is_none());
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn workspace_quota_monitor_cancels_when_download_exceeds_the_limit() {
+        let directory =
+            std::env::temp_dir().join(format!("ephor-quota-monitor-{}", Uuid::new_v4()));
+        std::fs::create_dir(&directory).expect("create temporary workspace");
+        let _cleanup = TestDirectory(directory.clone());
+        std::fs::write(directory.join("fetched-object"), b"too large")
+            .expect("write fixture bytes");
+        let operation_cancel = CancellationToken::new();
+        let monitor = WorkspaceQuotaMonitor::start(directory, 1, operation_cancel.clone());
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            operation_cancel.cancelled(),
+        )
+        .await
+        .expect("quota monitor cancels oversized workspace");
+        let error = monitor.finish().await.expect_err("workspace exceeds quota");
+
+        assert!(matches!(error, super::GitFetchError::QuotaExceeded(_)));
+        assert!(operation_cancel.is_cancelled());
     }
 }

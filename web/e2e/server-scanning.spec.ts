@@ -23,10 +23,66 @@ async function login(page: Page, path: string, email: string, password: string) 
 test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, cron ScanSchedule preview/CRUD & RBAC", async ({
   page,
 }) => {
+  await page.addInitScript(() => {
+    class TestEventSource extends EventTarget {
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      static readonly CLOSED = 2;
+      readyState = TestEventSource.CONNECTING;
+
+      constructor(url: string) {
+        super();
+        const scanJobId = String(url).match(/scan-jobs\/([^/]+)\/logs/)?.[1] ?? "test-job";
+        const entries = [
+          {
+            id: "900001",
+            scan_job_id: scanJobId,
+            created_at: "2026-12-27T22:00:00.000Z",
+            level: "info",
+            message: "Analyse serveur ajoutée à la file.",
+          },
+          {
+            id: "900002",
+            scan_job_id: scanJobId,
+            created_at: "2026-12-27T22:00:01.000Z",
+            level: "warning",
+            message: "Avertissement de test.",
+          },
+          {
+            id: "900003",
+            scan_job_id: scanJobId,
+            created_at: "2026-12-27T22:00:02.000Z",
+            level: "error",
+            message: "Erreur de test.",
+          },
+        ];
+
+        window.setTimeout(() => {
+          this.readyState = TestEventSource.OPEN;
+          this.dispatchEvent(new Event("open"));
+          for (const entry of entries) {
+            this.dispatchEvent(new MessageEvent("log", { data: JSON.stringify(entry) }));
+          }
+        }, 0);
+      }
+
+      close() {
+        this.readyState = TestEventSource.CLOSED;
+      }
+    }
+
+    Object.defineProperty(window, "EventSource", {
+      configurable: true,
+      writable: true,
+      value: TestEventSource,
+    });
+  });
+
   // 1. Login as Admin, configure a GitHub installation with server_scan_enabled = true via API,
   //    and mock remote repo browse so guided import UI shows the initial-scan checkbox.
   await login(page, "/admin/github", server.adminEmail, server.adminPassword);
   await expect(page.getByTestId("admin-page")).toBeVisible();
+  await page.getByTestId("scm-source-mode-private-github").click();
 
   const { privateKey } = generateKeyPairSync("rsa", {
     modulusLength: 2048,
@@ -85,6 +141,8 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   );
 
   await page.reload();
+  await expect(page.getByTestId("admin-page")).toBeVisible();
+  await page.getByTestId("scm-source-mode-private-github").click();
   await expect(page.getByTestId(`gh-server-scan-badge-${inst.id}`)).toContainText(
     "Analyse serveur active",
   );
@@ -251,7 +309,17 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   );
   await expect(logsDialog).toContainText("Analyse serveur ajoutée à la file.");
   await expect(logsDialog).not.toContainText(/lecture seule/i);
+  const warningLogLevel = logsDialog.locator(
+    '.cc-scan-job-logs-compact-entry[data-level="warning"] .cc-scan-job-log-level',
+  );
+  const errorLogLevel = logsDialog.locator(
+    '.cc-scan-job-logs-compact-entry[data-level="error"] .cc-scan-job-log-level',
+  );
   await expect(logsDialog.getByTestId("scan-job-log-entry").first()).toContainText("INFO");
+  await expect(warningLogLevel).toHaveText("WARN");
+  await expect(warningLogLevel).toHaveCSS("color", "rgb(251, 191, 36)");
+  await expect(errorLogLevel).toHaveText("ERROR");
+  await expect(errorLogLevel).toHaveCSS("color", "rgb(251, 113, 133)");
   await expect(logsDialog.getByTestId("scan-job-log-line-number")).toHaveCount(0);
   await expect(logsDialog.locator("input, textarea, [contenteditable='true']")).toHaveCount(0);
   await page.setViewportSize({ width: 320, height: 700 });
