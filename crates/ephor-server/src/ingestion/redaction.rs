@@ -888,9 +888,9 @@ mod tests {
             );
         }
 
-        let token = "glpat-abcdefghijklmnopqrstuv";
+        let token = ["glpat-", "abcdefghijkl", "mnopqrstuv"].concat();
         let mut payload = serde_json::json!({
-            "findings": [secret_finding_with_commit(token)],
+            "findings": [secret_finding_with_commit(&token)],
             "suppressed": []
         });
 
