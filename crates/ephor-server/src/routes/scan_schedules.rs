@@ -94,10 +94,10 @@ pub struct PreviewScanScheduleResponse {
     pub next_runs: Vec<DateTime<Utc>>,
 }
 
-/// One organization-level cron applied to all current projects or an explicit project subset.
+/// One organization-level cron applied to all current and future projects or an explicit subset.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct OrganizationScanScheduleRequest {
-    /// Apply to all projects that currently belong to the organization.
+    /// Apply to all projects that currently belong to the organization and any added later.
     pub all_projects: bool,
     /// Project UUIDs used when `all_projects` is false.
     #[serde(default)]
@@ -148,7 +148,9 @@ struct OrganizationScanScheduleHeader {
 pub struct OrganizationScanScheduleResponse {
     pub id: Uuid,
     pub organization_id: Uuid,
+    /// Whether this schedule includes all current and future organization projects.
     pub all_projects: bool,
+    /// Project targets currently synchronized to per-project schedules.
     pub project_ids: Vec<Uuid>,
     pub ref_kind: GitRefKind,
     pub ref_short_name: Option<String>,
@@ -980,7 +982,7 @@ pub async fn create_organization_scan_schedule(
     Ok((StatusCode::CREATED, Json(response.into())))
 }
 
-/// Replaces an organization cron and its selected project set (`SecurityLead+`).
+/// Replaces an organization cron and its project scope (`SecurityLead+`).
 #[utoipa::path(
     put,
     path = "/api/v1/organizations/{org}/scan-schedules/{schedule_id}",

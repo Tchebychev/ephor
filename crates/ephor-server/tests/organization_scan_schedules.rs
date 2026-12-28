@@ -1,5 +1,7 @@
 use axum::http::StatusCode;
+use chrono::{Duration as ChronoDuration, Utc};
 use ephor_server::auth::bootstrap_admin_user;
+use ephor_server::scanner::schedule::tick_due_scan_schedules_at;
 use ephor_server::test_harness::{TestServer, TestServerOptions};
 use reqwest::header::{COOKIE, ORIGIN, SET_COOKIE};
 use reqwest::Client;
@@ -180,6 +182,23 @@ async fn project_security_lead_manages_only_selected_organization_schedule_scope
     assert_eq!(response.status(), StatusCode::OK);
     assert_schedule_configuration(server.pool(), schedule_id, managed_project_id).await;
 
+    insert_project(server.pool(), organization_id, "later-project").await;
+    let tick = tick_due_scan_schedules_at(server.pool(), Utc::now())
+        .await
+        .expect("reconcile organization-wide schedules");
+    assert_eq!(tick.schedules_processed, 0);
+    let scheduled_projects: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT project_id
+         FROM scan_schedules
+         WHERE organization_schedule_id = $1
+         ORDER BY project_id",
+    )
+    .bind(schedule_id)
+    .fetch_all(server.pool())
+    .await
+    .expect("list selected organization schedule targets");
+    assert_eq!(scheduled_projects, vec![managed_project_id]);
+
     let forbidden = client
         .post(&schedules_url)
         .header(COOKIE, &lead.cookie)
@@ -234,7 +253,7 @@ async fn project_security_lead_manages_only_selected_organization_schedule_scope
 }
 
 #[tokio::test]
-async fn organization_admin_can_schedule_all_current_projects() {
+async fn organization_admin_can_schedule_all_current_and_future_projects() {
     let Some(server) = TestServer::spawn_with_options(test_server_options()).await else {
         return;
     };
@@ -259,10 +278,52 @@ async fn organization_admin_can_schedule_all_current_projects() {
     assert_eq!(response.status(), StatusCode::CREATED);
     let body: Value = response.json().await.expect("all-projects schedule JSON");
     assert_eq!(body["all_projects"], true);
+    let schedule_id =
+        Uuid::parse_str(body["id"].as_str().expect("schedule ID")).expect("valid schedule ID");
     let project_ids = body["project_ids"].as_array().expect("project IDs");
     assert_eq!(project_ids.len(), 2);
     assert!(project_ids.contains(&json!(first_project)));
     assert!(project_ids.contains(&json!(second_project)));
+
+    let later_project = insert_project(server.pool(), organization_id, "later-project").await;
+    let now = Utc::now();
+    sqlx::query(
+        "UPDATE scan_schedules
+         SET next_run_at = $2
+         WHERE organization_schedule_id = $1",
+    )
+    .bind(schedule_id)
+    .bind(now + ChronoDuration::days(1))
+    .execute(server.pool())
+    .await
+    .expect("defer current schedule occurrences");
+    let tick = tick_due_scan_schedules_at(server.pool(), now)
+        .await
+        .expect("reconcile newly added organization project");
+    assert_eq!(tick.schedules_processed, 0);
+    assert_eq!(tick.jobs_created, 0);
+    let scheduled_projects: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT project_id
+         FROM scan_schedules
+         WHERE organization_schedule_id = $1
+         ORDER BY project_id",
+    )
+    .bind(schedule_id)
+    .fetch_all(server.pool())
+    .await
+    .expect("list organization schedule project rows");
+    assert_eq!(scheduled_projects.len(), 3);
+    assert!(scheduled_projects.contains(&later_project));
+    let later_settings: (String, bool) = sqlx::query_as(
+        "SELECT cron_expr, enabled FROM scan_schedules
+         WHERE organization_schedule_id = $1 AND project_id = $2",
+    )
+    .bind(schedule_id)
+    .bind(later_project)
+    .fetch_one(server.pool())
+    .await
+    .expect("read new project's organization schedule");
+    assert_eq!(later_settings, ("0 2 * * *".to_string(), true));
 
     server.shutdown().await;
 }
