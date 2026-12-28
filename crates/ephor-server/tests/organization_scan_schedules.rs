@@ -138,6 +138,30 @@ async fn assert_no_schedule_children(pool: &sqlx::PgPool, schedule_id: Uuid) {
     assert_eq!(remaining_children, 0);
 }
 
+async fn assert_selected_schedule_excludes_later_projects(
+    pool: &sqlx::PgPool,
+    organization_id: Uuid,
+    schedule_id: Uuid,
+    selected_project_id: Uuid,
+) {
+    insert_project(pool, organization_id, "later-project").await;
+    let tick = tick_due_scan_schedules_at(pool, Utc::now())
+        .await
+        .expect("reconcile organization-wide schedules");
+    assert_eq!(tick.schedules_processed, 0);
+    let scheduled_projects: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT project_id
+         FROM scan_schedules
+         WHERE organization_schedule_id = $1
+         ORDER BY project_id",
+    )
+    .bind(schedule_id)
+    .fetch_all(pool)
+    .await
+    .expect("list selected organization schedule targets");
+    assert_eq!(scheduled_projects, vec![selected_project_id]);
+}
+
 #[tokio::test]
 async fn project_security_lead_manages_only_selected_organization_schedule_scope() {
     let Some(server) = TestServer::spawn_with_options(test_server_options()).await else {
@@ -182,22 +206,13 @@ async fn project_security_lead_manages_only_selected_organization_schedule_scope
     assert_eq!(response.status(), StatusCode::OK);
     assert_schedule_configuration(server.pool(), schedule_id, managed_project_id).await;
 
-    insert_project(server.pool(), organization_id, "later-project").await;
-    let tick = tick_due_scan_schedules_at(server.pool(), Utc::now())
-        .await
-        .expect("reconcile organization-wide schedules");
-    assert_eq!(tick.schedules_processed, 0);
-    let scheduled_projects: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT project_id
-         FROM scan_schedules
-         WHERE organization_schedule_id = $1
-         ORDER BY project_id",
+    assert_selected_schedule_excludes_later_projects(
+        server.pool(),
+        organization_id,
+        schedule_id,
+        managed_project_id,
     )
-    .bind(schedule_id)
-    .fetch_all(server.pool())
-    .await
-    .expect("list selected organization schedule targets");
-    assert_eq!(scheduled_projects, vec![managed_project_id]);
+    .await;
 
     let forbidden = client
         .post(&schedules_url)
