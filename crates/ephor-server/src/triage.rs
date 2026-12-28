@@ -956,6 +956,12 @@ fn join_repo_file_path(subpath: Option<&str>, file_path: &str) -> Option<String>
     encode_slash_delimited(&combined)
 }
 
+#[derive(Clone, Copy)]
+struct ScmFindingContext<'a> {
+    pillar: AlertPillar,
+    metadata: &'a Value,
+}
+
 fn resolve_scm_file_link(
     link: &ProjectScmLinkRow,
     file_path: &str,
@@ -963,6 +969,7 @@ fn resolve_scm_file_link(
     end_line: Option<i32>,
     last_seen_commit: &str,
     tracked_branch_name: Option<&str>,
+    finding: ScmFindingContext<'_>,
 ) -> (Option<String>, Option<String>) {
     let target: Option<(&'static str, String, &str)> =
         if let (Some(repo), Some(api_base)) = (&link.gh_repo_full_name, &link.gh_api_base_url) {
@@ -992,13 +999,21 @@ fn resolve_scm_file_link(
         return (Some(provider.to_string()), None);
     };
 
-    let raw_ref = if is_git_commit_sha(last_seen_commit) {
-        last_seen_commit.trim()
-    } else if let Some(branch) = tracked_branch_name.map(str::trim).filter(|b| !b.is_empty()) {
-        branch
+    let finding_commit = if finding.pillar == AlertPillar::Secrets {
+        finding.metadata.get("commit").and_then(Value::as_str)
     } else {
-        link.default_branch.trim()
+        None
     };
+    let raw_ref = finding_commit
+        .map(str::trim)
+        .filter(|commit| is_git_commit_sha(commit))
+        .or_else(|| is_git_commit_sha(last_seen_commit).then_some(last_seen_commit.trim()))
+        .or_else(|| {
+            tracked_branch_name
+                .map(str::trim)
+                .filter(|branch| !branch.is_empty())
+        })
+        .unwrap_or(link.default_branch.trim());
     let Some(encoded_ref) = encode_slash_delimited(raw_ref) else {
         return (Some(provider.to_string()), None);
     };
@@ -1628,6 +1643,10 @@ impl AlertJoinedRow {
                     git_ref.as_deref()
                 } else {
                     self.tracked_branch_name.as_deref()
+                },
+                ScmFindingContext {
+                    pillar: meta.pillar,
+                    metadata: &self.metadata_json,
                 },
             )
         });
@@ -2551,6 +2570,10 @@ mod scm_link_tests {
         }
     }
 
+    fn scm_finding(pillar: AlertPillar, metadata: &Value) -> ScmFindingContext<'_> {
+        ScmFindingContext { pillar, metadata }
+    }
+
     #[test]
     fn builds_github_and_ghes_blob_permalinks_with_line_range_and_subpath() {
         let mut gh = base_link();
@@ -2565,6 +2588,7 @@ mod scm_link_tests {
             Some(52),
             "abcdef1234567890",
             Some("main"),
+            scm_finding(AlertPillar::Sast, &Value::Null),
         );
         assert_eq!(provider.as_deref(), Some("github"));
         assert_eq!(
@@ -2582,6 +2606,7 @@ mod scm_link_tests {
             Some(12),
             "unknown",
             Some("release/1.0"),
+            scm_finding(AlertPillar::Sast, &Value::Null),
         );
         assert_eq!(provider.as_deref(), Some("github"));
         assert_eq!(
@@ -2603,6 +2628,7 @@ mod scm_link_tests {
             Some(25),
             "1234567",
             Some("main"),
+            scm_finding(AlertPillar::Sast, &Value::Null),
         );
         assert_eq!(provider.as_deref(), Some("gitlab"));
         assert_eq!(
@@ -2614,8 +2640,15 @@ mod scm_link_tests {
         let mut fallback = base_link();
         fallback.scm_provider = Some("github".to_string());
         fallback.scm_repo_full_name = Some("acme/web".to_string());
-        let (provider, url) =
-            resolve_scm_file_link(&fallback, "package-lock.json", 1482, None, "main", None);
+        let (provider, url) = resolve_scm_file_link(
+            &fallback,
+            "package-lock.json",
+            1482,
+            None,
+            "main",
+            None,
+            scm_finding(AlertPillar::Sast, &Value::Null),
+        );
         assert_eq!(provider.as_deref(), Some("github"));
         assert_eq!(
             url.as_deref(),
@@ -2624,10 +2657,70 @@ mod scm_link_tests {
     }
 
     #[test]
+    fn historical_finding_permalink_uses_finding_commit_instead_of_scan_commit() {
+        let mut gl = base_link();
+        gl.gl_path_with_namespace = Some("acme/website".to_string());
+        gl.gl_base_url = Some("https://gitlab.com".to_string());
+        let finding_commit = "2222222222222222222222222222222222222222";
+        let metadata = serde_json::json!({ "commit": finding_commit });
+
+        let (provider, url) = resolve_scm_file_link(
+            &gl,
+            "backend/.env",
+            57,
+            None,
+            "1111111111111111111111111111111111111111",
+            Some("production"),
+            scm_finding(AlertPillar::Secrets, &metadata),
+        );
+
+        assert_eq!(provider.as_deref(), Some("gitlab"));
+        assert_eq!(
+            url.as_deref(),
+            Some(
+                "https://gitlab.com/acme/website/-/blob/2222222222222222222222222222222222222222/backend/.env#L57"
+            )
+        );
+    }
+
+    #[test]
+    fn invalid_finding_commit_falls_back_to_last_seen_commit() {
+        let mut gl = base_link();
+        gl.gl_path_with_namespace = Some("acme/website".to_string());
+        gl.gl_base_url = Some("https://gitlab.com".to_string());
+        let metadata = serde_json::json!({ "commit": "not-a-git-commit" });
+
+        let (_, url) = resolve_scm_file_link(
+            &gl,
+            "backend/.env",
+            57,
+            None,
+            "1111111111111111111111111111111111111111",
+            Some("production"),
+            scm_finding(AlertPillar::Secrets, &metadata),
+        );
+
+        assert_eq!(
+            url.as_deref(),
+            Some(
+                "https://gitlab.com/acme/website/-/blob/1111111111111111111111111111111111111111/backend/.env#L57"
+            )
+        );
+    }
+
+    #[test]
     fn rejects_path_traversal_and_unlinked_projects() {
         let unlinked = base_link();
         assert_eq!(
-            resolve_scm_file_link(&unlinked, "src/a.py", 1, None, "abcdef1", Some("main")),
+            resolve_scm_file_link(
+                &unlinked,
+                "src/a.py",
+                1,
+                None,
+                "abcdef1",
+                Some("main"),
+                scm_finding(AlertPillar::Sast, &Value::Null)
+            ),
             (None, None)
         );
 
@@ -2635,7 +2728,15 @@ mod scm_link_tests {
         gh.scm_provider = Some("github".to_string());
         gh.scm_repo_full_name = Some("acme/web".to_string());
         assert_eq!(
-            resolve_scm_file_link(&gh, "../etc/passwd", 1, None, "abcdef1", Some("main")),
+            resolve_scm_file_link(
+                &gh,
+                "../etc/passwd",
+                1,
+                None,
+                "abcdef1",
+                Some("main"),
+                scm_finding(AlertPillar::Sast, &Value::Null)
+            ),
             (Some("github".to_string()), None)
         );
     }
