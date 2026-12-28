@@ -621,8 +621,14 @@ pub async fn record_host_success(
     let (host, auth_scope, channel) = key.parts()?;
     let status = i16::try_from(status)
         .map_err(|_| ServerError::Config("invalid HTTP status for rate-limit state".to_string()))?;
-    let cooldown_until = if headers.remaining == Some(0) {
-        headers.reset_at.filter(|reset_at| *reset_at > Utc::now())
+    let has_quota_snapshot = headers.remaining.is_some() && headers.reset_at.is_some();
+    let (remaining, limit, reset_at) = if has_quota_snapshot {
+        (headers.remaining, headers.limit, headers.reset_at)
+    } else {
+        (None, None, None)
+    };
+    let cooldown_until = if remaining == Some(0) {
+        reset_at.filter(|reset_at| *reset_at > Utc::now())
     } else {
         None
     };
@@ -642,12 +648,18 @@ pub async fn record_host_success(
                     THEN outbound_host_rate_limits.cooldown_until
                 ELSE EXCLUDED.cooldown_until
             END,
-            rate_limit_remaining = COALESCE(EXCLUDED.rate_limit_remaining,
-                                             outbound_host_rate_limits.rate_limit_remaining),
-            rate_limit_limit = COALESCE(EXCLUDED.rate_limit_limit,
-                                        outbound_host_rate_limits.rate_limit_limit),
-            rate_limit_reset_at = COALESCE(EXCLUDED.rate_limit_reset_at,
-                                           outbound_host_rate_limits.rate_limit_reset_at),
+            rate_limit_remaining = CASE WHEN $9::boolean
+                THEN EXCLUDED.rate_limit_remaining
+                ELSE NULL
+            END,
+            rate_limit_limit = CASE WHEN $9::boolean
+                THEN EXCLUDED.rate_limit_limit
+                ELSE NULL
+            END,
+            rate_limit_reset_at = CASE WHEN $9::boolean
+                THEN EXCLUDED.rate_limit_reset_at
+                ELSE NULL
+            END,
             consecutive_hits = CASE
                 WHEN outbound_host_rate_limits.cooldown_until IS NULL
                   OR outbound_host_rate_limits.cooldown_until <= now()
@@ -662,14 +674,11 @@ pub async fn record_host_success(
     .bind(auth_scope)
     .bind(channel)
     .bind(cooldown_until)
-    .bind(
-        headers
-            .remaining
-            .and_then(|value| i64::try_from(value).ok()),
-    )
-    .bind(headers.limit.and_then(|value| i64::try_from(value).ok()))
-    .bind(headers.reset_at)
+    .bind(remaining.and_then(|value| i64::try_from(value).ok()))
+    .bind(limit.and_then(|value| i64::try_from(value).ok()))
+    .bind(reset_at)
     .bind(status)
+    .bind(has_quota_snapshot)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -753,6 +762,26 @@ pub async fn record_host_rate_limit(
     .await?;
     tx.commit().await?;
     Ok(retry_at)
+}
+
+/// Returns the earliest expiry among active leases for a provider bucket.
+pub async fn earliest_active_host_lease_expiry(
+    pool: &PgPool,
+    key: HostRateLimitKey,
+) -> ServerResult<Option<DateTime<Utc>>> {
+    let (host, auth_scope, channel) = key.parts()?;
+    let expires_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT MIN(expires_at)
+         FROM outbound_host_rate_limit_leases
+         WHERE host = $1 AND auth_scope = $2 AND channel = $3
+           AND expires_at > now()",
+    )
+    .bind(host)
+    .bind(auth_scope)
+    .bind(channel)
+    .fetch_one(pool)
+    .await?;
+    Ok(expires_at)
 }
 
 /// Acquires a cross-replica lease, returning `None` when the provider bucket is full.

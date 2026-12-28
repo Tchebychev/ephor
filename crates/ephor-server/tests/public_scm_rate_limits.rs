@@ -1,11 +1,12 @@
 use chrono::{DateTime, Duration, Utc};
 use ephor_server::integrations::rate_limit::{
-    adaptive_api_request_policy, host_cooldown_until, is_rate_limited_response,
-    list_host_rate_limits, parse_rate_limit_headers, parse_retry_after, rate_limit_delay_secs,
-    record_host_rate_limit, record_host_success, release_host_lease, renew_host_lease,
-    reserve_host_api_request, reserve_host_request, reserve_host_request_with_reason,
-    try_acquire_host_lease, ApiRequestPolicy, HostRateLimitKey, RateLimitChannel, RateLimitHeaders,
-    RateLimitRejectionReason, RateLimitScope, RequestPriority, ScmRateLimitHost,
+    adaptive_api_request_policy, earliest_active_host_lease_expiry, host_cooldown_until,
+    is_rate_limited_response, list_host_rate_limits, parse_rate_limit_headers, parse_retry_after,
+    rate_limit_delay_secs, record_host_rate_limit, record_host_success, release_host_lease,
+    renew_host_lease, reserve_host_api_request, reserve_host_request,
+    reserve_host_request_with_reason, try_acquire_host_lease, ApiRequestPolicy, HostRateLimitKey,
+    RateLimitChannel, RateLimitHeaders, RateLimitRejectionReason, RateLimitScope, RequestPriority,
+    ScmRateLimitHost,
 };
 use ephor_server::test_harness::TestDb;
 use http::{HeaderMap, HeaderValue};
@@ -497,10 +498,63 @@ async fn adaptive_api_slots_are_shared_and_keep_anonymous_budget_for_interactive
             .expect("interactive request uses its reserved budget")
             .is_none()
     );
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn headerless_success_clears_stale_quota_and_uses_conservative_pacing() {
+    let Some(db) = TestDb::with_migrations().await else {
+        return;
+    };
+    let pool = db.pool();
+    let key = HostRateLimitKey {
+        host: ScmRateLimitHost::GitHub,
+        scope: RateLimitScope::Anonymous,
+        channel: RateLimitChannel::Api,
+    };
+
+    record_host_success(
+        pool,
+        key,
+        200,
+        &RateLimitHeaders {
+            limit: Some(60),
+            remaining: Some(50),
+            reset_at: Some(Utc::now() + Duration::hours(1)),
+            ..RateLimitHeaders::default()
+        },
+    )
+    .await
+    .expect("seed a known provider quota");
+    sqlx::query(
+        "UPDATE outbound_host_rate_limits
+         SET next_request_at = now() - INTERVAL '1 second'
+         WHERE host = 'github.com' AND auth_scope = 'anonymous' AND channel = 'api'",
+    )
+    .execute(pool)
+    .await
+    .expect("allow the next request slot");
+
     record_host_success(pool, key, 200, &RateLimitHeaders::default())
         .await
         .expect("record a response without provider quota headers");
 
+    let quota_state: (Option<i64>, Option<i64>, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT rate_limit_remaining, rate_limit_limit, rate_limit_reset_at
+         FROM outbound_host_rate_limits
+         WHERE host = 'github.com' AND auth_scope = 'anonymous' AND channel = 'api'",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("read the cleared provider quota snapshot");
+    assert_eq!(quota_state, (None, None, None));
+
+    assert!(
+        reserve_host_api_request(pool, key, RequestPriority::Interactive)
+            .await
+            .expect("reserve with unknown provider quota")
+            .is_none()
+    );
     let next_interval: f64 = sqlx::query_scalar(
         "SELECT EXTRACT(EPOCH FROM (next_request_at - now()))::double precision
          FROM outbound_host_rate_limits
@@ -508,24 +562,47 @@ async fn adaptive_api_slots_are_shared_and_keep_anonymous_budget_for_interactive
     )
     .fetch_one(pool)
     .await
-    .expect("read the adaptive low-budget pacing interval");
+    .expect("read the conservative fallback interval");
     assert!(
-        (58.0..=60.0).contains(&next_interval),
-        "15-minute remainder over 10 requests yields a 60-second interval, got {next_interval}"
+        (70.0..=72.0).contains(&next_interval),
+        "anonymous requests without quota headers use the 72-second fallback, got {next_interval}"
     );
-    let estimated_remaining: Option<i64> = sqlx::query_scalar(
-        "SELECT rate_limit_remaining
-         FROM outbound_host_rate_limits
-         WHERE host = 'github.com' AND auth_scope = 'anonymous' AND channel = 'api'",
-    )
-    .fetch_one(pool)
-    .await
-    .expect("read locally estimated remaining quota");
-    assert_eq!(
-        estimated_remaining,
-        Some(9),
-        "headers-less success preserves the decremented local budget estimate"
+
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn active_host_lease_retry_uses_the_earliest_expiry() {
+    let Some(db) = TestDb::with_migrations().await else {
+        return;
+    };
+    let pool = db.pool();
+    let key = HostRateLimitKey {
+        host: ScmRateLimitHost::GitHub,
+        scope: RateLimitScope::Anonymous,
+        channel: RateLimitChannel::Git,
+    };
+    let lease = try_acquire_host_lease(pool, key, 1, 120)
+        .await
+        .expect("acquire public Git lease")
+        .expect("first public Git request owns the lease");
+
+    let retry_at = earliest_active_host_lease_expiry(pool, key)
+        .await
+        .expect("read active lease expiry")
+        .expect("active lease has an expiry");
+    assert!(
+        retry_at > Utc::now() + Duration::seconds(90),
+        "retry should wait for the active lease, got {retry_at}"
     );
+
+    release_host_lease(pool, lease)
+        .await
+        .expect("release public Git lease");
+    assert!(earliest_active_host_lease_expiry(pool, key)
+        .await
+        .expect("read released lease state")
+        .is_none());
 
     db.cleanup().await;
 }

@@ -25,10 +25,10 @@ use crate::integrations::public_scm::{
     SECRET_PURPOSE_PUBLIC_SCM_GITHUB_TOKEN, SECRET_PURPOSE_PUBLIC_SCM_GITLAB_TOKEN,
 };
 use crate::integrations::rate_limit::{
-    list_host_rate_limits, rate_limit_delay_secs, record_host_rate_limit, record_host_success,
-    release_host_lease, reserve_host_api_request, reserve_host_request_with_reason,
-    try_acquire_host_lease, HostRateLimitKey, RateLimitChannel, RateLimitHeaders,
-    RateLimitRejectionReason, RateLimitScope, RequestPriority, ScmRateLimitHost,
+    earliest_active_host_lease_expiry, list_host_rate_limits, rate_limit_delay_secs,
+    record_host_rate_limit, record_host_success, release_host_lease, reserve_host_api_request,
+    reserve_host_request_with_reason, try_acquire_host_lease, HostRateLimitKey, RateLimitChannel,
+    RateLimitHeaders, RateLimitRejectionReason, RateLimitScope, RequestPriority, ScmRateLimitHost,
     PUBLIC_GIT_MIN_INTERVAL_SECS,
 };
 use crate::integrations::RemoteGitReference;
@@ -1229,14 +1229,26 @@ async fn fetch_public_repository_metadata(
     }
 }
 
+async fn active_public_scm_lease_retry_delay(
+    pool: &PgPool,
+    key: HostRateLimitKey,
+) -> ApiResult<u64> {
+    let retry_at = earliest_active_host_lease_expiry(pool, key)
+        .await?
+        .unwrap_or_else(|| Utc::now() + Duration::seconds(1));
+    retry_delay_until(retry_at)
+}
+
 async fn acquire_public_request_lease(
     pool: &PgPool,
     key: HostRateLimitKey,
     min_interval_secs: u64,
 ) -> ApiResult<crate::integrations::rate_limit::HostRateLimitLease> {
-    let lease = try_acquire_host_lease(pool, key, 1, PUBLIC_PROBE_LEASE_SECS)
-        .await?
-        .ok_or_else(|| ApiError::public_scm_request_in_progress(1))?;
+    let Some(lease) = try_acquire_host_lease(pool, key, 1, PUBLIC_PROBE_LEASE_SECS).await? else {
+        return Err(ApiError::public_scm_request_in_progress(
+            active_public_scm_lease_retry_delay(pool, key).await?,
+        ));
+    };
     match reserve_host_request_with_reason(pool, key, min_interval_secs).await {
         Ok(None) => Ok(lease),
         Ok(Some(rejection)) => {
@@ -1259,9 +1271,11 @@ async fn acquire_public_api_request_lease(
     key: HostRateLimitKey,
     priority: RequestPriority,
 ) -> ApiResult<crate::integrations::rate_limit::HostRateLimitLease> {
-    let lease = try_acquire_host_lease(pool, key, 1, PUBLIC_PROBE_LEASE_SECS)
-        .await?
-        .ok_or_else(|| ApiError::public_scm_request_in_progress(1))?;
+    let Some(lease) = try_acquire_host_lease(pool, key, 1, PUBLIC_PROBE_LEASE_SECS).await? else {
+        return Err(ApiError::public_scm_request_in_progress(
+            active_public_scm_lease_retry_delay(pool, key).await?,
+        ));
+    };
     match reserve_host_api_request(pool, key, priority).await {
         Ok(None) => Ok(lease),
         Ok(Some(rejection)) => {

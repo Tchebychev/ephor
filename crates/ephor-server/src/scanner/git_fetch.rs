@@ -29,11 +29,11 @@ use crate::integrations::public_scm::{
     SECRET_PURPOSE_PUBLIC_SCM_GITLAB_TOKEN,
 };
 use crate::integrations::rate_limit::{
-    record_host_rate_limit, record_host_success, release_host_lease, renew_host_lease,
-    reserve_host_api_request, reserve_host_request_with_reason, try_acquire_host_lease,
-    HostRateLimitKey, HostRateLimitLease, RateLimitChannel, RateLimitHeaders,
-    RateLimitRejectionReason, RateLimitScope, RequestPriority, ScmRateLimitHost,
-    PUBLIC_GIT_MIN_INTERVAL_SECS,
+    earliest_active_host_lease_expiry, record_host_rate_limit, record_host_success,
+    release_host_lease, renew_host_lease, reserve_host_api_request,
+    reserve_host_request_with_reason, try_acquire_host_lease, HostRateLimitKey, HostRateLimitLease,
+    RateLimitChannel, RateLimitHeaders, RateLimitRejectionReason, RateLimitScope, RequestPriority,
+    ScmRateLimitHost, PUBLIC_GIT_MIN_INTERVAL_SECS,
 };
 use crate::net::{OutboundHttpClient, ProxyMode, SsrfPolicy};
 use crate::scanner::ScannerContext;
@@ -854,20 +854,37 @@ async fn fetch_public_scm_metadata_for_scan(
     }
 }
 
+async fn public_scm_lease_retry_at(
+    pool: &PgPool,
+    key: HostRateLimitKey,
+) -> Result<DateTime<Utc>, GitFetchError> {
+    let retry_at = earliest_active_host_lease_expiry(pool, key)
+        .await
+        .map_err(|error| {
+            GitFetchError::Failed(format!("failed reading public SCM lease expiry: {error}"))
+        })?;
+    Ok(retry_at.unwrap_or_else(|| Utc::now() + Duration::seconds(1)))
+}
+
 async fn acquire_public_scm_api_slot(
     pool: &PgPool,
     key: HostRateLimitKey,
     priority: RequestPriority,
 ) -> Result<HostRateLimitLease, GitFetchError> {
-    let lease = try_acquire_host_lease(pool, key, 1, 120)
-        .await
-        .map_err(|error| {
-            GitFetchError::Failed(format!("failed acquiring public SCM lease: {error}"))
-        })?
-        .ok_or_else(|| GitFetchError::RateLimited {
-            retry_at: Utc::now() + Duration::seconds(1),
-            reason: "another public SCM request is currently in progress".to_string(),
-        })?;
+    let lease = match try_acquire_host_lease(pool, key, 1, 120).await {
+        Ok(Some(lease)) => lease,
+        Ok(None) => {
+            return Err(GitFetchError::RateLimited {
+                retry_at: public_scm_lease_retry_at(pool, key).await?,
+                reason: "another public SCM request is currently in progress".to_string(),
+            });
+        }
+        Err(error) => {
+            return Err(GitFetchError::Failed(format!(
+                "failed acquiring public SCM lease: {error}"
+            )));
+        }
+    };
     match reserve_host_api_request(pool, key, priority).await {
         Ok(None) => Ok(lease),
         Ok(Some(rejection)) => {
@@ -1161,10 +1178,13 @@ pub async fn fetch_repo_reference(
     }
 
     if lease_lost.load(Ordering::SeqCst) {
-        result = Err(GitFetchError::RateLimited {
-            retry_at: Utc::now() + Duration::seconds(1),
-            reason: "public Git request lease was lost; scan will be deferred".to_string(),
-        });
+        result = match public_scm_lease_retry_at(pool, key).await {
+            Ok(retry_at) => Err(GitFetchError::RateLimited {
+                retry_at,
+                reason: "public Git request lease was lost; scan will be deferred".to_string(),
+            }),
+            Err(error) => Err(error),
+        };
     } else if let Err(GitFetchError::Failed(reason)) = &result {
         if looks_like_git_provider_rate_limit(reason) {
             result =
@@ -1208,15 +1228,20 @@ async fn acquire_public_scm_git_slot(
     pool: &PgPool,
     key: HostRateLimitKey,
 ) -> Result<HostRateLimitLease, GitFetchError> {
-    let lease = try_acquire_host_lease(pool, key, 1, 120)
-        .await
-        .map_err(|error| {
-            GitFetchError::Failed(format!("failed acquiring public Git lease: {error}"))
-        })?
-        .ok_or_else(|| GitFetchError::RateLimited {
-            retry_at: Utc::now() + Duration::seconds(1),
-            reason: "another public Git fetch is currently in progress".to_string(),
-        })?;
+    let lease = match try_acquire_host_lease(pool, key, 1, 120).await {
+        Ok(Some(lease)) => lease,
+        Ok(None) => {
+            return Err(GitFetchError::RateLimited {
+                retry_at: public_scm_lease_retry_at(pool, key).await?,
+                reason: "another public Git fetch is currently in progress".to_string(),
+            });
+        }
+        Err(error) => {
+            return Err(GitFetchError::Failed(format!(
+                "failed acquiring public Git lease: {error}"
+            )));
+        }
+    };
     match reserve_host_request_with_reason(pool, key, PUBLIC_GIT_MIN_INTERVAL_SECS).await {
         Ok(None) => Ok(lease),
         Ok(Some(rejection)) => {
