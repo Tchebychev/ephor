@@ -33,12 +33,6 @@ export function PublicScmProviderPanel({
     retry: false,
     refetchInterval: 30_000,
   });
-  const projectsQuery = useQuery({
-    queryKey: ["projects", organization.slug],
-    queryFn: () => api.listProjects(organization.slug),
-    enabled: canImport,
-  });
-
   if (!canImport) return null;
 
   const providerName = PROVIDER_LABELS[provider];
@@ -78,7 +72,7 @@ export function PublicScmProviderPanel({
               Ajouter un dépôt public {providerName}
             </h2>
             <p style={{ margin: "5px 0 0", color: "var(--text-muted)", fontSize: 12 }}>
-              Vérifiez un dépôt public sur {providerName}.com, puis créez son projet Ephor.
+              Importez un dépôt public sur {providerName}.com et Ephor lancera son analyse initiale.
             </p>
           </div>
           <button
@@ -103,9 +97,6 @@ export function PublicScmProviderPanel({
         <PublicRepositoryImportModal
           organization={organization}
           provider={provider}
-          existingProjectSlugs={projectsQuery.data?.map((project) => project.slug) ?? null}
-          projectsLoading={projectsQuery.isPending}
-          projectsError={projectsQuery.isError}
           onClose={() => setImportOpen(false)}
           onImported={(message) => {
             setImportNotice(message);

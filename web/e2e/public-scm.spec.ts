@@ -14,7 +14,6 @@ test.afterAll(async () => {
 
 test("Admin manages public repositories from the matching SCM menu", async ({ page }) => {
   const organizationPath = `/api/v1/organizations/${encodeURIComponent(server.orgSlug)}/integrations/public-scm`;
-  let probeRequests = 0;
   await page.route(`**${organizationPath}`, async (route) => {
     if (route.request().method() !== "GET") {
       await route.continue();
@@ -78,68 +77,15 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
       }),
     });
   });
-  await page.route(`**${organizationPath}/probe`, async (route) => {
-    probeRequests += 1;
-    const request = route.request().postDataJSON();
-    expect(request.force_refresh).toBe(false);
-    if (request.url === "https://github.com/octo/ephor") {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          provider: "github",
-          repo_full_name: "octo/ephor",
-          external_repo_id: "12345",
-          web_url: "https://github.com/octo/ephor",
-          clone_url: "https://github.com/octo/ephor.git",
-          default_branch: "main",
-          references: [{ name: "main", kind: "branch", last_activity_at: null }],
-          source_mode: "git_smart_http_v2",
-          is_cached: false,
-          is_stale: false,
-          checked_at: "2026-12-27T00:00:00Z",
-          expires_at: "2026-12-27T00:10:00Z",
-        }),
-      });
-      return;
-    }
-    if (request.url === "https://gitlab.com/acme/platform") {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          provider: "gitlab",
-          repo_full_name: "acme/platform",
-          external_repo_id: "67890",
-          web_url: "https://gitlab.com/acme/platform",
-          clone_url: "https://gitlab.com/acme/platform.git",
-          default_branch: "main",
-          references: [{ name: "main", kind: "branch", last_activity_at: null }],
-          source_mode: "git_smart_http_v2",
-          is_cached: false,
-          is_stale: false,
-          checked_at: "2026-12-27T00:00:00Z",
-          expires_at: "2026-12-27T00:10:00Z",
-        }),
-      });
-      return;
-    }
-    throw new Error(`Unexpected public repository probe URL: ${request.url}`);
-  });
   await page.route(`**${organizationPath}/import`, async (route) => {
     const request = route.request().postDataJSON();
     if (request.url === "https://github.com/octo/ephor") {
-      expect(request).toMatchObject({
-        url: "https://github.com/octo/ephor",
-        slug: "open-source-ephor",
-        name: "Ephor",
-        trigger_initial_scan: true,
-      });
+      expect(request).toEqual({ url: "https://github.com/octo/ephor" });
       await route.fulfill({
         status: 201,
         contentType: "application/json",
         body: JSON.stringify({
-          project: { name: "Ephor", slug: "open-source-ephor" },
+          project: { name: "ephor", slug: "ephor" },
           provider: "github",
           external_repo_id: "12345",
           repo_full_name: "octo/ephor",
@@ -148,21 +94,16 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
       });
       return;
     }
-    expect(request).toMatchObject({
-      url: "https://gitlab.com/acme/platform",
-      slug: "public-scm-platform",
-      name: "Public SCM Platform",
-      trigger_initial_scan: false,
-    });
+    expect(request).toEqual({ url: "https://gitlab.com/acme/platform" });
     await route.fulfill({
       status: 201,
       contentType: "application/json",
       body: JSON.stringify({
-        project: { name: "Public SCM Platform", slug: "public-scm-platform" },
+        project: { name: "platform", slug: "platform" },
         provider: "gitlab",
         external_repo_id: "67890",
         repo_full_name: "acme/platform",
-        scan_job_ids: [],
+        scan_job_ids: ["a29015e0-91d2-48bc-a237-7d25d5ac465c"],
       }),
     });
   });
@@ -216,25 +157,18 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   await expect(
     githubDialog.getByRole("heading", { name: "Importer un dépôt public GitHub" }),
   ).toBeVisible();
+  await expect(githubDialog.getByTestId("public-repository-probe")).toHaveCount(0);
+  await expect(githubDialog.getByTestId("public-repository-project-name")).toHaveCount(0);
+  await expect(githubDialog.getByTestId("public-repository-project-slug")).toHaveCount(0);
+  await expect(githubDialog.getByTestId("public-repository-subpath")).toHaveCount(0);
+  await expect(githubDialog.getByTestId("public-repository-initial-scan")).toHaveCount(0);
   await githubDialog.getByTestId("public-repository-url").fill("https://gitlab.com/acme/platform");
-  await githubDialog.getByTestId("public-repository-probe").click();
+  await githubDialog.getByTestId("public-repository-import").click();
   await expect(githubDialog.getByTestId("public-repository-provider-error")).toContainText(
     "GitHub.com",
   );
-  expect(probeRequests).toBe(0);
 
   await githubDialog.getByTestId("public-repository-url").fill("https://github.com/octo/ephor");
-  await githubDialog.getByTestId("public-repository-probe").click();
-  await expect(githubDialog.getByTestId("public-repository-probe-result")).toContainText(
-    "octo/ephor",
-  );
-  await expect(githubDialog.getByTestId("public-repository-probe-result")).toContainText("12345");
-  const githubInitialScan = githubDialog.getByTestId("public-repository-initial-scan");
-  await expect(githubInitialScan).toBeVisible();
-  await expect(githubInitialScan).not.toBeChecked();
-  await githubInitialScan.check();
-  await githubDialog.getByTestId("public-repository-project-name").fill("Ephor");
-  await githubDialog.getByTestId("public-repository-project-slug").fill("open-source-ephor");
 
   const githubImportRequest = page.waitForRequest(
     (request) =>
@@ -244,7 +178,7 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   await githubImportRequest;
   await expect(githubDialog).toBeHidden();
   await expect(page.getByTestId("public-scm-provider-github")).toContainText(
-    "1 analyse serveur initiale mise en file",
+    "Analyse serveur initiale mise en file",
   );
 
   await page.getByTestId("admin-nav-gitlab").click();
@@ -275,16 +209,12 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   await expect(
     gitlabDialog.getByRole("heading", { name: "Importer un dépôt public GitLab" }),
   ).toBeVisible();
+  await expect(gitlabDialog.getByTestId("public-repository-probe")).toHaveCount(0);
+  await expect(gitlabDialog.getByTestId("public-repository-project-name")).toHaveCount(0);
+  await expect(gitlabDialog.getByTestId("public-repository-project-slug")).toHaveCount(0);
+  await expect(gitlabDialog.getByTestId("public-repository-subpath")).toHaveCount(0);
+  await expect(gitlabDialog.getByTestId("public-repository-initial-scan")).toHaveCount(0);
   await gitlabDialog.getByTestId("public-repository-url").fill("https://gitlab.com/acme/platform");
-  await gitlabDialog.getByTestId("public-repository-probe").click();
-  await expect(gitlabDialog.getByTestId("public-repository-probe-result")).toContainText(
-    "acme/platform",
-  );
-  const gitlabInitialScan = gitlabDialog.getByTestId("public-repository-initial-scan");
-  await expect(gitlabInitialScan).toBeVisible();
-  await expect(gitlabInitialScan).not.toBeChecked();
-  await gitlabDialog.getByTestId("public-repository-project-name").fill("Public SCM Platform");
-  await gitlabDialog.getByTestId("public-repository-project-slug").fill("public-scm-platform");
 
   const gitlabImportRequest = page.waitForRequest(
     (request) =>
@@ -294,16 +224,19 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   await gitlabImportRequest;
   await expect(gitlabDialog).toBeHidden();
   await expect(page.getByTestId("public-scm-provider-gitlab")).toContainText(
-    "Public SCM Platform (public-scm-platform) importé",
+    "platform (platform) importé",
+  );
+  await expect(page.getByTestId("public-scm-provider-gitlab")).toContainText(
+    "Analyse serveur initiale mise en file",
   );
 });
 
 test("public SCM local pacing errors explain their cause and retry delay", async ({ page }) => {
   const organizationPath = `/api/v1/organizations/${encodeURIComponent(server.orgSlug)}/integrations/public-scm`;
-  let probeRequests = 0;
-  await page.route(`**${organizationPath}/probe`, async (route) => {
-    probeRequests += 1;
-    if (probeRequests === 1) {
+  let importRequests = 0;
+  await page.route(`**${organizationPath}/import`, async (route) => {
+    importRequests += 1;
+    if (importRequests === 1) {
       await route.fulfill({
         status: 429,
         headers: { "Retry-After": "1" },
@@ -316,7 +249,7 @@ test("public SCM local pacing errors explain their cause and retry delay", async
       });
       return;
     }
-    if (probeRequests === 2) {
+    if (importRequests === 2) {
       await route.fulfill({
         status: 429,
         headers: { "Retry-After": "2" },
@@ -329,21 +262,14 @@ test("public SCM local pacing errors explain their cause and retry delay", async
       return;
     }
     await route.fulfill({
-      status: 200,
+      status: 201,
       contentType: "application/json",
       body: JSON.stringify({
+        project: { name: "ephor", slug: "ephor" },
         provider: "github",
         repo_full_name: "octo/ephor",
         external_repo_id: "12345",
-        web_url: "https://github.com/octo/ephor",
-        clone_url: "https://github.com/octo/ephor.git",
-        default_branch: "main",
-        references: [{ name: "main", kind: "branch", last_activity_at: null }],
-        source_mode: "git_smart_http_v2",
-        is_cached: false,
-        is_stale: false,
-        checked_at: new Date().toISOString(),
-        expires_at: new Date(Date.now() + 600_000).toISOString(),
+        scan_job_ids: ["a29015e0-91d2-48bc-a237-7d25d5ac465c"],
       }),
     });
   });
@@ -359,7 +285,7 @@ test("public SCM local pacing errors explain their cause and retry delay", async
 
   const dialog = page.getByTestId("public-repository-import-dialog");
   await dialog.getByTestId("public-repository-url").fill("https://github.com/octo/ephor");
-  await dialog.getByTestId("public-repository-probe").click();
+  await dialog.getByTestId("public-repository-import").click();
   await expect(dialog.getByRole("alert")).toContainText("Ephor a temporairement ralenti");
   const retry = dialog.getByTestId("public-scm-retry");
   await expect(retry).toBeDisabled();
@@ -373,8 +299,8 @@ test("public SCM local pacing errors explain their cause and retry delay", async
   await expect(retry).toContainText("Réessayer dans 2 s");
   await expect(retry).toBeEnabled({ timeout: 6_000 });
   await retry.click();
-  await expect(dialog.getByTestId("public-repository-probe-result")).toContainText("octo/ephor");
-  expect(probeRequests).toBe(3);
+  await expect(dialog).toBeHidden();
+  expect(importRequests).toBe(3);
 });
 
 test("Admin can manage existing projects without creating an empty project", async ({ page }) => {

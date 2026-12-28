@@ -3,33 +3,18 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Globe2, X } from "lucide-react";
 
 import { api, ApiClientError } from "../../api/client";
-import type {
-  Organization,
-  PublicScmProvider,
-  PublicScmProbeRequest,
-} from "../../types/domain";
-import { createUniqueSlug } from "../../utils/slug";
-import {
-  PublicRepositoryProbePanel,
-  publicRepositoryName,
-} from "./PublicRepositoryProbePanel";
+import type { Organization, PublicScmProvider } from "../../types/domain";
 import { PublicRepositoryImportActions } from "./PublicRepositoryImportActions";
 import { PublicRepositoryImportFeedback } from "./PublicRepositoryImportFeedback";
 
 export function PublicRepositoryImportModal({
   organization,
   provider,
-  existingProjectSlugs,
-  projectsLoading,
-  projectsError,
   onClose,
   onImported,
 }: {
   organization: Organization;
   provider: PublicScmProvider;
-  existingProjectSlugs: string[] | null;
-  projectsLoading: boolean;
-  projectsError: boolean;
   onClose: () => void;
   onImported: (message: string) => void;
 }) {
@@ -38,63 +23,23 @@ export function PublicRepositoryImportModal({
   const urlInputRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
   const descriptionId = useId();
-  const initialScanDescriptionId = useId();
+  const urlInputId = useId();
   const [url, setUrl] = useState("");
   const [providerError, setProviderError] = useState<string | null>(null);
-  const [projectSlug, setProjectSlug] = useState("");
-  const [projectName, setProjectName] = useState("");
-  const [subpath, setSubpath] = useState("");
-  const [triggerInitialScan, setTriggerInitialScan] = useState(false);
-  const [probedUrl, setProbedUrl] = useState<string | null>(null);
   const [retryDeadline, setRetryDeadline] = useState<number | null>(null);
   const [retryAfterRemaining, setRetryAfterRemaining] = useState<number | null>(null);
 
-  const probeMutation = useMutation({
-    mutationFn: (payload: PublicScmProbeRequest) =>
-      api.probePublicRepository(organization.slug, payload),
-    onSuccess: (probe, payload) => {
-      setProbedUrl(payload.url.trim());
-      if (!probe.default_branch) setTriggerInitialScan(false);
-    },
-  });
   const importMutation = useMutation({
     mutationFn: async () => {
-      const currentProbe = probeMutation.data;
-      const normalizedUrl = url.trim();
-      if (!currentProbe || probedUrl !== normalizedUrl || currentProbe.is_stale) {
-        throw new Error("Vérifiez à nouveau le dépôt avant de l’importer.");
+      const response = await api.importPublicRepository(organization.slug, { url: url.trim() });
+      if (!response.scan_job_ids || response.scan_job_ids.length !== 1) {
+        throw new Error("Le projet a été importé, mais son analyse initiale n’a pas été mise en file.");
       }
-      if (!existingProjectSlugs) {
-        throw new Error("Impossible de vérifier les slugs de projets existants.");
-      }
-      const fallbackName = publicRepositoryName(currentProbe.repo_full_name);
-      const displayName = projectName.trim() || fallbackName;
-      const slug =
-        projectSlug.trim() ||
-        createUniqueSlug(displayName, existingProjectSlugs);
-
-      return api.importPublicRepository(organization.slug, {
-        url: normalizedUrl,
-        slug,
-        name: displayName,
-        subpath: subpath.trim() || null,
-        trigger_initial_scan: triggerInitialScan,
-      });
+      return response;
     },
     onSuccess: (response) => {
       const importedMessage = `${response.project.name} (${response.project.slug}) importé depuis ${response.repo_full_name}`;
-      const scanJobCount = response.scan_job_ids?.length ?? 0;
-      onImported(
-        scanJobCount > 0
-          ? `${importedMessage}. ${
-              scanJobCount === 1
-                ? "1 analyse serveur initiale mise en file."
-                : `${scanJobCount} analyses serveur initiales mises en file.`
-            }`
-          : triggerInitialScan
-            ? `${importedMessage}, mais l’analyse serveur initiale n’a pas été mise en file. Vous pourrez la lancer depuis Analyses serveur.`
-            : `${importedMessage}.`,
-      );
+      onImported(`${importedMessage}. Analyse serveur initiale mise en file.`);
       void queryClient.invalidateQueries({ queryKey: ["projects", organization.slug] });
       void queryClient.invalidateQueries({ queryKey: ["public-scm-settings", organization.slug] });
       onClose();
@@ -113,9 +58,8 @@ export function PublicRepositoryImportModal({
     };
   }, []);
 
-  const probe = probedUrl === url.trim() ? probeMutation.data : undefined;
-  const pending = probeMutation.isPending || importMutation.isPending;
-  const error = importMutation.error ?? probeMutation.error;
+  const pending = importMutation.isPending;
+  const error = importMutation.error;
   useEffect(() => {
     const retryAfterSecs = error instanceof ApiClientError ? error.retryAfterSecs : null;
     if (retryAfterSecs === null) {
@@ -139,25 +83,16 @@ export function PublicRepositoryImportModal({
   }, [retryDeadline]);
   const retryBlocked = retryAfterRemaining !== null && retryAfterRemaining > 0;
   const providerName = provider === "github" ? "GitHub" : "GitLab";
-  const canImport =
-    Boolean(probe) &&
-    probe?.is_stale === false &&
-    !pending &&
-    !retryBlocked &&
-    !projectsLoading &&
-    !projectsError &&
-    existingProjectSlugs !== null;
+  const canImport = Boolean(url.trim()) && !pending && !retryBlocked;
 
   function closeIfIdle() {
     if (!pending) onClose();
   }
 
-  function startProbe(forceRefresh: boolean) {
+  function startImport() {
     const normalizedUrl = url.trim();
-    if (!normalizedUrl) return;
+    if (!normalizedUrl || pending || retryBlocked) return;
     importMutation.reset();
-    setProbedUrl(null);
-    probeMutation.reset();
     setProviderError(null);
     const expectedHost = provider === "github" ? "github.com" : "gitlab.com";
     const expectedProvider = provider === "github" ? "GitHub.com" : "GitLab.com";
@@ -176,7 +111,7 @@ export function PublicRepositoryImportModal({
       setProviderError(`Cette section attend une URL ${expectedProvider}.`);
       return;
     }
-    probeMutation.mutate({ url: normalizedUrl, force_refresh: forceRefresh });
+    importMutation.mutate();
   }
 
   return (
@@ -228,54 +163,42 @@ export function PublicRepositoryImportModal({
           de créer le projet.
         </p>
 
-        <PublicRepositoryProbePanel
-          provider={provider}
-          url={url}
-          pending={pending}
-          probing={probeMutation.isPending}
-          retryBlocked={retryBlocked}
-          probe={probe}
-          projectName={projectName}
-          projectSlug={projectSlug}
-          subpath={subpath}
-          urlInputRef={urlInputRef}
-          onUrlChange={(value) => {
-            setUrl(value);
-            setProbedUrl(null);
-            setTriggerInitialScan(false);
-            setProviderError(null);
-            probeMutation.reset();
-            importMutation.reset();
+        <form
+          data-testid="public-repository-import-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            startImport();
           }}
-          onProbe={startProbe}
-          onProjectNameChange={setProjectName}
-          onProjectSlugChange={setProjectSlug}
-          onSubpathChange={setSubpath}
-        />
-
-        {probe && !probe.is_stale && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12 }}>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <input
-                type="checkbox"
-                data-testid="public-repository-initial-scan"
-                aria-describedby={initialScanDescriptionId}
-                checked={triggerInitialScan}
-                disabled={pending || !probe.default_branch}
-                onChange={(event) => setTriggerInitialScan(event.currentTarget.checked)}
-              />
-              Lancer une analyse serveur initiale sur la branche par défaut après l’import
-            </label>
-            <p
-              id={initialScanDescriptionId}
-              style={{ margin: 0, color: "var(--text-muted)" }}
-            >
-              {probe.default_branch
-                ? "Ephor la lancera sans dépendre d’un pipeline CI configuré dans le dépôt."
-                : "Aucune branche par défaut n’est disponible pour l’analyse serveur initiale."}
-            </p>
-          </div>
-        )}
+          style={{ display: "flex", flexDirection: "column", gap: 8 }}
+        >
+          <label htmlFor={urlInputId} style={{ fontSize: 12 }}>
+            URL {providerName}.com
+          </label>
+          <input
+            ref={urlInputRef}
+            id={urlInputId}
+            type="url"
+            className="cc-input font-mono"
+            data-testid="public-repository-url"
+            placeholder={
+              provider === "github"
+                ? "https://github.com/owner/repository"
+                : "https://gitlab.com/group/project"
+            }
+            value={url}
+            onChange={(event) => {
+              setUrl(event.currentTarget.value);
+              setProviderError(null);
+              importMutation.reset();
+            }}
+            disabled={pending}
+            required
+          />
+          <p style={{ margin: 0, color: "var(--text-muted)", fontSize: 12 }}>
+            Le projet reprend le nom du dépôt, inclut tous ses répertoires et lance une analyse
+            serveur initiale après vérification de son identité.
+          </p>
+        </form>
 
         {providerError && (
           <p
@@ -288,15 +211,9 @@ export function PublicRepositoryImportModal({
         )}
         <PublicRepositoryImportFeedback
           error={error}
-          projectsLoading={projectsLoading}
-          projectsError={projectsError}
           retryAfterRemaining={retryAfterRemaining}
           onRetry={() => {
-            if (importMutation.isError) {
-              importMutation.mutate();
-            } else {
-              startProbe(false);
-            }
+            importMutation.mutate();
           }}
         />
 
@@ -306,7 +223,7 @@ export function PublicRepositoryImportModal({
           canImport={canImport}
           retryBlocked={retryBlocked}
           onCancel={closeIfIdle}
-          onImport={() => importMutation.mutate()}
+          onImport={startImport}
         />
       </div>
     </dialog>

@@ -35,7 +35,7 @@ use crate::integrations::RemoteGitReference;
 use crate::middleware::SessionUser;
 use crate::rbac::{require_org_role, RbacRole};
 use crate::routes::projects::{hydrate_project, ProjectResponse, ProjectRow};
-use crate::scanner::enqueue_post_import_scans;
+use crate::scanner::enqueue_public_import_scan_tx;
 use crate::state::AppState;
 
 const DEFAULT_INVENTORY_CACHE_TTL_SECS: i32 = 600;
@@ -154,23 +154,11 @@ pub struct PublicScmProbeRequest {
     pub force_refresh: bool,
 }
 
-/// Request to import a public repository as a new project after a fresh identity probe.
+/// Request to import a public repository and queue its initial server scan.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct ImportPublicRepositoryRequest {
     /// Canonical repository URL on `github.com` or `gitlab.com`.
     pub url: String,
-    /// Optional project slug (defaults to the repository's final path component).
-    #[serde(default)]
-    pub slug: Option<String>,
-    /// Optional project display name (defaults to the repository's final path component).
-    #[serde(default)]
-    pub name: Option<String>,
-    /// Optional monorepo subpath.
-    #[serde(default)]
-    pub subpath: Option<String>,
-    /// Queue an initial server `ScanJob` on the default branch after import.
-    #[serde(default)]
-    pub trigger_initial_scan: bool,
 }
 
 /// Imported project and its immutable public SCM identity.
@@ -184,7 +172,7 @@ pub struct ImportPublicRepositoryResponse {
     pub external_repo_id: String,
     /// Canonical provider repository path.
     pub repo_full_name: String,
-    /// `ScanJob` UUIDs enqueued when `trigger_initial_scan = true`.
+    /// UUID of the mandatory initial `ScanJob`.
     #[serde(default)]
     pub scan_job_ids: Vec<Uuid>,
 }
@@ -747,7 +735,7 @@ async fn probe_public_repository_for_org(
     }
 }
 
-/// Imports a public repository after a fresh anonymous Git and provider identity check.
+/// Imports a public repository and queues its initial scan after a fresh identity check.
 #[utoipa::path(
     post,
     path = "/api/v1/organizations/{org}/integrations/public-scm/import",
@@ -756,7 +744,7 @@ async fn probe_public_repository_for_org(
     request_body = ImportPublicRepositoryRequest,
     responses(
         (status = 201, description = "Public repository imported as a new project", body = ImportPublicRepositoryResponse),
-        (status = 400, description = "Invalid URL, slug, name, or subpath", body = ApiErrorBody),
+        (status = 400, description = "Invalid repository URL or generated project name", body = ApiErrorBody),
         (status = 403, description = "Organization SecurityLead role required", body = ApiErrorBody),
         (status = 404, description = "Organization or public repository not found", body = ApiErrorBody),
         (status = 409, description = "Repository or project slug is already imported", body = ApiErrorBody),
@@ -792,30 +780,21 @@ pub async fn import_public_repository(
             "a fresh provider identity check is required before importing",
         ));
     }
-    if payload.trigger_initial_scan && probe.default_branch.is_none() {
+    if probe.default_branch.is_none() {
         return Err(ApiError::unprocessable(
             "public_repository_no_default_branch",
-            "an initial server scan requires a default branch",
+            "a public repository import requires a default branch for its initial server scan",
         ));
     }
-    let project = create_public_project(
+    let (project, scan_job_id) = create_public_project_with_initial_scan(
         &state.pool,
         &org,
-        Some(session.user.id),
+        session.user.id,
         &session.user.email,
-        &payload,
         &probe,
+        settings.max_active_scan_jobs,
     )
     .await?;
-    let scan_job_ids = enqueue_public_import_scan(
-        &state.pool,
-        org.id,
-        project.id,
-        &project.default_branch,
-        session.user.id,
-        payload.trigger_initial_scan,
-    )
-    .await;
 
     Ok((
         StatusCode::CREATED,
@@ -824,31 +803,14 @@ pub async fn import_public_repository(
             provider: probe.provider,
             external_repo_id: probe.external_repo_id,
             repo_full_name: probe.repo_full_name,
-            scan_job_ids,
+            scan_job_ids: vec![scan_job_id],
         }),
     ))
-}
-
-async fn enqueue_public_import_scan(
-    pool: &PgPool,
-    organization_id: Uuid,
-    project_id: Uuid,
-    default_branch: &str,
-    requested_by: Uuid,
-    trigger_initial_scan: bool,
-) -> Vec<Uuid> {
-    if !trigger_initial_scan {
-        return Vec::new();
-    }
-
-    let targets = [(project_id, default_branch)];
-    enqueue_post_import_scans(pool, organization_id, &targets, requested_by).await
 }
 
 struct NewPublicProject {
     slug: String,
     name: String,
-    subpath: Option<String>,
     default_branch: String,
     reference_inventory: Value,
     identity_lock_key: String,
@@ -856,7 +818,6 @@ struct NewPublicProject {
 
 fn prepare_public_project(
     organization_id: Uuid,
-    payload: &ImportPublicRepositoryRequest,
     probe: &PublicScmProbeResponse,
 ) -> ApiResult<NewPublicProject> {
     let repository_name = probe
@@ -867,67 +828,99 @@ fn prepare_public_project(
         .ok_or_else(|| {
             ApiError::internal("public SCM probe returned an invalid repository path")
         })?;
-    let raw_slug = payload
-        .slug
-        .as_deref()
-        .map(str::trim)
-        .filter(|slug| !slug.is_empty())
-        .unwrap_or(repository_name);
-    let slug = db::normalize_slug(raw_slug, "project slug")?;
-    let name = payload
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or(repository_name);
+    let slug = db::normalize_slug(&slugify_repository_name(repository_name), "project slug")?;
+    let name = repository_name.trim();
     if name.len() > 128 {
         return Err(ApiError::bad_request(
             "project name must be at most 128 characters",
         ));
     }
-    let subpath = db::normalize_subpath(payload.subpath.as_deref())?;
     let reference_inventory =
         serde_json::to_value(&probe.references).map_err(ApiError::internal)?;
-    let identity_lock_key = serde_json::to_string(&(
-        organization_id,
-        probe.provider,
-        &probe.external_repo_id,
-        &subpath,
-    ))
-    .map_err(ApiError::internal)?;
+    let identity_lock_key =
+        serde_json::to_string(&(organization_id, probe.provider, &probe.external_repo_id))
+            .map_err(ApiError::internal)?;
     Ok(NewPublicProject {
         slug,
         name: name.to_string(),
-        subpath,
-        default_branch: probe
-            .default_branch
-            .as_deref()
-            .unwrap_or("main")
-            .to_string(),
+        default_branch: probe.default_branch.clone().ok_or_else(|| {
+            ApiError::unprocessable(
+                "public_repository_no_default_branch",
+                "a public repository import requires a default branch for its initial server scan",
+            )
+        })?,
         reference_inventory,
         identity_lock_key,
     })
 }
 
+fn slugify_repository_name(name: &str) -> String {
+    let mut slug = String::new();
+    for character in name.chars() {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_matches('-');
+    let slug = slug
+        .get(..slug.len().min(64))
+        .unwrap_or(slug)
+        .trim_end_matches('-');
+    if slug.is_empty() {
+        "project".to_string()
+    } else {
+        slug.to_string()
+    }
+}
+
+#[cfg(test)]
 async fn create_public_project(
     pool: &PgPool,
     organization: &crate::db::Organization,
     actor_user_id: Option<Uuid>,
     actor_label: &str,
-    payload: &ImportPublicRepositoryRequest,
     probe: &PublicScmProbeResponse,
 ) -> ApiResult<ProjectResponse> {
-    let new_project = prepare_public_project(organization.id, payload, probe)?;
-    let project = persist_public_project(
+    let new_project = prepare_public_project(organization.id, probe)?;
+    let (project, _) = persist_public_project(
         pool,
         organization,
         actor_user_id,
         actor_label,
         probe,
         &new_project,
+        None,
     )
     .await?;
     hydrate_project(pool, organization, project).await
+}
+
+async fn create_public_project_with_initial_scan(
+    pool: &PgPool,
+    organization: &crate::db::Organization,
+    actor_user_id: Uuid,
+    actor_label: &str,
+    probe: &PublicScmProbeResponse,
+    max_active_scan_jobs: i16,
+) -> ApiResult<(ProjectResponse, Uuid)> {
+    let new_project = prepare_public_project(organization.id, probe)?;
+    let (project, scan_job_id) = persist_public_project(
+        pool,
+        organization,
+        Some(actor_user_id),
+        actor_label,
+        probe,
+        &new_project,
+        Some(max_active_scan_jobs),
+    )
+    .await?;
+    let project = hydrate_project(pool, organization, project).await?;
+    let scan_job_id = scan_job_id.ok_or_else(|| {
+        ApiError::internal("public project import did not enqueue its initial scan")
+    })?;
+    Ok((project, scan_job_id))
 }
 
 async fn persist_public_project(
@@ -937,10 +930,16 @@ async fn persist_public_project(
     actor_label: &str,
     probe: &PublicScmProbeResponse,
     new_project: &NewPublicProject,
-) -> ApiResult<ProjectRow> {
+    initial_scan_limit: Option<i16>,
+) -> ApiResult<(ProjectRow, Option<Uuid>)> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(&new_project.identity_lock_key)
+        .execute(&mut *tx)
+        .await?;
+    let slug_lock_key = format!("ephor-public-project-slug:{}", organization.id);
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(slug_lock_key)
         .execute(&mut *tx)
         .await?;
     let duplicate: Option<Uuid> = sqlx::query_scalar(
@@ -956,7 +955,7 @@ async fn persist_public_project(
     .bind(organization.id)
     .bind(probe_host(probe.provider))
     .bind(&probe.external_repo_id)
-    .bind(&new_project.subpath)
+    .bind(Option::<String>::None)
     .fetch_optional(&mut *tx)
     .await?;
     if duplicate.is_some() {
@@ -966,7 +965,31 @@ async fn persist_public_project(
         ));
     }
 
-    let project = insert_public_project_tx(&mut tx, organization.id, probe, new_project).await?;
+    let (project, slug) = loop {
+        let slug = unique_public_project_slug(&mut tx, organization.id, &new_project.slug).await?;
+        if let Some(project) =
+            insert_public_project_tx(&mut tx, organization.id, probe, new_project, &slug).await?
+        {
+            break (project, slug);
+        }
+    };
+    let scan_job_id = if let Some(max_active_scan_jobs) = initial_scan_limit {
+        let requested_by = actor_user_id
+            .ok_or_else(|| ApiError::internal("initial public scan requires an importing user"))?;
+        Some(
+            enqueue_public_import_scan_tx(
+                &mut tx,
+                organization.id,
+                project.id,
+                &new_project.default_branch,
+                max_active_scan_jobs,
+                requested_by,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let target_id = project.id.to_string();
     audit::record_event_tx(
         &mut tx,
@@ -978,19 +1001,56 @@ async fn persist_public_project(
             target_type: "project",
             target_id: Some(&target_id),
             metadata: json!({
-                "slug": new_project.slug,
+                "slug": slug,
                 "provider": provider_name(probe.provider),
                 "external_repo_id": probe.external_repo_id,
                 "repo_full_name": probe.repo_full_name,
                 "default_branch": new_project.default_branch,
-                "subpath": new_project.subpath,
+                "subpath": null,
                 "reference_count": probe.references.len(),
             }),
         },
     )
     .await?;
     tx.commit().await?;
-    Ok(project)
+    Ok((project, scan_job_id))
+}
+
+async fn unique_public_project_slug(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    organization_id: Uuid,
+    base_slug: &str,
+) -> ApiResult<String> {
+    let mut suffix = 1_u64;
+    loop {
+        let candidate = if suffix == 1 {
+            base_slug.to_string()
+        } else {
+            let suffix_text = format!("-{suffix}");
+            let prefix_len = 64_usize.saturating_sub(suffix_text.len());
+            let prefix = base_slug
+                .get(..base_slug.len().min(prefix_len))
+                .unwrap_or(base_slug)
+                .trim_end_matches('-');
+            format!("{prefix}{suffix_text}")
+        };
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM projects
+                WHERE organization_id = $1 AND slug = $2
+             )",
+        )
+        .bind(organization_id)
+        .bind(&candidate)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !exists {
+            return Ok(candidate);
+        }
+        suffix = suffix
+            .checked_add(1)
+            .ok_or_else(|| ApiError::internal("failed to generate a unique public project slug"))?;
+    }
 }
 
 async fn insert_public_project_tx(
@@ -998,27 +1058,32 @@ async fn insert_public_project_tx(
     organization_id: Uuid,
     probe: &PublicScmProbeResponse,
     new_project: &NewPublicProject,
-) -> ApiResult<ProjectRow> {
-    let project: ProjectRow = sqlx::query_as(
+    slug: &str,
+) -> ApiResult<Option<ProjectRow>> {
+    let project: Option<ProjectRow> = sqlx::query_as(
         "INSERT INTO projects (
             organization_id, slug, name, subpath, default_branch,
             scm_provider, scm_external_repo_id, scm_repo_full_name
          )
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (organization_id, slug) DO NOTHING
          RETURNING id, organization_id, slug, name, subpath, default_branch,
                    quality_gate_min_severity, security_gate_id, scm_provider,
                    scm_external_repo_id, scm_repo_full_name, created_at, updated_at",
     )
     .bind(organization_id)
-    .bind(&new_project.slug)
+    .bind(slug)
     .bind(&new_project.name)
-    .bind(&new_project.subpath)
+    .bind(Option::<String>::None)
     .bind(&new_project.default_branch)
     .bind(provider_name(probe.provider))
     .bind(&probe.external_repo_id)
     .bind(&probe.repo_full_name)
-    .fetch_one(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await?;
+    let Some(project) = project else {
+        return Ok(None);
+    };
 
     sqlx::query(
         "INSERT INTO tracked_branches (project_id, name, is_default)
@@ -1063,7 +1128,7 @@ async fn insert_public_project_tx(
     .bind(stale_until)
     .execute(&mut **tx)
     .await?;
-    Ok(project)
+    Ok(Some(project))
 }
 
 fn probe_host(provider: PublicScmProvider) -> &'static str {
@@ -1672,10 +1737,10 @@ impl std::fmt::Debug for UpdatePublicScmSettingsRequest {
 mod tests {
     use super::{
         apply_public_scm_settings_values, cache_is_fresh, create_public_project,
-        enqueue_public_import_scan, map_public_api_request_rejection,
-        map_public_git_request_rejection, validate_settings_patch, ImportPublicRepositoryRequest,
-        PublicRepositoryProbeCacheRow, PublicScmProbeResponse, PublicScmProvider,
-        PublicScmSettingsRow, UpdatePublicScmSettingsRequest,
+        create_public_project_with_initial_scan, map_public_api_request_rejection,
+        map_public_git_request_rejection, validate_settings_patch, PublicRepositoryProbeCacheRow,
+        PublicScmProbeResponse, PublicScmProvider, PublicScmSettingsRow,
+        UpdatePublicScmSettingsRequest,
     };
     use crate::error::ApiResult;
     use crate::integrations::rate_limit::RateLimitRejectionReason;
@@ -1722,16 +1787,6 @@ mod tests {
             map_public_git_request_rejection(RateLimitRejectionReason::ProviderCooldown, 5).code,
             "public_scm_git_rate_limited"
         );
-    }
-
-    #[test]
-    fn public_import_initial_scan_is_opt_in_by_default() {
-        let payload: ImportPublicRepositoryRequest = serde_json::from_value(json!({
-            "url": "https://github.com/octo/ephor"
-        }))
-        .expect("deserialize public repository import");
-
-        assert!(!payload.trigger_initial_scan);
     }
 
     #[test]
@@ -1789,11 +1844,10 @@ mod tests {
         )
         .await
         .expect("bootstrap public import test organization");
-        let (payload, probe) = public_repository_fixture();
-        let project =
-            create_public_project(db.pool(), &organization, None, "test", &payload, &probe)
-                .await
-                .expect("create project and immutable public SCM link");
+        let probe = public_repository_fixture();
+        let project = create_public_project(db.pool(), &organization, None, "test", &probe)
+            .await
+            .expect("create project and immutable public SCM link");
         assert_eq!(project.slug, "ephor");
         assert_eq!(project.default_branch, "main");
         assert_eq!(project.tracked_branches.len(), 1);
@@ -1805,13 +1859,11 @@ mod tests {
             db.pool(),
             &organization,
             project.id,
-            &payload,
             &probe,
         )
         .await;
 
-        let duplicate =
-            create_public_project(db.pool(), &organization, None, "test", &payload, &probe).await;
+        let duplicate = create_public_project(db.pool(), &organization, None, "test", &probe).await;
         assert!(
             duplicate.is_err(),
             "same provider identity must not import twice"
@@ -1821,7 +1873,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn public_import_initial_scan_checkbox_queues_an_import_scan() {
+    async fn public_import_always_queues_initial_scan_with_the_project() {
         let Some(db) = crate::test_harness::TestDb::with_migrations().await else {
             return;
         };
@@ -1852,45 +1904,23 @@ mod tests {
         )
         .await
         .expect("bootstrap public import scan admin");
-        let (payload, probe) = public_repository_fixture();
-        let project = create_public_project(
+        let probe = public_repository_fixture();
+        let (project, scan_job_id) = create_public_project_with_initial_scan(
             db.pool(),
             &organization,
-            Some(user.id),
+            user.id,
             &user.email,
-            &payload,
             &probe,
+            1,
         )
         .await
-        .expect("create project and immutable public SCM link");
-
-        let no_scan_ids = enqueue_public_import_scan(
-            db.pool(),
-            organization.id,
-            project.id,
-            &project.default_branch,
-            user.id,
-            false,
-        )
-        .await;
-        assert_eq!(no_scan_ids, Vec::<Uuid>::new());
-
-        let scan_job_ids = enqueue_public_import_scan(
-            db.pool(),
-            organization.id,
-            project.id,
-            &project.default_branch,
-            user.id,
-            true,
-        )
-        .await;
-
-        assert_eq!(scan_job_ids.len(), 1);
+        .expect("create project and enqueue its initial scan");
+        assert!(project.server_scan_eligible);
         let job: (String, String, String, Option<Uuid>) = sqlx::query_as(
             "SELECT trigger_kind, ref_kind, ref_short_name, requested_by
              FROM scan_jobs WHERE id = $1",
         )
-        .bind(scan_job_ids[0])
+        .bind(scan_job_id)
         .fetch_one(db.pool())
         .await
         .expect("read initial public ScanJob");
@@ -1902,35 +1932,26 @@ mod tests {
         db.cleanup().await;
     }
 
-    fn public_repository_fixture() -> (ImportPublicRepositoryRequest, PublicScmProbeResponse) {
+    fn public_repository_fixture() -> PublicScmProbeResponse {
         let now = Utc::now();
-        (
-            ImportPublicRepositoryRequest {
-                url: "https://github.com/octo/ephor".to_string(),
-                slug: None,
-                name: None,
-                subpath: None,
-                trigger_initial_scan: false,
-            },
-            PublicScmProbeResponse {
-                provider: PublicScmProvider::GitHub,
-                repo_full_name: "octo/ephor".to_string(),
-                external_repo_id: "12345".to_string(),
-                web_url: "https://github.com/octo/ephor".to_string(),
-                clone_url: "https://github.com/octo/ephor.git".to_string(),
-                default_branch: Some("main".to_string()),
-                references: vec![RemoteGitReference {
-                    name: "main".to_string(),
-                    kind: crate::git_refs::GitRefKind::Branch,
-                    last_activity_at: None,
-                }],
-                source_mode: "git_smart_http_v2".to_string(),
-                is_cached: false,
-                is_stale: false,
-                checked_at: now,
-                expires_at: now + Duration::minutes(10),
-            },
-        )
+        PublicScmProbeResponse {
+            provider: PublicScmProvider::GitHub,
+            repo_full_name: "octo/ephor".to_string(),
+            external_repo_id: "12345".to_string(),
+            web_url: "https://github.com/octo/ephor".to_string(),
+            clone_url: "https://github.com/octo/ephor.git".to_string(),
+            default_branch: Some("main".to_string()),
+            references: vec![RemoteGitReference {
+                name: "main".to_string(),
+                kind: crate::git_refs::GitRefKind::Branch,
+                last_activity_at: None,
+            }],
+            source_mode: "git_smart_http_v2".to_string(),
+            is_cached: false,
+            is_stale: false,
+            checked_at: now,
+            expires_at: now + Duration::minutes(10),
+        }
     }
 
     async fn assert_public_link_and_inventory(pool: &PgPool, project_id: Uuid) {
@@ -1967,7 +1988,6 @@ mod tests {
         pool: &PgPool,
         organization: &crate::db::Organization,
         project_id: Uuid,
-        payload: &ImportPublicRepositoryRequest,
         probe: &PublicScmProbeResponse,
     ) {
         let scan = create_test_public_scan_job(pool, organization.id, project_id)
@@ -1979,16 +1999,15 @@ mod tests {
             .expect("deduplicate an already active public ScanJob");
         assert!(!deduplicated.created);
 
-        let secondary_payload = ImportPublicRepositoryRequest {
-            slug: Some("ephor-secondary".to_string()),
-            name: Some("Ephor secondary".to_string()),
-            subpath: Some("services/secondary".to_string()),
-            ..payload.clone()
-        };
+        let mut secondary_probe = probe.clone();
+        secondary_probe.repo_full_name = "octo/ephor-secondary".to_string();
+        secondary_probe.external_repo_id = "12346".to_string();
+        secondary_probe.web_url = "https://github.com/octo/ephor-secondary".to_string();
+        secondary_probe.clone_url = "https://github.com/octo/ephor-secondary.git".to_string();
         let secondary_project =
-            create_public_project(pool, organization, None, "test", &secondary_payload, probe)
+            create_public_project(pool, organization, None, "test", &secondary_probe)
                 .await
-                .expect("import a second monorepo subpath from the same public repository");
+                .expect("import another public repository");
         let secondary_scan =
             create_test_public_scan_job(pool, organization.id, secondary_project.id)
                 .await

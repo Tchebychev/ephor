@@ -3360,13 +3360,22 @@ async fn server_scan_completes_maven_graphs_from_the_configured_registry() {
     let registry_id = registry["id"].as_str().unwrap();
     let test = send(client.post(format!("{org}/registries/{registry_id}/test"))).await;
     assert_eq!(test["ok"], true, "{test}");
-    let settings = send(
-        client
-            .put(format!("{org}/registries/resolution"))
-            .json(&json!({ "enabled": true })),
-    )
-    .await;
-    assert_eq!(settings["resolution_enabled"], true);
+    let settings = send(client.get(format!("{org}/registries"))).await;
+    assert!(settings["registries"].is_array());
+    assert!(settings.get("resolution_enabled").is_none());
+    let resolution_toggle = client
+        .put(format!("{org}/registries/resolution"))
+        .header(COOKIE, &admin.cookie)
+        .header(ORIGIN, base)
+        .header("X-CSRF-Token", &admin.csrf)
+        .json(&json!({ "enabled": false }))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        !resolution_toggle.status().is_success(),
+        "server-side registry resolution must not be a toggle"
+    );
 
     let job = send(
         client

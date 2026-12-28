@@ -63,6 +63,7 @@ export function AdminPage({
     activeTab?.category === "identity" ||
     activeTab?.id === "security-gates" ||
     activeTab?.id === "registries" ||
+    activeTab?.id === "scan-schedules" ||
     activeTab?.id === "webhooks";
 
   return (

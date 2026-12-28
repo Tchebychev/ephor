@@ -76,7 +76,13 @@ export type LdapTestConnectionResponse = components["schemas"]["LdapTestConnecti
 export type LdapTlsMode = components["schemas"]["LdapTlsMode"];
 export type LoginRequest = components["schemas"]["LoginRequest"];
 export type Organization = components["schemas"]["Organization"];
+export type OrganizationActiveScanJobsResponse =
+  components["schemas"]["OrganizationActiveScanJobsResponse"];
 export type OrganizationMemberResponse = components["schemas"]["OrganizationMemberResponse"];
+export type OrganizationScanScheduleRequest =
+  components["schemas"]["OrganizationScanScheduleRequest"];
+export type OrganizationScanScheduleResponse =
+  components["schemas"]["OrganizationScanScheduleResponse"];
 export type OutboundWebhookResponse = components["schemas"]["OutboundWebhookResponse"];
 export type PreviewScanScheduleRequest = components["schemas"]["PreviewScanScheduleRequest"];
 export type PreviewScanScheduleResponse = components["schemas"]["PreviewScanScheduleResponse"];

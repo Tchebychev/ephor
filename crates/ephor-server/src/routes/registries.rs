@@ -54,14 +54,7 @@ pub struct RegistryResponse {
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct RegistriesResponse {
-    /// Server `ScanJob`s only query these registries when enabled.
-    pub resolution_enabled: bool,
     pub registries: Vec<RegistryResponse>,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct UpdateResolutionRequest {
-    pub enabled: bool,
 }
 
 #[derive(Clone, Deserialize, ToSchema)]
@@ -132,7 +125,7 @@ async fn admin_org(
     tag = "registries",
     params(("org" = String, Path, description = "Organization slug or UUID")),
     responses(
-        (status = 200, description = "Registries and resolution switch", body = RegistriesResponse),
+        (status = 200, description = "Configured package registries", body = RegistriesResponse),
         (status = 401, description = "Authentication required", body = ApiErrorBody),
         (status = 403, description = "Requires organization Admin role", body = ApiErrorBody),
         (status = 404, description = "Organization not found", body = ApiErrorBody),
@@ -144,50 +137,6 @@ pub async fn list_registries(
     Path(org_ref): Path<String>,
 ) -> ApiResult<Json<RegistriesResponse>> {
     let org = admin_org(&state, &session, &org_ref).await?;
-    Ok(Json(fetch_registries(&state.pool, org.id).await?))
-}
-
-/// Turns registry resolution of server `ScanJob`s on or off (`Admin` only).
-#[utoipa::path(
-    put,
-    path = "/api/v1/organizations/{org}/registries/resolution",
-    tag = "registries",
-    params(("org" = String, Path, description = "Organization slug or UUID")),
-    request_body = UpdateResolutionRequest,
-    responses(
-        (status = 200, description = "Resolution updated", body = RegistriesResponse),
-        (status = 401, description = "Authentication required", body = ApiErrorBody),
-        (status = 403, description = "Requires organization Admin role or CSRF failure", body = ApiErrorBody),
-        (status = 404, description = "Organization not found", body = ApiErrorBody),
-    )
-)]
-pub async fn update_resolution(
-    State(state): State<AppState>,
-    SessionUser(session): SessionUser,
-    Path(org_ref): Path<String>,
-    Json(payload): Json<UpdateResolutionRequest>,
-) -> ApiResult<Json<RegistriesResponse>> {
-    let org = admin_org(&state, &session, &org_ref).await?;
-    let mut tx = state.pool.begin().await?;
-    sqlx::query(
-        "INSERT INTO registry_resolution (organization_id, enabled)
-         VALUES ($1, $2)
-         ON CONFLICT (organization_id) DO UPDATE SET enabled = $2, updated_at = now()",
-    )
-    .bind(org.id)
-    .bind(payload.enabled)
-    .execute(&mut *tx)
-    .await?;
-    record(
-        &mut tx,
-        &session,
-        org.id,
-        "registry.resolution_updated",
-        org.id,
-        json!({ "enabled": payload.enabled }),
-    )
-    .await?;
-    tx.commit().await?;
     Ok(Json(fetch_registries(&state.pool, org.id).await?))
 }
 
@@ -486,11 +435,6 @@ async fn check_connection(
 }
 
 async fn fetch_registries(pool: &PgPool, org_id: Uuid) -> ApiResult<RegistriesResponse> {
-    let resolution_enabled: Option<bool> =
-        sqlx::query_scalar("SELECT enabled FROM registry_resolution WHERE organization_id = $1")
-            .bind(org_id)
-            .fetch_optional(pool)
-            .await?;
     let registries = sqlx::query_as(
         "SELECT id, ecosystem, name, url, username, secret_id IS NOT NULL AS has_password,
                 created_at, updated_at
@@ -501,10 +445,7 @@ async fn fetch_registries(pool: &PgPool, org_id: Uuid) -> ApiResult<RegistriesRe
     .bind(org_id)
     .fetch_all(pool)
     .await?;
-    Ok(RegistriesResponse {
-        resolution_enabled: resolution_enabled.unwrap_or(false),
-        registries,
-    })
+    Ok(RegistriesResponse { registries })
 }
 
 async fn fetch_registry(pool: &PgPool, org_id: Uuid, id: Uuid) -> ApiResult<RegistryResponse> {
