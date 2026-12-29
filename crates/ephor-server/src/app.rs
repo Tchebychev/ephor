@@ -392,6 +392,10 @@ fn gitlab_router() -> Router<AppState> {
             get(routes::gitlab::browse_gitlab_projects),
         )
         .route(
+            "/api/v1/organizations/{org}/integrations/gitlab/{id}/links",
+            get(routes::gitlab::list_gitlab_project_links),
+        )
+        .route(
             "/api/v1/organizations/{org}/integrations/gitlab/{id}/import",
             post(routes::gitlab::import_gitlab_projects),
         )

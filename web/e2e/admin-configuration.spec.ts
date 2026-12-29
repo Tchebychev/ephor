@@ -24,24 +24,26 @@ async function loginToAdmin(page: Page, tab: string) {
   await page.getByTestId("login-password-input").fill(server.adminPassword);
   await page.getByTestId("login-submit-btn").click();
   await expect(page.getByTestId("admin-page")).toBeVisible();
-  if (tab === "github" || tab === "gitlab") {
-    await page.getByTestId(`scm-source-mode-private-${tab}`).click();
-  }
 }
 
-test("admin list pages use list-and-detail views by default", async ({ page }) => {
-  await loginToAdmin(page, "github");
+test(
+  "SCM admin pages use the split-view workspace; other lists retain list-and-detail views",
+  async ({ page }) => {
+    await loginToAdmin(page, "github");
 
-  for (const tab of ["github", "gitlab", "sso", "ldap", "tokens", "webhooks"]) {
-    await page.goto(`${server.baseUrl}/admin/${tab}`);
-    await expect(page.getByTestId("admin-page")).toBeVisible();
-    if (tab === "github" || tab === "gitlab") {
-      await page.getByTestId(`scm-source-mode-private-${tab}`).click();
+    for (const tab of ["github", "gitlab", "sso", "ldap", "tokens", "webhooks"]) {
+      await page.goto(`${server.baseUrl}/admin/${tab}`);
+      await expect(page.getByTestId("admin-page")).toBeVisible();
+      if (tab === "github" || tab === "gitlab") {
+        await expect(page.getByTestId(`scm-integration-workspace-${tab}`)).toBeVisible();
+        await expect(page.getByTestId("scm-prototype-switcher")).toHaveCount(0);
+      } else {
+        await expect(page.getByTestId("admin-list-with-details")).toBeVisible();
+        await expect(page.getByTestId("admin-list-prototype-switcher")).toHaveCount(0);
+      }
     }
-    await expect(page.getByTestId("admin-list-with-details")).toBeVisible();
-    await expect(page.getByTestId("admin-list-prototype-switcher")).toHaveCount(0);
-  }
-});
+  },
+);
 
 /**
  * Intercepts POST/PUT saves to verify that the browser sends `verify_connection: true`,
@@ -85,10 +87,11 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
   });
 
   await loginToAdmin(page, "gitlab");
-  await expect(page.getByTestId("admin-list-with-details")).toBeVisible();
-  await expect(page.getByTestId("admin-list-prototype-switcher")).toHaveCount(0);
-  await expect(page.getByTestId("open-gitlab-editor")).toHaveText(
-    "Configurer une intégration GitLab",
+  await expect(page.getByTestId("scm-integration-workspace-gitlab")).toBeVisible();
+  await expect(page.getByTestId("open-gitlab-editor")).toBeVisible();
+  await expect(page.getByTestId("open-gitlab-editor")).toHaveAttribute(
+    "aria-label",
+    "Ajouter une intégration GitLab",
   );
   await expect(page.getByTestId("open-gitlab-editor").locator("svg.lucide-plus")).toHaveCount(1);
   await page.getByTestId("open-gitlab-editor").click();
@@ -165,12 +168,12 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
   expect(createdBody.server_scan_enabled).toBe(true);
   await expect(page.getByTestId("gitlab-editor-modal")).toBeHidden();
   await expect(page.getByTestId(`gitlab-conn-select-${createdBody.id}`)).toHaveAttribute(
-    "aria-pressed",
+    "aria-current",
     "true",
   );
   await expect(page.getByTestId(`gitlab-conn-${createdBody.id}`)).toBeVisible();
   await expect(page.getByTestId(`open-connection-projects-${createdBody.id}`)).toHaveClass(
-    "cc-btn",
+    /cc-btn/,
   );
   await expect(page.getByTestId(`gitlab-health-${createdBody.id}`)).toContainText("En attente");
   await expect(page.getByTestId(`gitlab-server-scan-badge-${createdBody.id}`)).toContainText(
@@ -190,7 +193,6 @@ test("GitLab configuration verifies before saving, preserves stored token on edi
   ];
   await page.reload();
   await expect(page.getByTestId("admin-page")).toBeVisible();
-  await page.getByTestId("scm-source-mode-private-gitlab").click();
   await expect(page.getByTestId(`gitlab-health-${createdBody.id}`)).toContainText("En échec");
   await expect(page.getByTestId(`gitlab-health-${createdBody.id}`)).toContainText(
     "Succès : Jamais",
@@ -236,8 +238,9 @@ test("GitHub configuration verifies before saving, keeps the draft on failure, a
   const endpoint = `${server.baseUrl}/api/v1/organizations/${server.orgSlug}/integrations/github`;
 
   await loginToAdmin(page, "github");
-  await expect(page.getByTestId("open-github-editor")).toHaveText(
-    "Configurer une intégration GitHub",
+  await expect(page.getByTestId("open-github-editor")).toHaveAttribute(
+    "aria-label",
+    "Ajouter une intégration GitHub",
   );
   await expect(page.getByTestId("open-github-editor").locator("svg.lucide-plus")).toHaveCount(1);
   await page.getByTestId("open-github-editor").click();
@@ -304,13 +307,13 @@ test("GitHub configuration verifies before saving, keeps the draft on failure, a
   expect(savedBody.server_scan_enabled).toBe(true);
   await expect(page.getByTestId("github-editor-modal")).toBeHidden();
   await expect(page.getByRole("heading", { name: "GitHub App", exact: true })).toBeVisible();
-  await expect(page.getByTestId(`open-github-projects-${savedBody.id}`)).toHaveClass("cc-btn");
+  await expect(page.getByTestId(`open-github-projects-${savedBody.id}`)).toHaveClass(/cc-btn/);
   await expect(page.getByTestId(`github-health-${savedBody.id}`)).toContainText("En attente");
   await expect(page.getByTestId(`gh-test-btn-${savedBody.id}`)).toHaveCount(0);
   await expect(page.getByTestId(`gh-server-scan-badge-${savedBody.id}`)).toContainText(
     "Analyse serveur active",
   );
-  await expect(page.getByRole("button", { name: /^Supprimer / })).toHaveText("Supprimé");
+  await expect(page.getByRole("button", { name: `Supprimer ${"GitHub App"}` })).toBeVisible();
 });
 
 test("OIDC settings verify before saving, validate public JWKS and mappings, and open editors in dialogs", async ({
@@ -884,27 +887,25 @@ test("Deleting projects, SCM integrations, SSO, and LDAP providers requires expl
 
   // 4. GitLab connection deletion
   await page.getByTestId("admin-nav-gitlab").click();
-  await page.getByTestId("scm-source-mode-private-gitlab").click();
   const updatedGitLabSelector = page
     .locator('[data-testid^="gitlab-conn-select-"]')
     .filter({ hasText: "GitLab configuration updated" });
   await expect(updatedGitLabSelector).toBeVisible();
   await expectCancelThenDelete(
-    page.getByRole("button", { name: "Supprimer" }).first(),
+    page.getByRole("button", { name: /^Supprimer / }).first(),
     `${apiBase}/integrations/gitlab/`,
   );
   await expect(updatedGitLabSelector).toHaveCount(0);
 
   // 5. GitHub installation deletion
   await page.getByTestId("admin-nav-github").click();
-  await page.getByTestId("scm-source-mode-private-github").click();
   const ghList = page.getByTestId("gh-installations-list");
   const githubSelector = ghList
     .locator('[data-testid^="gh-inst-select-"]')
     .filter({ hasText: "GitHub App" });
   await expect(githubSelector).toBeVisible();
   await expectCancelThenDelete(
-    ghList.getByRole("button", { name: /Supprimer/i }).first(),
+    page.getByRole("button", { name: /^Supprimer / }).first(),
     `${apiBase}/integrations/github/`,
   );
   await expect(githubSelector).toHaveCount(0);

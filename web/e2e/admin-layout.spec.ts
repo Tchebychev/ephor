@@ -30,21 +30,21 @@ test("admin creation actions share their section headers and technical taglines 
   await expect(webhooksCard.getByTestId("open-webhook-editor")).toBeVisible();
 
   await page.getByTestId("admin-nav-github").click();
-  await page.getByTestId("scm-source-mode-private-github").click();
-  await expect(page.getByTestId("github-section-header")).toHaveClass(
-    /cc-admin-section-header/,
+  await expect(page.getByTestId("scm-integration-workspace-github")).toBeVisible();
+  await expect(page.getByTestId("github-section-header")).toContainText(
+    "Intégrations privées",
   );
-  await expect(
-    page.getByTestId("github-section-header").locator("svg.lucide-git-branch"),
-  ).toHaveCount(1);
-  await expect(
-    page.getByTestId("gh-installations-list").getByRole("status").locator(".cc-admin-empty-state"),
-  ).toHaveCSS("border-style", "dashed");
+  await expect(page.getByTestId("open-github-editor")).toBeVisible();
+  await expect(page.getByTestId("gh-installations-list")).toContainText(
+    "Aucune intégration configurée",
+  );
+
   await page.getByTestId("admin-nav-gitlab").click();
-  await page.getByTestId("scm-source-mode-private-gitlab").click();
-  await expect(page.getByTestId("gitlab-section-header")).toHaveClass(
-    /cc-admin-section-header/,
+  await expect(page.getByTestId("scm-integration-workspace-gitlab")).toBeVisible();
+  await expect(page.getByTestId("gitlab-section-header")).toContainText(
+    "Intégrations privées",
   );
+  await expect(page.getByTestId("open-gitlab-editor")).toBeVisible();
 
   await page.getByTestId("admin-nav-ldap").click();
   await expect(

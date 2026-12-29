@@ -1,6 +1,6 @@
 # ADR 0013: Public GitHub and GitLab Repositories
 
-- **Status**: Superseded in part by ADR 0014
+- **Status**: Superseded in part by ADR 0014 and ADR 0015
 - **Date**: 2026-12-27
 
 ## Context

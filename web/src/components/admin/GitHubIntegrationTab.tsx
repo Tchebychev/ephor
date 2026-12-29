@@ -1,32 +1,27 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Copy,
-  FolderSearch,
-  GitBranch,
-  Plus,
-  ShieldCheck,
-  Trash2,
-} from "lucide-react";
+import { ShieldCheck } from "lucide-react";
 
 import { api, ApiClientError } from "../../api/client";
 import type { AdminTabProps } from "../../extensions/registry";
-import type {
-  GitHubInstallationResponse,
-  GitHubProjectLinkResponse,
-} from "../../types/domain";
+import type { GitHubInstallationResponse } from "../../types/domain";
 import { effectiveOrgRole, roleSatisfies } from "../../types/domain";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { AdminWizardModal } from "./AdminWizardModal";
 import {
-  AdminListWithDetails,
   integrationHealthDetails,
   integrationStatus,
 } from "./AdminListWithDetails";
 import { GitHubProjectImportModal } from "./GitHubProjectImportModal";
 import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
 import { PublicScmProviderPanel } from "./PublicScmProviderPanel";
-import { ScmSourceModeSelector, type ScmIntegrationMode } from "./ScmSourceModeSelector";
+import { PublicScmTokenSettingsDialog } from "./PublicScmTokenSettingsDialog";
+import {
+  ScmIntegrationWorkspace,
+  type ScmWorkspaceConnection,
+  type ScmWorkspaceProject,
+} from "./ScmIntegrationWorkspace";
+import { githubRepositoryWebUrl, publicRepositoryWebUrl } from "./scmRepositoryLinks";
 import { useIntegrationHealth } from "./useIntegrationHealth";
 
 const POSITIVE_ID_PATTERN = "[0-9]*[1-9][0-9]*";
@@ -40,8 +35,17 @@ function parsePositiveId(value: string): number | null {
 
 export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
   const queryClient = useQueryClient();
-  const isAdmin = roleSatisfies(effectiveOrgRole(me, organization.id), "admin");
-  const [sourceMode, setSourceMode] = useState<ScmIntegrationMode>("public");
+  const orgRole = effectiveOrgRole(me, organization.id);
+  const isAdmin = roleSatisfies(orgRole, "admin");
+  const canViewPublicScm = roleSatisfies(orgRole, "security_lead");
+  const [activePane, setActivePane] = useState<"private" | "public">("private");
+  const [publicScmTokenSettingsOpen, setPublicScmTokenSettingsOpen] = useState(false);
+  const [publicRepositoryImportOpen, setPublicRepositoryImportOpen] = useState(false);
+  const projectsQuery = useQuery({
+    queryKey: ["projects", organization.slug],
+    queryFn: () => api.listProjects(organization.slug),
+    enabled: canViewPublicScm,
+  });
 
   const [selectedInstallationId, setSelectedInstallationId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -342,17 +346,64 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
     window.setTimeout(() => setCopiedWebhookId(null), 2000);
   }
 
+  const workspaceConnections: ScmWorkspaceConnection[] = installations.map((installation, index) => ({
+    id: installation.id,
+    name: installation.name,
+    kind: cardItems[index]?.kind ?? "GitHub App / GHES",
+    hostUrl: installation.api_base_url,
+    linkedProjectsCount: installation.linked_projects_count,
+    statusLabel: cardItems[index]?.statusLabel ?? "En attente",
+    statusTone: cardItems[index]?.statusTone ?? "unknown",
+    statusContent: cardItems[index]?.statusContent,
+    serverScanEnabled: installation.server_scan_enabled,
+    hasWebhookSecret: installation.has_webhook_secret,
+    hasCustomCa: installation.has_custom_ca,
+    hasPinnedJwks: installation.has_pinned_jwks,
+    autoProvisionEnabled: installation.auto_provision_enabled,
+    webhookCopied: copiedWebhookId === installation.id,
+    details: cardItems[index]?.details ?? [],
+    onBrowseProjects: () => {
+      setSelectedInstallationId(installation.id);
+      setImportFeedback(null);
+      setImportInstallation(installation);
+    },
+    onCopyWebhook: () => copyWebhook(installation),
+    onEdit: isAdmin ? () => startEdit(installation) : undefined,
+    onDelete: isAdmin ? () => setInstallationToDelete(installation) : undefined,
+  }));
+  const workspaceLinkedProjects: ScmWorkspaceProject[] = (linksQuery.data ?? []).map((link) => ({
+    projectId: link.project_id,
+    projectName: link.project_name,
+    projectSlug: link.project_slug,
+    defaultBranch: link.default_branch,
+    repositoryFullName: link.repo_full_name,
+    repositoryUrl: activeInstallation
+      ? githubRepositoryWebUrl(activeInstallation.api_base_url, link.repo_full_name)
+      : null,
+    openAlertsCount:
+      projectsQuery.data?.find((project) => project.slug === link.project_slug)
+        ?.open_alerts_count ?? null,
+    mrNoteEnabled: link.pr_comment_enabled,
+    mrNoteDefault: activeInstallation?.pr_comment_enabled_default,
+    onChangeMrNote: (value) =>
+      updateLinkMutation.mutate({ projectSlug: link.project_slug, prComment: value }),
+  }));
+  const workspacePublicProjects = (projectsQuery.data ?? [])
+    .filter((project) => project.is_public_scm && project.scm_provider === "github")
+    .map((project) => ({
+      projectId: project.id,
+      projectName: project.name,
+      projectSlug: project.slug,
+      defaultBranch: project.default_branch,
+      repositoryFullName: project.scm_repo_full_name ?? project.slug,
+      repositoryUrl: project.scm_repo_full_name
+        ? publicRepositoryWebUrl("github", project.scm_repo_full_name)
+        : null,
+      openAlertsCount: project.open_alerts_count ?? null,
+    }));
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }} data-testid="github-tab">
-      <ScmSourceModeSelector
-        provider="github"
-        mode={sourceMode}
-        onModeChange={setSourceMode}
-      />
-      {sourceMode === "public" ? (
-        <PublicScmProviderPanel me={me} organization={organization} provider="github" />
-      ) : (
-        <>
       {isAdmin && (
         <AdminWizardModal
           key={formVersion}
@@ -599,97 +650,48 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
           {formFeedback.text}
         </p>
       )}
-
-      <section className="cc-card" data-testid="gh-installations-list">
-        <div className="cc-admin-section-header" data-testid="github-section-header">
-          <h3
-            style={{
-              margin: 0,
-              fontSize: 14,
-              color: "var(--text-strong)",
-              display: "flex",
-              alignItems: "center",
-              gap: 6,
-            }}
-          >
-            <GitBranch size={15} />
-            Installations GitHub / GHES configurées ({installations.length})
-          </h3>
-          {isAdmin && (
-            <button
-              type="button"
-              className="cc-btn cc-btn-primary"
-              data-testid="open-github-editor"
-              onClick={openCreateForm}
-            >
-              <Plus size={13} /> Configurer une intégration GitHub
-            </button>
-          )}
-        </div>
-        <AdminListWithDetails
-          listLabel="Installations GitHub / GHES"
-          items={cardItems}
-          emptyMessage="Aucune GitHub App configurée pour cette Organization."
-          renderActions={(item) => {
-            const installation = installations.find(({ id }) => id === item.id);
-            if (!installation) return null;
-            return (
-              <>
-                <button
-                  type="button"
-                  className="cc-btn"
-                  onClick={() => copyWebhook(installation)}
-                  title="Copier l'URL du webhook entrant"
-                >
-                  <Copy size={12} />{" "}
-                  {copiedWebhookId === installation.id ? "Copié !" : "Webhook URL"}
-                </button>
-                <button
-                  type="button"
-                  className="cc-btn"
-                  data-testid={`open-github-projects-${installation.id}`}
-                  onClick={() => {
-                    setSelectedInstallationId(installation.id);
-                    setImportFeedback(null);
-                    setImportInstallation(installation);
-                  }}
-                  aria-label={`Parcourir les projets de ${installation.name}`}
-                >
-                  <FolderSearch size={12} /> Parcourir les projets
-                </button>
-                {isAdmin && (
-                  <>
-                    <button
-                      type="button"
-                      className="cc-btn"
-                      onClick={() => startEdit(installation)}
-                      disabled={saveMutation.isPending}
-                    >
-                      Modifier
-                    </button>
-                    <button
-                      type="button"
-                      className="cc-btn cc-btn-danger"
-                      onClick={() => setInstallationToDelete(installation)}
-                      disabled={deleteMutation.isPending || saveMutation.isPending}
-                      title="Supprimer cette installation GitHub"
-                      aria-label={`Supprimer ${installation.name}`}
-                    >
-                      <Trash2 size={12} /> Supprimé
-                    </button>
-                  </>
-                )}
-              </>
-            );
-          }}
-        />
-      </section>
-
+      <ScmIntegrationWorkspace
+        provider="github"
+        providerName="GitHub"
+        publicHost="GitHub.com"
+        privateSubtitle="GitHub App / GHES"
+        organizationSlug={organization.slug}
+        isAdmin={isAdmin}
+        canViewPublicScm={canViewPublicScm}
+        activePane={activePane}
+        onChangePane={setActivePane}
+        integrations={workspaceConnections}
+        integrationsLoading={installationsQuery.isPending}
+        integrationsError={installationsQuery.isError}
+        selectedIntegrationId={activeInstallation?.id ?? null}
+        onSelectIntegration={setSelectedInstallationId}
+        onCreateIntegration={isAdmin ? openCreateForm : undefined}
+        onImportPublicRepository={
+          canViewPublicScm ? () => setPublicRepositoryImportOpen(true) : undefined
+        }
+        onOpenTokenSettings={() => setPublicScmTokenSettingsOpen(true)}
+        linkedProjects={workspaceLinkedProjects}
+        linkedProjectsLoading={linksQuery.isLoading}
+        linkedProjectsError={linksQuery.isError}
+        publicContent={
+          <PublicScmProviderPanel
+            me={me}
+            organization={organization}
+            provider="github"
+            importOpen={publicRepositoryImportOpen}
+            onCloseImport={() => setPublicRepositoryImportOpen(false)}
+          />
+        }
+        publicProjects={workspacePublicProjects}
+        publicProjectsLoading={projectsQuery.isLoading}
+        publicProjectsError={projectsQuery.isError}
+      />
       {importFeedback && (
         <p className="cc-wizard-feedback" role="status" data-testid="github-import-feedback">
           {importFeedback}
         </p>
       )}
+
       {importInstallation && (
         <GitHubProjectImportModal
           organization={organization}
@@ -698,72 +700,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
           onImported={setImportFeedback}
         />
       )}
-
-      {activeInstallation && (linksQuery.data?.length ?? 0) > 0 && (
-        <section className="cc-card" data-testid="gh-linked-projects-card">
-          <h3 style={{ margin: "0 0 12px", fontSize: 14, color: "var(--text-strong)" }}>
-            Projets liés à {activeInstallation.name} ({linksQuery.data?.length ?? 0})
-          </h3>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
-            <thead>
-              <tr style={{ borderBottom: "1px solid var(--border-subtle)", textAlign: "left" }}>
-                <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Projet</th>
-                <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Dépôt GitHub</th>
-                <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>ID immuable</th>
-                <th style={{ padding: "7px 8px", color: "var(--text-dim)" }}>Commentaire PR</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(linksQuery.data ?? []).map((link: GitHubProjectLinkResponse) => (
-                <tr key={link.project_id} style={{ borderBottom: "1px solid var(--border-row)" }}>
-                  <td style={{ padding: "8px" }}>
-                    <div style={{ fontWeight: 600, color: "var(--text-strong)" }}>
-                      {link.project_name}
-                    </div>
-                    <div className="font-mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                      {link.project_slug} · {link.default_branch}
-                    </div>
-                  </td>
-                  <td className="font-mono" style={{ padding: "8px" }}>
-                    {link.repo_full_name}
-                  </td>
-                  <td className="font-mono" style={{ padding: "8px", color: "var(--text-muted)" }}>
-                    {link.repository_id}
-                  </td>
-                  <td style={{ padding: "8px" }}>
-                    <select
-                      className="cc-input"
-                      aria-label={`Commentaire PR pour ${link.project_slug}`}
-                      style={{ padding: "4px 7px", fontSize: 12 }}
-                      value={
-                        link.pr_comment_enabled === null || link.pr_comment_enabled === undefined
-                          ? "inherit"
-                          : link.pr_comment_enabled
-                            ? "enabled"
-                            : "disabled"
-                      }
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        updateLinkMutation.mutate({
-                          projectSlug: link.project_slug,
-                          prComment: v === "inherit" ? null : v === "enabled",
-                        });
-                      }}
-                    >
-                      <option value="inherit">
-                        Hérité ({activeInstallation.pr_comment_enabled_default ? "Activé" : "Désactivé"})
-                      </option>
-                      <option value="enabled">Activé</option>
-                      <option value="disabled">Désactivé</option>
-                    </select>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
-      )}
-
       <ConfirmDialog
         open={Boolean(installationToDelete)}
         title="Supprimer l’installation GitHub ?"
@@ -785,8 +721,12 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
           if (installationToDelete) deleteMutation.mutate(installationToDelete.id);
         }}
       />
-        </>
-      )}
+      <PublicScmTokenSettingsDialog
+        organization={organization}
+        provider="github"
+        open={publicScmTokenSettingsOpen}
+        onClose={() => setPublicScmTokenSettingsOpen(false)}
+      />
     </div>
   );
 }

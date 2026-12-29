@@ -1181,16 +1181,6 @@ mod tests {
                 .fetch_one(pool)
                 .await
                 .expect("read active public ScanJob owner");
-        sqlx::query(
-            "UPDATE organization_public_scm_settings
-             SET max_active_scan_jobs = 0
-             WHERE organization_id = $1",
-        )
-        .bind(organization_id)
-        .execute(pool)
-        .await
-        .expect("set unlimited public ScanJob concurrency");
-
         let outcome = create_or_deduplicate_scan_job(
             pool,
             organization_id,
@@ -1274,10 +1264,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
                 .await
                 .expect("bootstrap scan deferral organization");
         sqlx::query(
-            "INSERT INTO organization_public_scm_settings (
-                organization_id, enabled, max_active_scan_jobs
-             )
-             VALUES ($1, TRUE, 1)",
+            "INSERT INTO organization_public_scm_settings (organization_id, enabled)
+                     VALUES ($1, TRUE)",
         )
         .bind(organization.id)
         .execute(pool)

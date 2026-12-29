@@ -667,7 +667,7 @@ async fn gitlab_commit_status_409_retry_and_idempotent_sanitized_mr_note_e2e() {
         .header("X-CSRF-Token", &csrf)
         .json(&json!({
             "display_name": "GitLab Stub Primary",
-            "base_url": gitlab_url,
+            "base_url": gitlab_url.clone(),
             "auth_kind": "service_account",
             "access_token": bot_token,
             "oidc_audience": "https://ephor.test.local",
@@ -704,6 +704,33 @@ async fn gitlab_commit_status_409_retry_and_idempotent_sanitized_mr_note_e2e() {
     )
     .unwrap();
 
+    let links_response = http
+        .get(format!(
+            "{}/api/v1/organizations/default/integrations/gitlab/{conn_id}/links",
+            server.base_url()
+        ))
+        .header("Cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    let links_status = links_response.status();
+    let links_body = links_response.text().await.unwrap_or_default();
+    assert_eq!(
+        links_status,
+        StatusCode::OK,
+        "project links response: {links_body}"
+    );
+    let links: Value = serde_json::from_str(&links_body).unwrap();
+    assert_eq!(links.as_array().map(Vec::len), Some(1));
+    assert_eq!(links[0]["project_id"], project_id.to_string());
+    assert_eq!(links[0]["project_name"], "Billing API");
+    assert_eq!(links[0]["project_slug"], "billing-api");
+    assert_eq!(links[0]["path_with_namespace"], "platform/billing-api");
+    assert_eq!(
+        links[0]["web_url"],
+        format!("{}/platform/billing-api", gitlab_url.trim_end_matches('/'))
+    );
+
     let inventory_resp = http
         .get(format!(
             "{}/api/v1/organizations/default/projects/billing-api/refs/inventory",
@@ -713,7 +740,12 @@ async fn gitlab_commit_status_409_retry_and_idempotent_sanitized_mr_note_e2e() {
         .send()
         .await
         .unwrap();
-    assert_eq!(inventory_resp.status(), StatusCode::OK);
+    assert_eq!(
+        inventory_resp.status(),
+        StatusCode::OK,
+        "reference inventory response: {}",
+        inventory_resp.text().await.unwrap_or_default()
+    );
     let inventory: Value = inventory_resp.json().await.unwrap();
     assert_eq!(inventory["total"], 3);
     assert_eq!(inventory["default_ref"], "refs/heads/main");

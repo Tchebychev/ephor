@@ -143,7 +143,7 @@ async fn concurrent_migrations_succeed_idempotently_via_advisory_lock() {
 }
 
 #[tokio::test]
-async fn public_scm_migration_defaults_to_enabled_and_bounds_cache_ttl() {
+async fn public_scm_migration_defaults_to_enabled_without_tuning_columns() {
     let Some(db) = TestDb::with_migrations().await else {
         return;
     };
@@ -153,10 +153,10 @@ async fn public_scm_migration_defaults_to_enabled_and_bounds_cache_ttl() {
             .await
             .expect("bootstrap public SCM test organization");
 
-    let (enabled, cache_ttl_secs): (bool, i32) = sqlx::query_as(
+    let enabled: bool = sqlx::query_scalar(
         "INSERT INTO organization_public_scm_settings (organization_id)
          VALUES ($1)
-         RETURNING enabled, inventory_cache_ttl_secs",
+         RETURNING enabled",
     )
     .bind(organization.id)
     .fetch_one(db.pool())
@@ -166,23 +166,6 @@ async fn public_scm_migration_defaults_to_enabled_and_bounds_cache_ttl() {
     assert!(
         enabled,
         "public repository support must be available by default"
-    );
-    assert_eq!(
-        cache_ttl_secs, 600,
-        "inventory cache defaults to ten minutes"
-    );
-
-    let invalid_ttl = sqlx::query(
-        "UPDATE organization_public_scm_settings
-         SET inventory_cache_ttl_secs = 59
-         WHERE organization_id = $1",
-    )
-    .bind(organization.id)
-    .execute(db.pool())
-    .await;
-    assert!(
-        invalid_ttl.is_err(),
-        "cache TTL below 60 seconds must be rejected"
     );
 
     for table in [
@@ -201,6 +184,25 @@ async fn public_scm_migration_defaults_to_enabled_and_bounds_cache_ttl() {
         .await
         .expect("public SCM table existence query should succeed");
         assert!(exists, "expected public SCM table `{table}`");
+    }
+
+    for column in ["inventory_cache_ttl_secs", "max_active_scan_jobs"] {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'organization_public_scm_settings'
+                  AND column_name = $1
+            )",
+        )
+        .bind(column)
+        .fetch_one(db.pool())
+        .await
+        .expect("public SCM settings column query should succeed");
+        assert!(
+            !exists,
+            "obsolete public SCM setting `{column}` must be removed"
+        );
     }
 
     db.cleanup().await;
@@ -285,8 +287,8 @@ async fn public_scm_migration_backfills_organizations_without_settings_rows() {
         .await
         .expect("apply public SCM settings backfill migration");
 
-    let (enabled, max_active_scan_jobs): (bool, i16) = sqlx::query_as(
-        "SELECT enabled, max_active_scan_jobs
+    let enabled: bool = sqlx::query_scalar(
+        "SELECT enabled
          FROM organization_public_scm_settings
          WHERE organization_id = $1",
     )
@@ -297,10 +299,6 @@ async fn public_scm_migration_backfills_organizations_without_settings_rows() {
     assert!(
         enabled,
         "existing organizations must have public SCM enabled"
-    );
-    assert_eq!(
-        max_active_scan_jobs, 0,
-        "the approved default leaves ScanJobs unlimited per organization"
     );
 
     db.cleanup().await;
@@ -320,16 +318,11 @@ async fn public_scm_identity_schema_requires_repository_ids_and_scopes_leases() 
     .await
     .expect("bootstrap public SCM identity test organization");
 
-    let max_active_jobs: i16 = sqlx::query_scalar(
-        "INSERT INTO organization_public_scm_settings (organization_id)
-         VALUES ($1)
-         RETURNING max_active_scan_jobs",
-    )
-    .bind(organization.id)
-    .fetch_one(pool)
-    .await
-    .expect("insert public SCM settings with safe scan concurrency default");
-    assert_eq!(max_active_jobs, 0);
+    sqlx::query("INSERT INTO organization_public_scm_settings (organization_id) VALUES ($1)")
+        .bind(organization.id)
+        .execute(pool)
+        .await
+        .expect("insert public SCM settings without per-organization tuning");
 
     let project_id: Uuid = sqlx::query_scalar(
         "INSERT INTO projects (organization_id, slug, name, default_branch)
@@ -400,44 +393,176 @@ async fn public_scm_identity_schema_requires_repository_ids_and_scopes_leases() 
 }
 
 #[tokio::test]
-async fn public_scm_migration_makes_existing_scan_job_limits_unlimited() {
+async fn public_scm_tuning_migration_removes_legacy_columns_and_preserves_tokens() {
     let Some(db) = TestDb::with_migrations().await else {
         return;
     };
-    let organization =
-        bootstrap_default_organization(db.pool(), "public-scm-unlimited", "Public SCM Unlimited")
-            .await
-            .expect("bootstrap organization with an existing public scan limit");
+    let organization = bootstrap_default_organization(
+        db.pool(),
+        "public-scm-tuning-removal",
+        "Public SCM tuning removal",
+    )
+    .await
+    .expect("bootstrap organization with existing public SCM settings");
     sqlx::query(
-        "INSERT INTO organization_public_scm_settings (organization_id, max_active_scan_jobs)
-         VALUES ($1, 3)",
+        "INSERT INTO organization_public_scm_settings (
+                organization_id, github_token_owner_id
+             )
+             VALUES ($1, 42)",
     )
     .bind(organization.id)
     .execute(db.pool())
     .await
-    .expect("insert existing public scan limit");
+    .expect("insert existing public SCM settings");
 
+    let public_project_id = seed_reference_inventory_cache(
+        db.pool(),
+        organization.id,
+        "public-cache",
+        "git_smart_http",
+    )
+    .await;
+    link_public_test_repository(db.pool(), public_project_id).await;
+    let unrelated_project_id =
+        seed_reference_inventory_cache(db.pool(), organization.id, "unrelated-cache", "github_api")
+            .await;
+
+    sqlx::query(
+        "ALTER TABLE organization_public_scm_settings
+             ADD COLUMN IF NOT EXISTS inventory_cache_ttl_secs INTEGER NOT NULL DEFAULT 3600,
+             ADD COLUMN IF NOT EXISTS max_active_scan_jobs SMALLINT NOT NULL DEFAULT 3",
+    )
+    .execute(db.pool())
+    .await
+    .expect("simulate legacy public SCM tuning columns");
     sqlx::query("DELETE FROM _sqlx_migrations WHERE version = $1")
-        .bind(34_i64)
+        .bind(38_i64)
         .execute(db.pool())
         .await
-        .expect("simulate the database before migration 0034");
+        .expect("simulate the database before migration 0038");
     run_migrations(db.pool())
         .await
-        .expect("apply unlimited public scan job migration");
+        .expect("apply public SCM tuning removal migration");
 
-    let max_active_jobs: i16 = sqlx::query_scalar(
-        "SELECT max_active_scan_jobs
-         FROM organization_public_scm_settings
-         WHERE organization_id = $1",
+    let retained_owner: Option<i64> = sqlx::query_scalar(
+        "SELECT github_token_owner_id
+             FROM organization_public_scm_settings
+             WHERE organization_id = $1",
     )
     .bind(organization.id)
     .fetch_one(db.pool())
     .await
-    .expect("read migrated public scan limit");
-    assert_eq!(max_active_jobs, 0);
+    .expect("read retained public SCM token identity");
+    assert_eq!(retained_owner, Some(42));
+    for column in ["inventory_cache_ttl_secs", "max_active_scan_jobs"] {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'organization_public_scm_settings'
+                      AND column_name = $1
+                )",
+        )
+        .bind(column)
+        .fetch_one(db.pool())
+        .await
+        .expect("public SCM settings column query should succeed");
+        assert!(
+            !exists,
+            "obsolete public SCM setting `{column}` must be removed"
+        );
+    }
+
+    assert!(
+        reference_inventory_uses_fixed_freshness(db.pool(), public_project_id).await,
+        "existing public reference inventories must use the fixed cache and stale-grace periods"
+    );
+    assert!(
+        unrelated_reference_inventory_keeps_its_freshness(db.pool(), unrelated_project_id).await,
+        "the migration must not change unrelated reference inventory caches"
+    );
 
     db.cleanup().await;
+}
+
+async fn seed_reference_inventory_cache(
+    pool: &PgPool,
+    organization_id: Uuid,
+    slug: &str,
+    source_mode: &str,
+) -> Uuid {
+    let project_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO projects (organization_id, slug, name, default_branch)
+         VALUES ($1, $2, $2, 'main')
+         RETURNING id",
+    )
+    .bind(organization_id)
+    .bind(slug)
+    .fetch_one(pool)
+    .await
+    .expect("create project for reference inventory cache");
+    sqlx::query(
+        "INSERT INTO remote_reference_inventory_cache (
+            project_id, items_json, source_mode, fetched_at, expires_at,
+            cache_status, stale_until
+         )
+         VALUES (
+            $1, '[]'::jsonb, $2, now() - INTERVAL '30 minutes',
+            now() + INTERVAL '1 hour', 'fresh', now() + INTERVAL '30 days'
+         )",
+    )
+    .bind(project_id)
+    .bind(source_mode)
+    .execute(pool)
+    .await
+    .expect("insert existing reference inventory cache");
+    project_id
+}
+
+async fn link_public_test_repository(pool: &PgPool, project_id: Uuid) {
+    sqlx::query(
+        "INSERT INTO public_project_links (
+            project_id, provider, host, repo_full_name, clone_url, web_url, external_repo_id
+         )
+         VALUES (
+            $1, 'github', 'github.com', 'octo/public-cache',
+            'https://github.com/octo/public-cache.git',
+            'https://github.com/octo/public-cache', '12345'
+         )",
+    )
+    .bind(project_id)
+    .execute(pool)
+    .await
+    .expect("link project to its public repository");
+}
+
+async fn reference_inventory_uses_fixed_freshness(pool: &PgPool, project_id: Uuid) -> bool {
+    sqlx::query_scalar(
+        "SELECT expires_at = fetched_at + INTERVAL '10 minutes'
+                AND stale_until = fetched_at + INTERVAL '24 hours 10 minutes'
+         FROM remote_reference_inventory_cache
+         WHERE project_id = $1",
+    )
+    .bind(project_id)
+    .fetch_one(pool)
+    .await
+    .expect("read fixed public reference inventory freshness")
+}
+
+async fn unrelated_reference_inventory_keeps_its_freshness(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> bool {
+    sqlx::query_scalar(
+        "SELECT expires_at > fetched_at + INTERVAL '10 minutes'
+                AND stale_until > fetched_at + INTERVAL '24 hours 10 minutes'
+         FROM remote_reference_inventory_cache
+         WHERE project_id = $1",
+    )
+    .bind(project_id)
+    .fetch_one(pool)
+    .await
+    .expect("read unrelated reference inventory freshness")
 }
 
 #[tokio::test]

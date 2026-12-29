@@ -23,8 +23,6 @@ const GITHUB_API_BASE_URL: &str = "https://api.github.com";
 const GITLAB_API_BASE_URL: &str = "https://gitlab.com/api/v4";
 pub const SECRET_PURPOSE_PUBLIC_SCM_GITHUB_TOKEN: &str = "public_scm_github_token";
 pub const SECRET_PURPOSE_PUBLIC_SCM_GITLAB_TOKEN: &str = "public_scm_gitlab_token";
-/// Default per-organization concurrency limit for public repository `ScanJob`s; zero is unlimited.
-pub const DEFAULT_MAX_ACTIVE_SCAN_JOBS: i16 = 0;
 
 /// Supported public SCM providers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
