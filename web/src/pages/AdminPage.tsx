@@ -1,13 +1,12 @@
 import { useState } from "react";
 import { ArrowLeft } from "lucide-react";
 
-import { ADMIN_CATEGORIES, ADMIN_TABS } from "../extensions/registry";
+import { ADMIN_CATEGORIES, getVisibleAdminTabs } from "../extensions/registry";
 import type {
   AuthMeResponse,
   Organization,
   ProjectResponse,
 } from "../types/domain";
-import { highestRoleInOrg, roleSatisfies } from "../types/domain";
 import { HeaderSearch } from "../components/HeaderSearch";
 import type { AppView, ProjectRiskSummary } from "../components/LeftRail";
 import { LeftRail } from "../components/LeftRail";
@@ -50,8 +49,7 @@ export function AdminPage({
   onLogout,
 }: AdminPageProps) {
   const [headerQuery, setHeaderQuery] = useState("");
-  const userRole = highestRoleInOrg(me, selectedOrg);
-  const availableTabs = ADMIN_TABS.filter((tab) => roleSatisfies(userRole, tab.minRole));
+  const availableTabs = getVisibleAdminTabs(me, selectedOrg);
   const activeTab = availableTabs.find((tab) => tab.id === tabId) ?? availableTabs[0] ?? null;
   const activeCategory = activeTab
     ? ADMIN_CATEGORIES.find((cat) => cat.id === activeTab.category) ?? null

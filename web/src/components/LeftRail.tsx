@@ -9,14 +9,14 @@ import {
   Sun,
 } from "lucide-react";
 
-import { ADMIN_CATEGORIES, ADMIN_TABS } from "../extensions/registry";
+import { ADMIN_CATEGORIES, getVisibleAdminTabs } from "../extensions/registry";
 import type {
   AuthMeResponse,
   Organization,
   ProjectResponse,
   QualityGateOverview,
 } from "../types/domain";
-import { highestRoleInOrg, roleLabel, roleSatisfies } from "../types/domain";
+import { highestRoleInOrg, roleLabel } from "../types/domain";
 import { QualityGateBadge } from "./Badges";
 
 export type AppView =
@@ -70,8 +70,7 @@ export function LeftRail({
 }: LeftRailProps) {
   const [prDraft, setPrDraft] = useState<string>(prNumber ? String(prNumber) : "");
   const userRole = highestRoleInOrg(me, selectedOrg);
-
-  const visibleAdminTabs = ADMIN_TABS.filter((tab) => roleSatisfies(userRole, tab.minRole));
+  const visibleAdminTabs = getVisibleAdminTabs(me, selectedOrg);
 
   const totalOpenAcrossProjects = Object.values(projectRisks).reduce(
     (sum, item) => sum + item.openCount,

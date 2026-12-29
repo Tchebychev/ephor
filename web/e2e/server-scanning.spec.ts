@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 
 import { startE2eServer, type E2eServerContext } from "./helpers/server-harness";
 
@@ -592,4 +592,42 @@ test("Organization ScanJobs empty state uses compact typography", async ({ page 
   await expect(page.getByTestId("scanner-worker-count")).toHaveText("0");
   await expect(page.getByTestId("scanner-workers-empty")).toBeVisible();
   expect(await emptyState.evaluate((element) => getComputedStyle(element).fontSize)).toBe("12px");
+});
+
+test("Project Admin without Organization Admin role cannot see ScanJobs", async ({ page }) => {
+  const projectAdminRole = async (route: Route) => {
+    const response = await route.fetch();
+    if (!response.ok()) {
+      await route.fulfill({ response });
+      return;
+    }
+    const body = (await response.json()) as {
+      organization_roles: Array<{
+        organization_id: string;
+        organization_slug: string;
+        role: string;
+      }>;
+      project_roles: unknown[];
+    };
+    body.organization_roles = body.organization_roles.map((grant) => ({
+      ...grant,
+      role: "security_lead",
+    }));
+    body.project_roles = [
+      {
+        organization_slug: server.orgSlug,
+        project_id: "00000000-0000-0000-0000-000000000001",
+        project_slug: server.projectSlug,
+        role: "admin",
+      },
+    ];
+    await route.fulfill({ response, body: JSON.stringify(body) });
+  };
+  await page.route("**/api/v1/auth/login", projectAdminRole);
+  await page.route("**/api/v1/auth/me", projectAdminRole);
+
+  await login(page, "/admin/scan-jobs", server.adminEmail, server.adminPassword);
+  await expect(page.getByTestId("admin-page")).toBeVisible();
+  await expect(page.getByTestId("admin-nav-scan-jobs")).toHaveCount(0);
+  await expect(page.getByTestId("scanner-operations-tab")).toHaveCount(0);
 });
