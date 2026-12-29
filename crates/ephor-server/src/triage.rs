@@ -1834,7 +1834,7 @@ fn triage_advisory_lock_key(project_id: Uuid, fingerprint: &str) -> i64 {
 }
 
 /// Records or replaces the active `(Project, Fingerprint)` `TriageDecision` for `alert_id`,
-/// propagating immediately to every branch and PR delta sharing `(project_id, fingerprint)`,
+/// propagating immediately to every tracked branch or tag sharing `(project_id, fingerprint)`,
 /// recalculating affected Security Gates, and writing immutable `AlertEvent` + `AuditLog` entries.
 #[allow(clippy::too_many_lines)]
 pub async fn triage_alert(

@@ -14,7 +14,7 @@ inputs:
     required: false
     default: ""
   diff:
-    description: "Optional Git base ref for PR diff mode (e.g., origin/main)"
+    description: "Optional Git base reference for differential scan mode (e.g., origin/main)"
     required: false
     default: ""
   fail-on:

@@ -3354,7 +3354,7 @@ export interface components {
             updated_at: string;
         };
         /**
-         * @description Persistent presence state of an `Alert` on a `TrackedBranch` or PR delta.
+         * @description Persistent presence state of an `Alert` on a `TrackedReference`.
          * @enum {string}
          */
         PresenceState: "open" | "suppressed_in_code" | "fixed";

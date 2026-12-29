@@ -183,7 +183,7 @@ impl FromStr for QualityGateStatus {
     }
 }
 
-/// Persistent presence state of an `Alert` on a `TrackedBranch` or PR delta.
+/// Persistent presence state of an `Alert` on a `TrackedReference`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PresenceState {
