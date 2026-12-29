@@ -3,7 +3,6 @@
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::{IntoParams, ToSchema};
@@ -17,10 +16,10 @@ use crate::middleware::SessionUser;
 use crate::rbac::{require_org_role, require_project_role, RbacRole};
 use crate::routes::projects::find_project;
 use crate::scanner::{
-    cancel_scan_job as cancel_scan_job_db, count_organization_active_scanner_workers,
-    create_or_deduplicate_scan_job, find_scan_job, list_organization_active_scan_jobs,
-    list_project_scan_jobs, normalize_requested_pillars, scanner_worker_pool_status,
-    OrganizationScanJobRow, ScanJobResponse, ScanJobTrigger, ScannerWorkerPoolStatus,
+    cancel_scan_job as cancel_scan_job_db, create_or_deduplicate_scan_job, find_scan_job,
+    list_organization_active_scan_jobs, list_project_scan_jobs, normalize_requested_pillars,
+    scanner_worker_pool_status, OrganizationScanJobRow, ScanJobResponse, ScanJobTrigger,
+    ScannerWorkerPoolStatus,
 };
 use crate::state::AppState;
 
@@ -56,14 +55,11 @@ pub struct OrganizationActiveScanJobResponse {
     pub job: ScanJobResponse,
     pub project_slug: String,
     pub project_name: String,
-    pub worker_id: Option<String>,
-    pub worker_heartbeat_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct OrganizationActiveScanJobsResponse {
     pub items: Vec<OrganizationActiveScanJobResponse>,
-    pub active_worker_count: i64,
     pub scanner_worker_pool: ScannerWorkerPoolStatus,
     pub limit: i64,
     pub offset: i64,
@@ -239,8 +235,6 @@ pub async fn list_organization_scan_jobs(
     let (rows, has_more) =
         list_organization_active_scan_jobs(&state.pool, org.id, session.user.id, limit, offset)
             .await?;
-    let active_worker_count =
-        count_organization_active_scanner_workers(&state.pool, org.id).await?;
     let scanner_worker_pool = scanner_worker_pool_status(&state.pool).await?;
     let items = rows
         .into_iter()
@@ -249,15 +243,11 @@ pub async fn list_organization_scan_jobs(
                  job,
                  project_slug,
                  project_name,
-                 worker_id,
-                 worker_heartbeat_at,
              }| {
                 Ok(OrganizationActiveScanJobResponse {
                     job: ScanJobResponse::try_from(job)?,
                     project_slug,
                     project_name,
-                    worker_id,
-                    worker_heartbeat_at,
                 })
             },
         )
@@ -265,7 +255,6 @@ pub async fn list_organization_scan_jobs(
 
     Ok(Json(OrganizationActiveScanJobsResponse {
         items,
-        active_worker_count,
         scanner_worker_pool,
         limit,
         offset,

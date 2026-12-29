@@ -93,7 +93,7 @@ function ScannerWorkersSection({
           }}
         >
           <div className="cc-card" style={{ padding: 10 }}>
-            <dt style={{ color: "var(--text-muted)", fontSize: 12 }}>Workers actifs</dt>
+            <dt style={{ color: "var(--text-muted)", fontSize: 12 }}>Slots actifs</dt>
             <dd
               data-testid="scanner-active-worker-slots"
               style={{ margin: "4px 0 0", color: "var(--text-strong)", fontSize: 20 }}
@@ -102,7 +102,7 @@ function ScannerWorkersSection({
             </dd>
           </div>
           <div className="cc-card" style={{ padding: 10 }}>
-            <dt style={{ color: "var(--text-muted)", fontSize: 12 }}>Workers en attente</dt>
+            <dt style={{ color: "var(--text-muted)", fontSize: 12 }}>Slots en attente</dt>
             <dd
               data-testid="scanner-waiting-worker-slots"
               style={{ margin: "4px 0 0", color: "var(--text-strong)", fontSize: 20 }}
@@ -111,7 +111,7 @@ function ScannerWorkersSection({
             </dd>
           </div>
           <div className="cc-card" style={{ padding: 10 }}>
-            <dt style={{ color: "var(--text-muted)", fontSize: 12 }}>Workers totaux</dt>
+            <dt style={{ color: "var(--text-muted)", fontSize: 12 }}>Slots totaux</dt>
             <dd
               data-testid="scanner-total-worker-slots"
               style={{ margin: "4px 0 0", color: "var(--text-strong)", fontSize: 20 }}

@@ -510,7 +510,6 @@ test("Admin sees scanner capacity and active ScanJobs in Administration", async 
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
-        active_worker_count: 1,
         scanner_worker_pool: {
           active_slots: 1,
           waiting_slots: 1,
@@ -541,8 +540,6 @@ test("Admin sees scanner capacity and active ScanJobs in Administration", async 
             },
             project_slug: server.projectSlug,
             project_name: "Payments API",
-            worker_id: "scanner-worker-1",
-            worker_heartbeat_at: new Date().toISOString(),
           },
         ],
         limit: 100,
@@ -563,6 +560,9 @@ test("Admin sees scanner capacity and active ScanJobs in Administration", async 
   await expect(page.getByTestId("scanner-active-worker-slots")).toHaveText("1");
   await expect(page.getByTestId("scanner-waiting-worker-slots")).toHaveText("1");
   await expect(page.getByTestId("scanner-total-worker-slots")).toHaveText("2");
+  await expect(page.getByText("Slots actifs", { exact: true })).toBeVisible();
+  await expect(page.getByText("Slots en attente", { exact: true })).toBeVisible();
+  await expect(page.getByText("Slots totaux", { exact: true })).toBeVisible();
   await expect(page.getByTestId("scanner-worker-scanner-worker-1")).toHaveCount(0);
   await expect(page.getByTestId(`org-scan-job-${server.projectSlug}`)).toContainText(
     "Payments API",
@@ -577,7 +577,6 @@ test("Organization ScanJobs empty state uses compact typography", async ({ page 
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
-        active_worker_count: 0,
         scanner_worker_pool: {
           active_slots: 0,
           waiting_slots: 2,

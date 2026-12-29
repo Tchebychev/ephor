@@ -191,7 +191,7 @@ async fn assert_project_security_lead_cannot_list_organization_scan_jobs(
 }
 
 #[tokio::test]
-async fn organization_scan_jobs_require_admin_and_report_active_scanner_workers() {
+async fn organization_scan_jobs_require_admin_and_report_scanner_capacity() {
     let Some(server) = TestServer::spawn_with_options(TestServerOptions {
         bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
         bootstrap_admin_password: Some(ADMIN_PASSWORD.to_string()),
@@ -250,7 +250,7 @@ async fn organization_scan_jobs_require_admin_and_report_active_scanner_workers(
     let admin_body: Value = admin_page.json().await.expect("Admin ScanJobs JSON");
     assert_eq!(admin_body["items"].as_array().map(Vec::len), Some(1));
     assert_eq!(admin_body["has_more"], true);
-    assert_eq!(admin_body["active_worker_count"], 1);
+    assert!(admin_body.get("active_worker_count").is_none());
     assert_eq!(admin_body["scanner_worker_pool"]["active_slots"], 1);
     assert_eq!(admin_body["scanner_worker_pool"]["waiting_slots"], 2);
     assert_eq!(admin_body["scanner_worker_pool"]["total_slots"], 3);
@@ -258,8 +258,8 @@ async fn organization_scan_jobs_require_admin_and_report_active_scanner_workers(
         admin_body["items"][0]["job"]["id"],
         running_scan_job_id.to_string()
     );
-    assert_eq!(admin_body["items"][0]["worker_id"], "scanner-worker-test");
-    assert!(admin_body["items"][0]["worker_heartbeat_at"].is_string());
+    assert!(admin_body["items"][0].get("worker_id").is_none());
+    assert!(admin_body["items"][0].get("worker_heartbeat_at").is_none());
 
     assert_project_security_lead_cannot_list_organization_scan_jobs(
         &server,

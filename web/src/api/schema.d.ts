@@ -3257,13 +3257,8 @@ export interface components {
             job: components["schemas"]["ScanJobResponse"];
             project_name: string;
             project_slug: string;
-            /** Format: date-time */
-            worker_heartbeat_at?: string | null;
-            worker_id?: string | null;
         };
         OrganizationActiveScanJobsResponse: {
-            /** Format: int64 */
-            active_worker_count: number;
             has_more: boolean;
             items: components["schemas"]["OrganizationActiveScanJobResponse"][];
             /** Format: int64 */
@@ -4061,17 +4056,17 @@ export interface components {
         ScannerWorkerPoolStatus: {
             /**
              * Format: int64
-             * @description Concurrent ScanJob slots currently leased by live scanner workers.
+             * @description Concurrent `ScanJob` slots currently leased by live scanner workers.
              */
             active_slots: number;
             /**
              * Format: int64
-             * @description Total concurrent ScanJob slots across live scanner workers in the instance.
+             * @description Total concurrent `ScanJob` slots across live scanner workers in the instance.
              */
             total_slots: number;
             /**
              * Format: int64
-             * @description Live scanner capacity not currently assigned a ScanJob.
+             * @description Live scanner capacity not currently assigned a `ScanJob`.
              */
             waiting_slots: number;
         };

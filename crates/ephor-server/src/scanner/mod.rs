@@ -748,8 +748,6 @@ pub struct OrganizationScanJobRow {
     pub job: ScanJobRow,
     pub project_slug: String,
     pub project_name: String,
-    pub worker_id: Option<String>,
-    pub worker_heartbeat_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -875,14 +873,9 @@ pub async fn list_organization_active_scan_jobs(
                 j.ref_kind, j.ref_short_name, j.requested_pillars, j.status, j.requested_by,
                 j.resolved_commit_sha, j.scan_run_id, j.cancel_requested_at, j.error_message,
                 j.started_at, j.finished_at, j.created_at, j.updated_at,
-                p.slug AS project_slug, p.name AS project_name,
-                q.locked_by AS worker_id, q.locked_at AS worker_heartbeat_at
+                p.slug AS project_slug, p.name AS project_name
          FROM scan_jobs j
          JOIN projects p ON p.id = j.project_id
-         LEFT JOIN jobs q
-           ON q.queue = 'scanner'
-          AND q.status = 'running'
-          AND q.payload->>'scan_job_id' = j.id::text
          WHERE j.organization_id = $1
            AND j.status IN ('queued', 'running')
            AND (
@@ -913,28 +906,6 @@ pub async fn list_organization_active_scan_jobs(
     let has_more = rows.len() > page_size;
     rows.truncate(page_size);
     Ok((rows, has_more))
-}
-
-/// Counts scanner workers currently holding a running `ScanJob` in an organization.
-pub async fn count_organization_active_scanner_workers(
-    pool: &PgPool,
-    organization_id: Uuid,
-) -> ApiResult<i64> {
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(DISTINCT q.locked_by)
-         FROM jobs q
-         JOIN scan_jobs j ON j.id::text = q.payload->>'scan_job_id'
-         WHERE q.queue = 'scanner'
-           AND q.status = 'running'
-           AND q.locked_by IS NOT NULL
-           AND q.locked_at IS NOT NULL
-           AND j.organization_id = $1
-           AND j.status = 'running'",
-    )
-    .bind(organization_id)
-    .fetch_one(pool)
-    .await?;
-    Ok(count)
 }
 
 /// Cancels a `Queued` or `Running` `ScanJob` scoped to `project_id`.
