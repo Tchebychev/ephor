@@ -1118,7 +1118,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Lists queued and running organization `ScanJobs` (`SecurityLead+`) visible through project RBAC. */
+        /** Lists queued and running organization `ScanJobs` for an `Admin`. */
         get: operations["list_organization_scan_jobs"];
         put?: never;
         post?: never;
@@ -3257,8 +3257,13 @@ export interface components {
             job: components["schemas"]["ScanJobResponse"];
             project_name: string;
             project_slug: string;
+            /** Format: date-time */
+            worker_heartbeat_at?: string | null;
+            worker_id?: string | null;
         };
         OrganizationActiveScanJobsResponse: {
+            /** Format: int64 */
+            active_worker_count: number;
             has_more: boolean;
             items: components["schemas"]["OrganizationActiveScanJobResponse"][];
             /** Format: int64 */
@@ -9053,7 +9058,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Active organization ScanJobs the caller may view */
+            /** @description Active organization ScanJobs and assigned scanner workers */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -9062,7 +9067,7 @@ export interface operations {
                     "application/json": components["schemas"]["OrganizationActiveScanJobsResponse"];
                 };
             };
-            /** @description Requires SecurityLead+ role in the organization or on a project */
+            /** @description Requires Admin role in the organization */
             403: {
                 headers: {
                     [name: string]: unknown;

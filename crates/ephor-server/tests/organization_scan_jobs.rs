@@ -57,6 +57,43 @@ async fn insert_queued_job(pool: &sqlx::PgPool, organization_id: Uuid, project_i
     .expect("insert queued ScanJob");
 }
 
+async fn insert_running_scanner_job(
+    pool: &sqlx::PgPool,
+    organization_id: Uuid,
+    project_id: Uuid,
+    worker_id: &str,
+) -> Uuid {
+    let scan_job_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO scan_jobs (
+            organization_id, project_id, trigger_kind, ref_kind, ref_short_name,
+            requested_pillars, status, started_at
+         )
+         VALUES (
+            $1, $2, 'manual', 'branch', 'scanner-running', ARRAY['sast'], 'running', now()
+         )
+         RETURNING id",
+    )
+    .bind(organization_id)
+    .bind(project_id)
+    .fetch_one(pool)
+    .await
+    .expect("insert running ScanJob");
+    sqlx::query(
+        "INSERT INTO jobs (
+            queue, job_type, payload, status, attempts, max_attempts, locked_at, locked_by
+         )
+         VALUES (
+            'scanner', 'execute_scan_job', $1, 'running', 1, 3, now(), $2
+         )",
+    )
+    .bind(json!({ "scan_job_id": scan_job_id }))
+    .bind(worker_id)
+    .execute(pool)
+    .await
+    .expect("insert scanner queue lease");
+    scan_job_id
+}
+
 async fn create_project_scoped_user(
     server: &TestServer,
     client: &Client,
@@ -93,8 +130,39 @@ async fn create_project_scoped_user(
     login(client, server.base_url(), fixture.email, fixture.password).await
 }
 
+async fn assert_project_security_lead_cannot_list_organization_scan_jobs(
+    server: &TestServer,
+    client: &Client,
+    organization_id: Uuid,
+    project_id: Uuid,
+) {
+    let session = create_project_scoped_user(
+        server,
+        client,
+        organization_id,
+        project_id,
+        ProjectRoleFixture {
+            email: "project-scan-lead@ephor.local",
+            password: "Project-Scan-Lead-86!",
+            display_name: "Project Scan Lead",
+            role: "security_lead",
+        },
+    )
+    .await;
+    let response = client
+        .get(format!(
+            "{}/api/v1/organizations/default/scan-jobs",
+            server.base_url()
+        ))
+        .header(COOKIE, &session.cookie)
+        .send()
+        .await
+        .expect("list organization ScanJobs as project SecurityLead");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
 #[tokio::test]
-async fn organization_scan_jobs_require_security_lead_and_filter_project_access() {
+async fn organization_scan_jobs_require_admin_and_report_active_scanner_workers() {
     let Some(server) = TestServer::spawn_with_options(TestServerOptions {
         bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
         bootstrap_admin_password: Some(ADMIN_PASSWORD.to_string()),
@@ -131,18 +199,11 @@ async fn organization_scan_jobs_require_security_lead_and_filter_project_access(
     .expect("insert project outside project-level SecurityLead scope");
     insert_queued_job(server.pool(), organization_id, visible_project_id).await;
     insert_queued_job(server.pool(), organization_id, hidden_project_id).await;
-
-    let project_lead_session = create_project_scoped_user(
-        &server,
-        &client,
+    let running_scan_job_id = insert_running_scanner_job(
+        server.pool(),
         organization_id,
         visible_project_id,
-        ProjectRoleFixture {
-            email: "project-scan-lead@ephor.local",
-            password: "Project-Scan-Lead-86!",
-            display_name: "Project Scan Lead",
-            role: "security_lead",
-        },
+        "scanner-worker-test",
     )
     .await;
 
@@ -157,22 +218,21 @@ async fn organization_scan_jobs_require_security_lead_and_filter_project_access(
     let admin_body: Value = admin_page.json().await.expect("Admin ScanJobs JSON");
     assert_eq!(admin_body["items"].as_array().map(Vec::len), Some(1));
     assert_eq!(admin_body["has_more"], true);
+    assert_eq!(admin_body["active_worker_count"], 1);
+    assert_eq!(
+        admin_body["items"][0]["job"]["id"],
+        running_scan_job_id.to_string()
+    );
+    assert_eq!(admin_body["items"][0]["worker_id"], "scanner-worker-test");
+    assert!(admin_body["items"][0]["worker_heartbeat_at"].is_string());
 
-    let lead_page = client
-        .get(format!("{url}?limit=10&offset=0"))
-        .header(COOKIE, &project_lead_session.cookie)
-        .send()
-        .await
-        .expect("list organization ScanJobs as project SecurityLead");
-    assert_eq!(lead_page.status(), StatusCode::OK);
-    let lead_body: Value = lead_page
-        .json()
-        .await
-        .expect("project SecurityLead ScanJobs JSON");
-    let items = lead_body["items"].as_array().expect("ScanJobs page items");
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0]["project_slug"], "visible-project");
-    assert_eq!(items[0]["job"]["status"], "queued");
+    assert_project_security_lead_cannot_list_organization_scan_jobs(
+        &server,
+        &client,
+        organization_id,
+        visible_project_id,
+    )
+    .await;
 
     let project_viewer_session = create_project_scoped_user(
         &server,
