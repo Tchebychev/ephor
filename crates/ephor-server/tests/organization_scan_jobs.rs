@@ -60,7 +60,7 @@ async fn insert_queued_job(pool: &sqlx::PgPool, organization_id: Uuid, project_i
     .expect("insert queued ScanJob");
 }
 
-async fn insert_running_scanner_job(
+async fn insert_leased_scanner_job(
     pool: &sqlx::PgPool,
     organization_id: Uuid,
     project_id: Uuid,
@@ -69,10 +69,10 @@ async fn insert_running_scanner_job(
     let scan_job_id: Uuid = sqlx::query_scalar(
         "INSERT INTO scan_jobs (
             organization_id, project_id, trigger_kind, ref_kind, ref_short_name,
-            requested_pillars, status, started_at
+            requested_pillars, status
          )
          VALUES (
-            $1, $2, 'manual', 'branch', 'scanner-running', ARRAY['sast'], 'running', now()
+            $1, $2, 'manual', 'branch', 'lease-before-running', ARRAY['sast'], 'queued'
          )
          RETURNING id",
     )
@@ -80,7 +80,7 @@ async fn insert_running_scanner_job(
     .bind(project_id)
     .fetch_one(pool)
     .await
-    .expect("insert running ScanJob");
+    .expect("insert queued ScanJob");
     sqlx::query(
         "INSERT INTO jobs (
             queue, job_type, payload, status, attempts, max_attempts, locked_at, locked_by
@@ -93,7 +93,7 @@ async fn insert_running_scanner_job(
     .bind(worker_id)
     .execute(pool)
     .await
-    .expect("insert scanner queue lease");
+    .expect("insert scanner queue lease before ScanJob starts");
     scan_job_id
 }
 
@@ -228,7 +228,7 @@ async fn organization_scan_jobs_require_admin_and_report_scanner_capacity() {
     .expect("insert project outside project-level SecurityLead scope");
     insert_queued_job(server.pool(), organization_id, visible_project_id).await;
     insert_queued_job(server.pool(), organization_id, hidden_project_id).await;
-    let running_scan_job_id = insert_running_scanner_job(
+    let leased_scan_job_id = insert_leased_scanner_job(
         server.pool(),
         organization_id,
         visible_project_id,
@@ -256,8 +256,9 @@ async fn organization_scan_jobs_require_admin_and_report_scanner_capacity() {
     assert_eq!(admin_body["scanner_worker_pool"]["total_slots"], 3);
     assert_eq!(
         admin_body["items"][0]["job"]["id"],
-        running_scan_job_id.to_string()
+        leased_scan_job_id.to_string()
     );
+    assert_eq!(admin_body["items"][0]["job"]["status"], "queued");
     assert!(admin_body["items"][0].get("worker_id").is_none());
     assert!(admin_body["items"][0].get("worker_heartbeat_at").is_none());
 

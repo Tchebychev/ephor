@@ -830,9 +830,6 @@ pub async fn scanner_worker_pool_status(pool: &PgPool) -> ApiResult<ScannerWorke
                  JOIN scanner_workers active_worker
                    ON active_worker.worker_id = q.locked_by
                   AND active_worker.lease_expires_at > now()
-                 JOIN scan_jobs j
-                   ON j.id::text = q.payload->>'scan_job_id'
-                  AND j.status = 'running'
                  WHERE q.queue = 'scanner'
                    AND q.status = 'running'
                    AND q.locked_at > now()
