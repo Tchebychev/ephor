@@ -465,8 +465,9 @@ fn compute_deterministic_idempotency_key(
     let pillars_csv = extract_report_pillars_csv(format, report);
     let ref_str = ref_name.unwrap_or("");
     let ci_str = ci_run_id.unwrap_or("");
+    // Keep the legacy empty scope segment so existing branch/tag uploads deduplicate.
     let composite = format!(
-        "ephor-cli-v1|{org}|{project}|{commit_sha}|{ref_str}|{}|{}|{pillars_csv}|{ci_str}",
+        "ephor-cli-v1|{org}|{project}|{commit_sha}|{ref_str}||{}|{}|{pillars_csv}|{ci_str}",
         mode.as_str(),
         format.as_query_str()
     );
@@ -851,6 +852,15 @@ mod tests {
             &r2,
         );
         assert_eq!(k1, k2);
+        let legacy_composite = format!(
+            "ephor-cli-v1|default|app|abc123|main||{}|{}|secrets|run-1",
+            UploadMode::Full.as_str(),
+            UploadFormat::EphorJson.as_query_str()
+        );
+        assert_eq!(
+            k1,
+            format!("cli-{}", sha256_hex(legacy_composite.as_bytes()))
+        );
 
         let k_sarif = compute_deterministic_idempotency_key(
             "default",

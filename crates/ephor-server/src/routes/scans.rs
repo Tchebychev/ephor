@@ -1057,8 +1057,9 @@ fn compute_natural_idempotency_key(
 ) -> String {
     let pillars_csv = extract_report_pillars_csv(format, report);
     let ci_str = ci_run_id.unwrap_or("");
+    // Keep the legacy empty scope segment so existing branch/tag scans deduplicate.
     let composite = format!(
-        "{project_id}|{commit_sha}|{ref_name}|{}|{}|{pillars_csv}|{ci_str}",
+        "{project_id}|{commit_sha}|{ref_name}||{}|{}|{pillars_csv}|{ci_str}",
         mode.as_str(),
         format.as_str()
     );
@@ -1102,4 +1103,31 @@ fn extract_report_pillars_csv(format: ScanFormat, report: &Value) -> String {
         }
     }
     pillars.into_iter().collect::<Vec<_>>().join(",")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn natural_idempotency_key_preserves_legacy_empty_pr_segment() {
+        let project_id = Uuid::nil();
+        let report = json!({ "outcomes": [{ "pillar": "sast" }] });
+        let key = compute_natural_idempotency_key(
+            project_id,
+            "abc123",
+            "refs/heads/main",
+            ScanRunMode::Full,
+            ScanFormat::EphorJson,
+            Some("run-1"),
+            &report,
+        );
+        let legacy_composite = format!(
+            "{project_id}|abc123|refs/heads/main||{}|{}|sast|run-1",
+            ScanRunMode::Full.as_str(),
+            ScanFormat::EphorJson.as_str()
+        );
+
+        assert_eq!(key, format!("auto:{}", sha256_hex(&legacy_composite)));
+    }
 }
