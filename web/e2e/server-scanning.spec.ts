@@ -20,6 +20,20 @@ async function login(page: Page, path: string, email: string, password: string) 
   await page.getByTestId("login-submit-btn").click();
 }
 
+test("PR/MR Delta scope is no longer available", async ({ page }) => {
+  await login(
+    page,
+    `/?org=${server.orgSlug}&pr=42`,
+    server.adminEmail,
+    server.adminPassword,
+  );
+
+  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await expect(page.getByTestId("scope-pr-btn")).toHaveCount(0);
+  await expect(page.getByTestId("pr-number-input")).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText("Delta PR / MR");
+});
+
 test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, cron ScanSchedule preview/CRUD & RBAC", async ({
   page,
 }) => {

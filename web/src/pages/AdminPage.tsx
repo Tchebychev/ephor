@@ -21,9 +21,6 @@ export interface AdminPageProps {
   projectRisks: Record<string, ProjectRiskSummary>;
   selectedProject: string | null;
   onSelectProject: (slug: string | null) => void;
-  scopeMode: "global" | "pr";
-  prNumber: number | null;
-  onChangeScope: (mode: "global" | "pr", prNumber: number | null) => void;
   tabId: string;
   onNavigate: (view: AppView) => void;
   theme: "dark" | "light";
@@ -40,9 +37,6 @@ export function AdminPage({
   projectRisks,
   selectedProject,
   onSelectProject,
-  scopeMode,
-  prNumber,
-  onChangeScope,
   tabId,
   onNavigate,
   theme,
@@ -77,10 +71,6 @@ export function AdminPage({
         projectRisks={projectRisks}
         selectedProject={selectedProject}
         onSelectProject={onSelectProject}
-        scopeMode={scopeMode}
-        prNumber={prNumber}
-        onChangeScope={onChangeScope}
-        qualityGate={null}
         activeView={{ kind: "admin", tabId: activeTab?.id ?? tabId }}
         onNavigate={onNavigate}
         theme={theme}
@@ -139,7 +129,6 @@ export function AdminPage({
             projectRisks={projectRisks}
             onJumpToProject={(slug) => {
               onSelectProject(slug);
-              onChangeScope("global", null);
               onNavigate({ kind: "workbench" });
             }}
             onOpenProjectsDirectory={() => onNavigate({ kind: "projects" })}

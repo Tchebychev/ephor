@@ -33,9 +33,6 @@ export interface WorkbenchPageProps {
   projectRisks: Record<string, ProjectRiskSummary>;
   selectedProject: string | null;
   onSelectProject: (slug: string | null) => void;
-  scopeMode: "global" | "pr";
-  prNumber: number | null;
-  onChangeScope: (mode: "global" | "pr", prNumber: number | null) => void;
   gitRef: string | null;
   onSelectGitRef: (ref: string) => void;
   onResolveGitRef: (ref: string) => void;
@@ -95,9 +92,6 @@ export function WorkbenchPage({
   projectRisks,
   selectedProject,
   onSelectProject,
-  scopeMode,
-  prNumber,
-  onChangeScope,
   gitRef,
   onSelectGitRef,
   onResolveGitRef,
@@ -125,7 +119,7 @@ export function WorkbenchPage({
   const selectedRowRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
 
-  const projectForRefs = scopeMode === "global" ? selectedProject : null;
+  const projectForRefs = selectedProject;
   const referenceProject = projectForRefs
     ? projects.find((project) => project.slug === projectForRefs) ?? null
     : null;
@@ -181,8 +175,6 @@ export function WorkbenchPage({
       selectedOrg.slug,
       selectedProject,
       scopedRef,
-      scopeMode,
-      prNumber,
       pillar,
       severity,
       bucket,
@@ -192,7 +184,6 @@ export function WorkbenchPage({
       api.listOrgAlerts(selectedOrg.slug, {
         project: selectedProject,
         ref: scopedRef,
-        pr_number: scopeMode === "pr" ? prNumber : null,
         pillar: pillar === "all" ? null : pillar,
         severity: severity === "all" ? null : severity,
         bucket,
@@ -211,11 +202,11 @@ export function WorkbenchPage({
   // Preserve deep-linked `?alert=<id>` (switching to `all` bucket if it is triaged/suppressed/fixed)
   // and keep an open inspector anchored on a visible row during normal filtering.
   const showDependencies =
-    projectView === "dependencies" && selectedProject !== null && scopeMode === "global";
+    projectView === "dependencies" && selectedProject !== null;
   const showServerScans =
-    projectView === "server-scans" && selectedProject !== null && scopeMode === "global";
+    projectView === "server-scans" && selectedProject !== null;
   const showGitReferences =
-    projectView === "git-references" && selectedProject !== null && scopeMode === "global";
+    projectView === "git-references" && selectedProject !== null;
   const showAlertInspector = Boolean(selectedAlertId) && !showDependencies;
   useEffect(() => {
     if (showDependencies && selectedAlertId !== null) onSelectAlert(null);
@@ -277,19 +268,11 @@ export function WorkbenchPage({
     ? projects.find((p) => p.slug === selectedProject)
     : null;
 
-  const pageTitle =
-    scopeMode === "pr" && prNumber
-      ? `Delta PR #${prNumber}`
-      : activeProjectObj
-        ? activeProjectObj.name
-        : "Toutes les alertes";
+  const pageTitle = activeProjectObj ? activeProjectObj.name : "Toutes les alertes";
 
-  const scopeSubtitle =
-    scopeMode === "pr" && prNumber
-      ? `${activeProjectObj ? `${activeProjectObj.name} · ` : ""}Comparaison avec la branche cible`
-      : activeProjectObj
-        ? activeProjectObj.subpath
-        : `${projects.length} projet(s) · SAST, SCA & Secrets`;
+  const scopeSubtitle = activeProjectObj
+    ? activeProjectObj.subpath
+    : `${projects.length} projet(s) · SAST, SCA & Secrets`;
 
   return (
     <div
@@ -306,10 +289,6 @@ export function WorkbenchPage({
         projectRisks={projectRisks}
         selectedProject={selectedProject}
         onSelectProject={onSelectProject}
-        scopeMode={scopeMode}
-        prNumber={prNumber}
-        onChangeScope={onChangeScope}
-        qualityGate={qualityGate}
         activeView={activeView}
         onNavigate={onNavigate}
         theme={theme}
@@ -343,7 +322,7 @@ export function WorkbenchPage({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-            {activeProjectObj && scopeMode !== "pr" && (
+            {activeProjectObj && (
               <button
                 type="button"
                 className="cc-btn"
@@ -381,7 +360,6 @@ export function WorkbenchPage({
             projectRisks={projectRisks}
             onJumpToProject={(slug) => {
               onSelectProject(slug);
-              onChangeScope("global", null);
               onNavigate({ kind: "workbench" });
             }}
             onOpenProjectsDirectory={() => onNavigate({ kind: "projects" })}
@@ -394,7 +372,6 @@ export function WorkbenchPage({
           >
             <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
               Security Gate
-              {qualityGate?.pr_number ? ` PR #${qualityGate.pr_number}` : ""}
               {qualityGate
                 ? ` · ${qualityGate.gate_name ?? `≥ ${qualityGate.min_severity.toUpperCase()}`}`
                 : ""} :
@@ -421,10 +398,10 @@ export function WorkbenchPage({
 
         <div
           className={`cc-project-content ${
-            activeProjectObj && scopeMode === "global" ? "cc-project-content-with-nav" : ""
+            activeProjectObj ? "cc-project-content-with-nav" : ""
           }`}
         >
-          {activeProjectObj && scopeMode === "global" && (
+          {activeProjectObj && (
             <ProjectViewNavigation
               current={projectView}
               openAlerts={bucketCounts.open}
@@ -677,7 +654,7 @@ export function WorkbenchPage({
                     selectedRowRef={selectedRowRef}
                     onSelectAlert={onSelectAlert}
                     isLoading={alertsQuery.isLoading || awaitingRef}
-                    showGitRef={scopedRef === null && scopeMode !== "pr"}
+                    showGitRef={scopedRef === null}
                   />
                 ) : null}
               </>

@@ -104,19 +104,6 @@ export function AlertsTable({
                 {a.project_slug}
               </span>
               {reference && <span className="cc-alert-project-ref" title={reference}>{reference}</span>}
-              {a.pr_number ? (
-                <span
-                  className="cc-badge"
-                  style={{
-                    fontSize: 10,
-                    background: "var(--pil-sca-bg)",
-                    color: "var(--pil-sca-fg)",
-                    borderColor: "var(--pil-sca-bd)",
-                  }}
-                >
-                  PR #{a.pr_number}
-                </span>
-              ) : null}
             </div>
           );
         },

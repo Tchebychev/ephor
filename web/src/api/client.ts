@@ -213,7 +213,6 @@ export interface AlertQueryParams {
   project?: string | null;
   branch?: string | null;
   ref?: string | null;
-  pr_number?: number | null;
   pillar?: AlertPillar | null;
   severity?: QualityGateSeverity | null;
   bucket?: AlertBucketFilter;
@@ -571,7 +570,6 @@ export const api = {
       project: params.project ?? undefined,
       branch: params.branch ?? undefined,
       ref: params.ref ?? undefined,
-      pr_number: params.pr_number ?? undefined,
       pillar: params.pillar ?? undefined,
       severity: params.severity ?? undefined,
       bucket: params.bucket ?? "all",
