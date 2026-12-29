@@ -93,8 +93,6 @@ pub enum UploadError {
         "could not detect Git commit SHA: run inside a Git repository, set `GITHUB_SHA`/`CI_COMMIT_SHA`, or pass `--commit <SHA>`"
     )]
     MissingCommitSha,
-    #[error("invalid PR/MR number: {0}")]
-    InvalidPrNumber(String),
     #[error(
         "missing authentication token: pass `--token <TOKEN>`, set `EPHOR_API_TOKEN`, or run in GitHub Actions / GitLab CI with OIDC configured"
     )]
@@ -133,8 +131,6 @@ pub struct ResolvedServerSettings {
 pub struct GitCiContext {
     pub commit_sha: String,
     pub ref_name: Option<String>,
-    pub pr_number: Option<u32>,
-    pub pr_base_branch: Option<String>,
     pub ci_run_id: Option<String>,
     pub idempotency_key: String,
 }
@@ -194,7 +190,7 @@ pub fn upload_report_bytes(
     raw_json_bytes: &[u8],
     explicit_format: Option<UploadFormat>,
     mode: UploadMode,
-    diff_base_ref: Option<&str>,
+    _diff_base_ref: Option<&str>,
     cli: &ServerUploadArgs,
     server_cfg: &ServerConfig,
     config_dir: Option<&Path>,
@@ -208,7 +204,6 @@ pub fn upload_report_bytes(
         &settings,
         mode,
         format,
-        diff_base_ref,
         &parsed_report,
         git_dirs,
         &env_lookup,
@@ -353,7 +348,6 @@ fn resolve_git_ci_context(
     settings: &ResolvedServerSettings,
     mode: UploadMode,
     format: UploadFormat,
-    diff_base_ref: Option<&str>,
     parsed_report: &Value,
     git_dirs: &[&Path],
     env_fn: &impl Fn(&str) -> Option<String>,
@@ -363,25 +357,6 @@ fn resolve_git_ci_context(
         .or_else(|| non_empty_owned(env_fn("GITHUB_SHA")))
         .or_else(|| non_empty_owned(env_fn("CI_COMMIT_SHA")))
         .ok_or(UploadError::MissingCommitSha)?;
-
-    let pr_number = resolve_pr_number(cli.pr_number, env_fn)?;
-
-    let pr_base_branch = non_empty_str(cli.pr_base_branch.as_deref())
-        .or_else(|| {
-            if pr_number.is_some() {
-                non_empty_owned(env_fn("GITHUB_BASE_REF"))
-                    .or_else(|| non_empty_owned(env_fn("CI_MERGE_REQUEST_TARGET_BRANCH_NAME")))
-                    .or_else(|| {
-                        diff_base_ref
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(|base| base.strip_prefix("origin/").unwrap_or(base).to_string())
-                    })
-            } else {
-                None
-            }
-        })
-        .map(|s| normalize_branch_ref(&s));
 
     let ref_name = non_empty_str(cli.git_ref.as_deref())
         .or_else(|| non_empty_owned(env_fn("GITHUB_HEAD_REF")))
@@ -421,7 +396,6 @@ fn resolve_git_ci_context(
             &settings.project,
             &commit_sha,
             ref_name.as_deref(),
-            pr_number,
             mode,
             format,
             ci_run_id.as_deref(),
@@ -432,52 +406,9 @@ fn resolve_git_ci_context(
     Ok(GitCiContext {
         commit_sha,
         ref_name,
-        pr_number,
-        pr_base_branch,
         ci_run_id,
         idempotency_key,
     })
-}
-
-fn resolve_pr_number(
-    explicit: Option<u32>,
-    env_fn: &impl Fn(&str) -> Option<String>,
-) -> Result<Option<u32>, UploadError> {
-    if let Some(n) = explicit {
-        if n == 0 {
-            return Err(UploadError::InvalidPrNumber(
-                "--pr-number must be a positive integer".to_string(),
-            ));
-        }
-        return Ok(Some(n));
-    }
-
-    if let Some(gh_ref) = non_empty_owned(env_fn("GITHUB_REF")) {
-        if let Some(n) = parse_github_pr_ref(&gh_ref) {
-            return Ok(Some(n));
-        }
-    }
-
-    if let Some(mr_iid) = non_empty_owned(env_fn("CI_MERGE_REQUEST_IID")) {
-        let parsed = mr_iid
-            .parse::<u32>()
-            .ok()
-            .filter(|n| *n > 0)
-            .ok_or_else(|| {
-                UploadError::InvalidPrNumber(format!(
-                    "CI_MERGE_REQUEST_IID='{mr_iid}' is not a positive integer"
-                ))
-            })?;
-        return Ok(Some(parsed));
-    }
-
-    Ok(None)
-}
-
-fn parse_github_pr_ref(gh_ref: &str) -> Option<u32> {
-    let rest = gh_ref.trim().strip_prefix("refs/pull/")?;
-    let num_part = rest.split('/').next()?;
-    num_part.parse::<u32>().ok().filter(|n| *n > 0)
 }
 
 fn normalize_branch_ref(raw: &str) -> String {
@@ -526,7 +457,6 @@ fn compute_deterministic_idempotency_key(
     project: &str,
     commit_sha: &str,
     ref_name: Option<&str>,
-    pr_number: Option<u32>,
     mode: UploadMode,
     format: UploadFormat,
     ci_run_id: Option<&str>,
@@ -534,10 +464,9 @@ fn compute_deterministic_idempotency_key(
 ) -> String {
     let pillars_csv = extract_report_pillars_csv(format, report);
     let ref_str = ref_name.unwrap_or("");
-    let pr_str = pr_number.map_or_else(String::new, |n| n.to_string());
     let ci_str = ci_run_id.unwrap_or("");
     let composite = format!(
-        "ephor-cli-v1|{org}|{project}|{commit_sha}|{ref_str}|{pr_str}|{}|{}|{pillars_csv}|{ci_str}",
+        "ephor-cli-v1|{org}|{project}|{commit_sha}|{ref_str}|{}|{}|{pillars_csv}|{ci_str}",
         mode.as_str(),
         format.as_query_str()
     );
@@ -751,12 +680,6 @@ fn post_gzipped_report(
     if let Some(ref_name) = &ctx.ref_name {
         req = req.set("X-Ephor-Ref", ref_name);
     }
-    if let Some(pr_number) = ctx.pr_number {
-        req = req.set("X-Ephor-Pr-Number", &pr_number.to_string());
-    }
-    if let Some(base_branch) = &ctx.pr_base_branch {
-        req = req.set("X-Ephor-Pr-Base-Branch", base_branch);
-    }
     if let Some(ci_run_id) = &ctx.ci_run_id {
         req = req.set("X-Ephor-Ci-Run-Id", ci_run_id);
     }
@@ -885,7 +808,7 @@ mod tests {
     }
 
     #[test]
-    fn validates_org_project_ref_and_github_pr_ref() {
+    fn validates_org_project_ref() {
         assert_eq!(
             parse_project_ref("acme/payments").expect("valid"),
             ("acme".to_string(), "payments".to_string())
@@ -894,11 +817,6 @@ mod tests {
         assert!(parse_project_ref("a/b/c").is_err());
         assert!(parse_project_ref("../escape").is_err());
         assert!(parse_project_ref("/missing-org").is_err());
-
-        assert_eq!(parse_github_pr_ref("refs/pull/42/merge"), Some(42));
-        assert_eq!(parse_github_pr_ref("refs/pull/108/head"), Some(108));
-        assert_eq!(parse_github_pr_ref("refs/heads/main"), None);
-        assert_eq!(parse_github_pr_ref("refs/pull/0/merge"), None);
     }
 
     #[test]
@@ -917,7 +835,6 @@ mod tests {
             "app",
             "abc123",
             Some("main"),
-            None,
             UploadMode::Full,
             UploadFormat::EphorJson,
             Some("run-1"),
@@ -928,7 +845,6 @@ mod tests {
             "app",
             "abc123",
             Some("main"),
-            None,
             UploadMode::Full,
             UploadFormat::EphorJson,
             Some("run-1"),
@@ -941,7 +857,6 @@ mod tests {
             "app",
             "abc123",
             Some("main"),
-            None,
             UploadMode::Full,
             UploadFormat::Sarif,
             Some("run-1"),
@@ -969,7 +884,6 @@ mod tests {
                 &settings,
                 UploadMode::Full,
                 UploadFormat::EphorJson,
-                None,
                 &report,
                 &[],
                 &|key| {
@@ -1025,7 +939,7 @@ mod tests {
     }
 
     #[test]
-    fn gitlab_ci_run_id_prefers_pipeline_id_over_job_id_and_non_pr_ignores_base_ref() {
+    fn gitlab_ci_run_id_prefers_pipeline_id_over_job_id_and_uses_source_branch_ref() {
         let settings = ResolvedServerSettings {
             server_url: Url::parse("https://ephor.example.com").expect("url"),
             org: "acme".to_string(),
@@ -1041,24 +955,19 @@ mod tests {
             &settings,
             UploadMode::Full,
             UploadFormat::EphorJson,
-            None,
             &report,
             &[],
             &|k| match k {
                 "CI_COMMIT_SHA" => Some("deadbeef".to_string()),
-                "CI_COMMIT_REF_NAME" => Some("feat/gitlab".to_string()),
+                "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" => Some("feat/gitlab".to_string()),
                 "CI_PIPELINE_ID" => Some("88888".to_string()),
                 "CI_JOB_ID" => Some("55555".to_string()),
-                "CI_MERGE_REQUEST_TARGET_BRANCH_NAME" => Some("main".to_string()),
                 _ => None,
             },
         )
         .expect("resolve gitlab ctx");
         assert_eq!(ctx.ci_run_id.as_deref(), Some("88888"));
-        assert_eq!(
-            ctx.pr_base_branch, None,
-            "non-PR context must not inherit CI target branch as pr_base_branch"
-        );
+        assert_eq!(ctx.ref_name.as_deref(), Some("feat/gitlab"));
 
         // Fallback to CI_JOB_ID when CI_PIPELINE_ID is absent.
         let ctx_job = resolve_git_ci_context(
@@ -1066,7 +975,6 @@ mod tests {
             &settings,
             UploadMode::Full,
             UploadFormat::EphorJson,
-            None,
             &report,
             &[],
             &|k| match k {

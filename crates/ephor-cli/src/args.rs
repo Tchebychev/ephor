@@ -108,14 +108,6 @@ pub struct ServerUploadArgs {
     #[arg(long = "ref", value_name = "REF")]
     pub git_ref: Option<String>,
 
-    /// Pull Request / Merge Request number for PR-delta evaluation.
-    #[arg(long, value_name = "N")]
-    pub pr_number: Option<u32>,
-
-    /// Target base branch for PR/MR delta comparison.
-    #[arg(long, value_name = "REF")]
-    pub pr_base_branch: Option<String>,
-
     /// Explicit idempotency key override (deterministic key computed automatically if omitted).
     #[arg(long, value_name = "KEY")]
     pub idempotency_key: Option<String>,
@@ -130,8 +122,6 @@ impl fmt::Debug for ServerUploadArgs {
             .field("ca_cert", &self.ca_cert)
             .field("commit", &self.commit)
             .field("git_ref", &self.git_ref)
-            .field("pr_number", &self.pr_number)
-            .field("pr_base_branch", &self.pr_base_branch)
             .field("idempotency_key", &self.idempotency_key)
             .finish()
     }
