@@ -667,7 +667,7 @@ async fn gitlab_commit_status_409_retry_and_idempotent_sanitized_mr_note_e2e() {
         .header("X-CSRF-Token", &csrf)
         .json(&json!({
             "display_name": "GitLab Stub Primary",
-            "base_url": gitlab_url,
+            "base_url": gitlab_url.clone(),
             "auth_kind": "service_account",
             "access_token": bot_token,
             "oidc_audience": "https://ephor.test.local",
@@ -703,6 +703,27 @@ async fn gitlab_commit_status_409_retry_and_idempotent_sanitized_mr_note_e2e() {
             .unwrap(),
     )
     .unwrap();
+
+    let links_response = http
+        .get(format!(
+            "{}/api/v1/organizations/default/integrations/gitlab/{conn_id}/links",
+            server.base_url()
+        ))
+        .header("Cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(links_response.status(), StatusCode::OK);
+    let links: Value = links_response.json().await.unwrap();
+    assert_eq!(links.as_array().map(Vec::len), Some(1));
+    assert_eq!(links[0]["project_id"], project_id.to_string());
+    assert_eq!(links[0]["project_name"], "Billing API");
+    assert_eq!(links[0]["project_slug"], "billing-api");
+    assert_eq!(links[0]["path_with_namespace"], "platform/billing-api");
+    assert_eq!(
+        links[0]["web_url"],
+        format!("{}/platform/billing-api", gitlab_url.trim_end_matches('/'))
+    );
 
     let inventory_resp = http
         .get(format!(

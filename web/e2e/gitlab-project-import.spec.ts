@@ -18,7 +18,6 @@ async function loginToGitLabAdmin(page: Page) {
   await page.getByTestId("login-password-input").fill(server.adminPassword);
   await page.getByTestId("login-submit-btn").click();
   await expect(page.getByTestId("admin-page")).toBeVisible();
-  await page.getByTestId("scm-source-mode-private-gitlab").click();
 }
 
 test("GitLab import opens one modal per connection and bulk-selects all paginated projects", async ({
@@ -75,6 +74,9 @@ test("GitLab import opens one modal per connection and bulk-selects all paginate
   let importedProjectIds: number[] = [];
 
   await page.route(apiBase, (route) => route.fulfill({ json: connections }));
+  await page.route(/\/integrations\/gitlab\/[^/]+\/links$/, (route) =>
+    route.fulfill({ json: [] }),
+  );
   await page.route(
     `${server.baseUrl}/api/v1/organizations/${server.orgSlug}/integrations/health`,
     (route) =>
@@ -147,10 +149,10 @@ test("GitLab import opens one modal per connection and bulk-selects all paginate
   const firstSelector = page.getByTestId(`gitlab-conn-select-${firstConnectionId}`);
   const secondSelector = page.getByTestId(`gitlab-conn-select-${secondConnectionId}`);
   await expect(page.getByTestId("gitlab-guided-import-card")).toHaveCount(0);
-  await expect(firstSelector).toHaveAttribute("aria-pressed", "true");
+  await expect(firstSelector).toHaveAttribute("aria-current", "true");
   await expect(firstSelector).toContainText("En attente");
   await expect(secondSelector).toContainText("Saine");
-  await expect(secondSelector).toHaveAttribute("aria-pressed", "false");
+  await expect(secondSelector).not.toHaveAttribute("aria-current", "true");
 
   await secondSelector.click();
   await expect(page.getByTestId(`gitlab-conn-${secondConnectionId}`)).toBeVisible();
@@ -168,8 +170,8 @@ test("GitLab import opens one modal per connection and bulk-selects all paginate
     "En attente",
   );
   await expect(secondSelector).toContainText("Saine");
-  await expect(firstSelector).toHaveAttribute("aria-pressed", "true");
-  await expect(secondSelector).toHaveAttribute("aria-pressed", "false");
+  await expect(firstSelector).toHaveAttribute("aria-current", "true");
+  await expect(secondSelector).not.toHaveAttribute("aria-current", "true");
   await expect(modal.locator("tbody tr")).toHaveCount(1000, { timeout: 30_000 });
 
   const selectAll = modal.getByTestId("gitlab-modal-select-all");

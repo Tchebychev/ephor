@@ -171,6 +171,29 @@ pub struct GitLabConnectionResponse {
     pub updated_at: DateTime<Utc>,
 }
 
+/// API representation of a GitLab project linked to an Ephor project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct GitLabProjectLinkResponse {
+    /// Linked Ephor project identifier.
+    pub project_id: Uuid,
+    /// Linked Ephor project display name.
+    pub project_name: String,
+    /// Linked Ephor project slug.
+    pub project_slug: String,
+    /// Ephor project's default tracked branch.
+    pub default_branch: String,
+    /// Immutable GitLab project ID.
+    pub gitlab_project_id: i64,
+    /// Current GitLab namespace and project path.
+    pub path_with_namespace: String,
+    /// Browser URL of the linked repository on its configured GitLab instance.
+    pub web_url: String,
+    /// Optional per-project override; `null` inherits the connection default.
+    pub mr_note_enabled: Option<bool>,
+    /// Effective MR note setting after applying the connection default.
+    pub effective_mr_note_enabled: bool,
+}
+
 /// Request payload for `POST /api/v1/organizations/{org}/integrations/gitlab`.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Deserialize, ToSchema)]

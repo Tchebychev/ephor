@@ -1,6 +1,6 @@
 # ADR 0014: Public GitHub and GitLab Repositories Available by Default
 
-- **Status**: Accepted
+- **Status**: Superseded in part by ADR 0015
 - **Date**: 2026-12-27
 
 ## Context

@@ -82,7 +82,6 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   //    and mock remote repo browse so guided import UI shows the initial-scan checkbox.
   await login(page, "/admin/github", server.adminEmail, server.adminPassword);
   await expect(page.getByTestId("admin-page")).toBeVisible();
-  await page.getByTestId("scm-source-mode-private-github").click();
 
   const { privateKey } = generateKeyPairSync("rsa", {
     modulusLength: 2048,
@@ -142,7 +141,6 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
 
   await page.reload();
   await expect(page.getByTestId("admin-page")).toBeVisible();
-  await page.getByTestId("scm-source-mode-private-github").click();
   await expect(page.getByTestId(`gh-server-scan-badge-${inst.id}`)).toContainText(
     "Analyse serveur active",
   );

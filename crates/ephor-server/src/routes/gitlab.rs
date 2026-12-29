@@ -26,8 +26,9 @@ use crate::integrations::gitlab::client::{
 };
 use crate::integrations::gitlab::models::{
     CreateGitLabConnectionRequest, GitLabAuthKind, GitLabBrowseProject, GitLabConnectionResponse,
-    GitLabConnectionRow, GitLabWebhookAckResponse, ImportGitLabProjectsRequest,
-    ImportGitLabProjectsResponse, ImportedGitLabProjectResponse, UpdateGitLabConnectionRequest,
+    GitLabConnectionRow, GitLabProjectLinkResponse, GitLabWebhookAckResponse,
+    ImportGitLabProjectsRequest, ImportGitLabProjectsResponse, ImportedGitLabProjectResponse,
+    UpdateGitLabConnectionRequest,
 };
 use crate::integrations::gitlab::oidc::validate_jwks_json;
 use crate::integrations::gitlab::webhook::verify_gitlab_webhook;
@@ -39,6 +40,7 @@ use crate::routes::projects::{hydrate_project, ProjectRow};
 use crate::routes::ConnectionTestResponse;
 use crate::scanner::enqueue_post_import_scans;
 use crate::state::AppState;
+use url::Url;
 
 /// Maximum incoming GitLab webhook payload size (5 MiB).
 const MAX_WEBHOOK_BODY_BYTES: usize = 5 * 1024 * 1024;
@@ -102,6 +104,118 @@ pub async fn list_gitlab_connections(
     }
 
     Ok(Json(out))
+}
+
+#[derive(sqlx::FromRow)]
+struct GitLabProjectLinkRow {
+    project_id: Uuid,
+    project_name: String,
+    project_slug: String,
+    default_branch: String,
+    gitlab_project_id: i64,
+    path_with_namespace: String,
+    mr_note_enabled: Option<bool>,
+}
+
+/// Lists linked Ephor projects for one GitLab connection (`Admin` or `SecurityLead`).
+#[utoipa::path(
+    get,
+    path = "/api/v1/organizations/{org}/integrations/gitlab/{id}/links",
+    tag = "gitlab",
+    params(
+        ("org" = String, Path, description = "Organization slug or UUID"),
+        ("id" = Uuid, Path, description = "GitLab connection UUID"),
+    ),
+    responses(
+        (status = 200, description = "Ephor projects linked to this GitLab connection", body = [GitLabProjectLinkResponse]),
+        (status = 403, description = "Admin or SecurityLead role required", body = ApiErrorBody),
+        (status = 404, description = "Organization or connection not found", body = ApiErrorBody),
+    )
+)]
+pub async fn list_gitlab_project_links(
+    State(state): State<AppState>,
+    SessionUser(session): SessionUser,
+    Path((org_ref, connection_id)): Path<(String, Uuid)>,
+) -> ApiResult<Json<Vec<GitLabProjectLinkResponse>>> {
+    let organization = db::find_organization(&state.pool, &org_ref).await?;
+    require_org_role(
+        &state.pool,
+        session.user.id,
+        organization.id,
+        RbacRole::SecurityLead,
+    )
+    .await?;
+    let connection = find_connection(&state.pool, organization.id, connection_id).await?;
+
+    let rows: Vec<GitLabProjectLinkRow> = sqlx::query_as(
+        "SELECT p.id, p.name, p.slug, p.default_branch,
+                l.gitlab_project_id, l.path_with_namespace, l.mr_note_enabled
+         FROM gitlab_project_links l
+         JOIN projects p ON p.id = l.project_id
+         WHERE l.connection_id = $1 AND p.organization_id = $2
+         ORDER BY p.name ASC, p.slug ASC",
+    )
+    .bind(connection.id)
+    .bind(organization.id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let links = rows
+        .into_iter()
+        .map(|row| {
+            Ok(GitLabProjectLinkResponse {
+                project_id: row.project_id,
+                project_name: row.project_name,
+                project_slug: row.project_slug,
+                default_branch: row.default_branch,
+                gitlab_project_id: row.gitlab_project_id,
+                web_url: gitlab_project_web_url(&connection.base_url, &row.path_with_namespace)?,
+                path_with_namespace: row.path_with_namespace,
+                effective_mr_note_enabled: row
+                    .mr_note_enabled
+                    .unwrap_or(connection.mr_note_enabled_default),
+                mr_note_enabled: row.mr_note_enabled,
+            })
+        })
+        .collect::<ApiResult<Vec<_>>>()?;
+
+    Ok(Json(links))
+}
+
+fn gitlab_project_web_url(base_url: &str, path_with_namespace: &str) -> ApiResult<String> {
+    let mut url = Url::parse(base_url).map_err(ApiError::internal)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(ApiError::internal(
+            "GitLab connection has an invalid repository browser URL",
+        ));
+    }
+
+    let path_segments: Vec<_> = path_with_namespace.split('/').collect();
+    if path_segments.is_empty()
+        || path_segments
+            .iter()
+            .any(|segment| segment.is_empty() || *segment == "." || *segment == "..")
+    {
+        return Err(ApiError::internal(
+            "GitLab linked project has an invalid namespace path",
+        ));
+    }
+
+    {
+        let mut segments = url.path_segments_mut().map_err(|()| {
+            ApiError::internal("GitLab connection URL cannot contain path segments")
+        })?;
+        segments.pop_if_empty();
+        for segment in path_segments {
+            segments.push(segment);
+        }
+    }
+
+    Ok(url.to_string().trim_end_matches('/').to_string())
 }
 
 /// Creates a GitLab (`gitlab.com` or Self-Managed CE/EE) integration connection (`Admin` only).
@@ -1411,5 +1525,29 @@ fn map_gitlab_client_error(err: GitLabClientError) -> ApiError {
             ))
         }
         other => ApiError::bad_request(format!("GitLab API request failed: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gitlab_project_web_url;
+
+    #[test]
+    fn gitlab_project_web_url_preserves_self_managed_base_path() {
+        assert_eq!(
+            gitlab_project_web_url(
+                "https://gitlab.example.test/gitlab/",
+                "platform/billing-api",
+            )
+            .expect("build GitLab repository browser URL"),
+            "https://gitlab.example.test/gitlab/platform/billing-api"
+        );
+    }
+
+    #[test]
+    fn gitlab_project_web_url_rejects_invalid_repository_path_segments() {
+        assert!(
+            gitlab_project_web_url("https://gitlab.example.test", "platform/../admin").is_err()
+        );
     }
 }

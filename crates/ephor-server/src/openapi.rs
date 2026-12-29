@@ -130,6 +130,7 @@ use utoipa::OpenApi;
         crate::routes::gitlab::delete_gitlab_connection,
         crate::routes::gitlab::test_gitlab_connection,
         crate::routes::gitlab::browse_gitlab_projects,
+        crate::routes::gitlab::list_gitlab_project_links,
         crate::routes::gitlab::import_gitlab_projects,
         crate::routes::gitlab::receive_gitlab_webhook,
         crate::routes::public_scm::get_public_scm_settings,

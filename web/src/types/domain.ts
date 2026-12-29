@@ -59,6 +59,7 @@ export type ImportGitHubRepositoriesResponse =
 export type GitLabAuthKind = components["schemas"]["GitLabAuthKind"];
 export type GitLabBrowseProject = components["schemas"]["GitLabBrowseProject"];
 export type GitLabConnectionResponse = components["schemas"]["GitLabConnectionResponse"];
+export type GitLabProjectLinkResponse = components["schemas"]["GitLabProjectLinkResponse"];
 export type CreateGitLabConnectionRequest = components["schemas"]["CreateGitLabConnectionRequest"];
 export type UpdateGitLabConnectionRequest = components["schemas"]["UpdateGitLabConnectionRequest"];
 export type ImportGitLabProjectItem = components["schemas"]["ImportGitLabProjectItem"];

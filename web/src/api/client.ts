@@ -33,6 +33,7 @@ import type {
   GitHubProjectLinkResponse,
   GitLabBrowseProject,
   GitLabConnectionResponse,
+  GitLabProjectLinkResponse,
   ImportGitHubRepositoriesRequest,
   ImportGitHubRepositoriesResponse,
   ImportGitLabProjectsRequest,
@@ -868,6 +869,15 @@ export const api = {
     });
     return apiRequest<GitLabBrowseProject[]>(
       `/api/v1/organizations/${encodeURIComponent(org)}/integrations/gitlab/${encodeURIComponent(connectionId)}/projects${query}`,
+    );
+  },
+
+  listGitLabConnectionLinks(
+    org: string,
+    connectionId: string,
+  ): Promise<GitLabProjectLinkResponse[]> {
+    return apiRequest<GitLabProjectLinkResponse[]>(
+      `/api/v1/organizations/${encodeURIComponent(org)}/integrations/gitlab/${encodeURIComponent(connectionId)}/links`,
     );
   },
 

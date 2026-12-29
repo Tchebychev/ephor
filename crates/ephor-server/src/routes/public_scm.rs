@@ -21,7 +21,7 @@ use crate::integrations::git_smart_http::{
 use crate::integrations::public_scm::{
     assemble_public_repository_probe, parse_public_repository_url, PublicRepositoryMetadata,
     PublicRepositoryProbe, PublicRepositoryUrl, PublicRepositoryUrlError, PublicScmApiClient,
-    PublicScmApiError, PublicScmApiJsonResponse, PublicScmProvider, DEFAULT_MAX_ACTIVE_SCAN_JOBS,
+    PublicScmApiError, PublicScmApiJsonResponse, PublicScmProvider,
     SECRET_PURPOSE_PUBLIC_SCM_GITHUB_TOKEN, SECRET_PURPOSE_PUBLIC_SCM_GITLAB_TOKEN,
 };
 use crate::integrations::rate_limit::{
@@ -52,10 +52,6 @@ pub struct PublicScmSettingsResponse {
     pub has_github_token: bool,
     /// Whether an encrypted GitLab personal access token is configured.
     pub has_gitlab_token: bool,
-    /// Per-organization reference inventory cache duration, in seconds.
-    pub inventory_cache_ttl_secs: i32,
-    /// Maximum concurrent public `ScanJobs` for this organization; zero means unlimited.
-    pub max_active_scan_jobs: i16,
     /// Provider quota/cooldown status for the scopes active in this organization.
     #[serde(default)]
     pub rate_limits: Vec<PublicScmQuotaStatus>,
@@ -107,12 +103,6 @@ pub struct UpdatePublicScmSettingsRequest {
     /// Remove the configured GitLab token.
     #[serde(default)]
     pub clear_gitlab_token: bool,
-    /// Reference inventory cache duration (`60..=86400` seconds).
-    #[serde(default)]
-    pub inventory_cache_ttl_secs: Option<i32>,
-    /// Concurrent public `ScanJob` limit (`0..=4`, where zero means unlimited).
-    #[serde(default)]
-    pub max_active_scan_jobs: Option<i16>,
 }
 
 /// Public repository identity and references returned by a probe.
@@ -177,14 +167,12 @@ pub struct ImportPublicRepositoryResponse {
     pub scan_job_ids: Vec<Uuid>,
 }
 
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Debug, Clone, Default, sqlx::FromRow)]
 struct PublicScmSettingsRow {
-    github_token_secret_id: Option<Uuid>,
-    github_token_owner_id: Option<i64>,
-    gitlab_token_secret_id: Option<Uuid>,
-    gitlab_token_owner_id: Option<i64>,
-    inventory_cache_ttl_secs: i32,
-    max_active_scan_jobs: i16,
+    github_token_secret: Option<Uuid>,
+    github_token_owner: Option<i64>,
+    gitlab_token_secret: Option<Uuid>,
+    gitlab_token_owner: Option<i64>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -205,26 +193,11 @@ struct PublicRepositoryProbeCacheRow {
     stale_until: DateTime<Utc>,
 }
 
-impl Default for PublicScmSettingsRow {
-    fn default() -> Self {
-        Self {
-            github_token_secret_id: None,
-            github_token_owner_id: None,
-            gitlab_token_secret_id: None,
-            gitlab_token_owner_id: None,
-            inventory_cache_ttl_secs: DEFAULT_INVENTORY_CACHE_TTL_SECS,
-            max_active_scan_jobs: DEFAULT_MAX_ACTIVE_SCAN_JOBS,
-        }
-    }
-}
-
 impl From<&PublicScmSettingsRow> for PublicScmSettingsResponse {
     fn from(settings: &PublicScmSettingsRow) -> Self {
         Self {
-            has_github_token: settings.github_token_secret_id.is_some(),
-            has_gitlab_token: settings.gitlab_token_secret_id.is_some(),
-            inventory_cache_ttl_secs: settings.inventory_cache_ttl_secs,
-            max_active_scan_jobs: settings.max_active_scan_jobs,
+            has_github_token: settings.github_token_secret.is_some(),
+            has_gitlab_token: settings.gitlab_token_secret.is_some(),
             rate_limits: Vec::new(),
         }
     }
@@ -235,27 +208,9 @@ fn validate_settings_patch(payload: &UpdatePublicScmSettingsRequest) -> ApiResul
         && !payload.clear_github_token
         && payload.gitlab_token.is_none()
         && !payload.clear_gitlab_token
-        && payload.inventory_cache_ttl_secs.is_none()
-        && payload.max_active_scan_jobs.is_none()
     {
         return Err(ApiError::bad_request(
             "at least one public SCM setting must be provided",
-        ));
-    }
-    if payload
-        .inventory_cache_ttl_secs
-        .is_some_and(|ttl| !(60..=86_400).contains(&ttl))
-    {
-        return Err(ApiError::bad_request(
-            "inventory_cache_ttl_secs must be between 60 and 86400",
-        ));
-    }
-    if payload
-        .max_active_scan_jobs
-        .is_some_and(|limit| !(0..=4).contains(&limit))
-    {
-        return Err(ApiError::bad_request(
-            "max_active_scan_jobs must be between 0 and 4, where 0 means unlimited",
         ));
     }
     for (provider, token, clear) in [
@@ -319,9 +274,10 @@ async fn load_public_scm_settings(
     organization_id: Uuid,
 ) -> ApiResult<PublicScmSettingsRow> {
     let settings = sqlx::query_as(
-        "SELECT github_token_secret_id, github_token_owner_id,
-                gitlab_token_secret_id, gitlab_token_owner_id,
-                inventory_cache_ttl_secs, max_active_scan_jobs
+        "SELECT github_token_secret_id AS github_token_secret,
+                github_token_owner_id AS github_token_owner,
+                gitlab_token_secret_id AS gitlab_token_secret,
+                gitlab_token_owner_id AS gitlab_token_owner
          FROM organization_public_scm_settings
          WHERE organization_id = $1",
     )
@@ -340,14 +296,12 @@ async fn build_public_scm_settings_response(
 
     for provider in [PublicScmProvider::GitHub, PublicScmProvider::GitLab] {
         let (token_secret_id, token_owner_id) = match provider {
-            PublicScmProvider::GitHub => (
-                settings.github_token_secret_id,
-                settings.github_token_owner_id,
-            ),
-            PublicScmProvider::GitLab => (
-                settings.gitlab_token_secret_id,
-                settings.gitlab_token_owner_id,
-            ),
+            PublicScmProvider::GitHub => {
+                (settings.github_token_secret, settings.github_token_owner)
+            }
+            PublicScmProvider::GitLab => {
+                (settings.gitlab_token_secret, settings.gitlab_token_owner)
+            }
         };
         let (api_scope, api_is_authenticated) = if token_secret_id.is_some() {
             let owner_id = token_owner_id.ok_or_else(|| {
@@ -405,13 +359,8 @@ async fn load_public_repository_probe_cache(
     .await?)
 }
 
-fn cache_is_fresh(
-    cache: &PublicRepositoryProbeCacheRow,
-    organization_ttl_secs: i32,
-    now: DateTime<Utc>,
-) -> bool {
+fn cache_is_fresh(cache: &PublicRepositoryProbeCacheRow, now: DateTime<Utc>) -> bool {
     cache.expires_at > now
-        && cache.checked_at + Duration::seconds(i64::from(organization_ttl_secs)) > now
 }
 
 fn public_probe_from_cache(
@@ -471,10 +420,11 @@ fn public_probe_from_cache(
 fn public_probe_response(
     probe: PublicRepositoryProbe,
     checked_at: DateTime<Utc>,
-    cache_ttl_secs: i32,
 ) -> ApiResult<PublicScmProbeResponse> {
     let expires_at = checked_at
-        .checked_add_signed(Duration::seconds(i64::from(cache_ttl_secs)))
+        .checked_add_signed(Duration::seconds(i64::from(
+            DEFAULT_INVENTORY_CACHE_TTL_SECS,
+        )))
         .ok_or_else(|| ApiError::internal("public probe cache expiry is out of range"))?;
     Ok(PublicScmProbeResponse {
         provider: probe.provider,
@@ -545,7 +495,6 @@ async fn store_public_probe_cache(
     pool: &PgPool,
     repository: &PublicRepositoryUrl,
     probe: &PublicRepositoryProbe,
-    ttl_secs: i32,
     checked_at: DateTime<Utc>,
 ) -> ApiResult<()> {
     let normalized_repo_path = repository.repo_full_name.to_ascii_lowercase();
@@ -593,7 +542,7 @@ async fn store_public_probe_cache(
     .bind(&probe.etag)
     .bind(&probe.last_modified)
     .bind(checked_at)
-    .bind(i64::from(ttl_secs))
+    .bind(i64::from(DEFAULT_INVENTORY_CACHE_TTL_SECS))
     .bind(references)
     .bind(probe.git_protocol.source_mode())
     .bind(PUBLIC_PROBE_STALE_GRACE_SECS)
@@ -665,7 +614,7 @@ async fn probe_public_repository_for_org(
     let cache = load_public_repository_probe_cache(&state.pool, repository).await?;
     if !force_refresh {
         if let Some(cache) = cache.as_ref() {
-            if cache_is_fresh(cache, settings.inventory_cache_ttl_secs, Utc::now()) {
+            if cache_is_fresh(cache, Utc::now()) {
                 return public_probe_from_cache(cache, false);
             }
         }
@@ -707,15 +656,8 @@ async fn probe_public_repository_for_org(
     match result {
         Ok(probe) => {
             let checked_at = Utc::now();
-            store_public_probe_cache(
-                &state.pool,
-                repository,
-                &probe,
-                settings.inventory_cache_ttl_secs,
-                checked_at,
-            )
-            .await?;
-            public_probe_response(probe, checked_at, settings.inventory_cache_ttl_secs)
+            store_public_probe_cache(&state.pool, repository, &probe, checked_at).await?;
+            public_probe_response(probe, checked_at)
         }
         Err(error) => {
             if !force_refresh
@@ -792,7 +734,6 @@ pub async fn import_public_repository(
         session.user.id,
         &session.user.email,
         &probe,
-        settings.max_active_scan_jobs,
     )
     .await?;
 
@@ -891,7 +832,7 @@ async fn create_public_project(
         actor_label,
         probe,
         &new_project,
-        None,
+        false,
     )
     .await?;
     hydrate_project(pool, organization, project).await
@@ -903,7 +844,6 @@ async fn create_public_project_with_initial_scan(
     actor_user_id: Uuid,
     actor_label: &str,
     probe: &PublicScmProbeResponse,
-    max_active_scan_jobs: i16,
 ) -> ApiResult<(ProjectResponse, Uuid)> {
     let new_project = prepare_public_project(organization.id, probe)?;
     let (project, scan_job_id) = persist_public_project(
@@ -913,7 +853,7 @@ async fn create_public_project_with_initial_scan(
         actor_label,
         probe,
         &new_project,
-        Some(max_active_scan_jobs),
+        true,
     )
     .await?;
     let project = hydrate_project(pool, organization, project).await?;
@@ -930,7 +870,7 @@ async fn persist_public_project(
     actor_label: &str,
     probe: &PublicScmProbeResponse,
     new_project: &NewPublicProject,
-    initial_scan_limit: Option<i16>,
+    queue_initial_scan: bool,
 ) -> ApiResult<(ProjectRow, Option<Uuid>)> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -973,7 +913,7 @@ async fn persist_public_project(
             break (project, slug);
         }
     };
-    let scan_job_id = if let Some(max_active_scan_jobs) = initial_scan_limit {
+    let scan_job_id = if queue_initial_scan {
         let requested_by = actor_user_id
             .ok_or_else(|| ApiError::internal("initial public scan requires an importing user"))?;
         Some(
@@ -982,7 +922,6 @@ async fn persist_public_project(
                 organization.id,
                 project.id,
                 &new_project.default_branch,
-                max_active_scan_jobs,
                 requested_by,
             )
             .await?,
@@ -1163,13 +1102,13 @@ async fn load_public_scm_token(
 ) -> ApiResult<(Option<Zeroizing<Vec<u8>>>, RateLimitScope)> {
     let (secret_id, owner_id, purpose) = match provider {
         PublicScmProvider::GitHub => (
-            settings.github_token_secret_id,
-            settings.github_token_owner_id,
+            settings.github_token_secret,
+            settings.github_token_owner,
             SECRET_PURPOSE_PUBLIC_SCM_GITHUB_TOKEN,
         ),
         PublicScmProvider::GitLab => (
-            settings.gitlab_token_secret_id,
-            settings.gitlab_token_owner_id,
+            settings.gitlab_token_secret,
+            settings.gitlab_token_owner,
             SECRET_PURPOSE_PUBLIC_SCM_GITLAB_TOKEN,
         ),
     };
@@ -1431,18 +1370,6 @@ fn map_probe_api_error(error: PublicScmApiError) -> ApiError {
     }
 }
 
-fn apply_public_scm_settings_values(
-    payload: &UpdatePublicScmSettingsRequest,
-    settings: &mut PublicScmSettingsRow,
-) {
-    if let Some(ttl) = payload.inventory_cache_ttl_secs {
-        settings.inventory_cache_ttl_secs = ttl;
-    }
-    if let Some(limit) = payload.max_active_scan_jobs {
-        settings.max_active_scan_jobs = limit;
-    }
-}
-
 /// Updates the organization's public SCM settings and encrypted provider tokens.
 #[utoipa::path(
     patch,
@@ -1472,7 +1399,6 @@ pub async fn patch_public_scm_settings(
 
     let current = load_public_scm_settings(&state.pool, org.id).await?;
     let mut next = current.clone();
-    apply_public_scm_settings_values(&payload, &mut next);
 
     let new_secrets = apply_public_scm_token_patch(&state, org.id, &payload, &mut next).await?;
 
@@ -1492,12 +1418,12 @@ pub async fn patch_public_scm_settings(
 
     let mut retired_secrets = Vec::new();
     if payload.github_token.is_some() || payload.clear_github_token {
-        if let Some(id) = current.github_token_secret_id {
+        if let Some(id) = current.github_token_secret {
             retired_secrets.push((id, SECRET_PURPOSE_PUBLIC_SCM_GITHUB_TOKEN));
         }
     }
     if payload.gitlab_token.is_some() || payload.clear_gitlab_token {
-        if let Some(id) = current.gitlab_token_secret_id {
+        if let Some(id) = current.gitlab_token_secret {
             retired_secrets.push((id, SECRET_PURPOSE_PUBLIC_SCM_GITLAB_TOKEN));
         }
     }
@@ -1520,14 +1446,14 @@ async fn apply_public_scm_token_patch(
     } else if payload.clear_github_token {
         None
     } else {
-        settings.github_token_owner_id
+        settings.github_token_owner
     };
     let gitlab_owner_id = if let Some(token) = payload.gitlab_token.as_deref() {
         Some(verify_provider_token(state, PublicScmProvider::GitLab, token.trim()).await?)
     } else if payload.clear_gitlab_token {
         None
     } else {
-        settings.gitlab_token_owner_id
+        settings.gitlab_token_owner
     };
     let keyring = if payload.github_token.is_some() || payload.gitlab_token.is_some() {
         Some(require_keyring(state)?)
@@ -1548,9 +1474,9 @@ async fn apply_public_scm_token_patch(
         )
         .await?;
         new_secrets.push((id, SECRET_PURPOSE_PUBLIC_SCM_GITHUB_TOKEN));
-        settings.github_token_secret_id = Some(id);
+        settings.github_token_secret = Some(id);
     } else if payload.clear_github_token {
-        settings.github_token_secret_id = None;
+        settings.github_token_secret = None;
     }
     if let Some(token) = payload.gitlab_token.as_deref() {
         let keyring = keyring
@@ -1571,12 +1497,12 @@ async fn apply_public_scm_token_patch(
             }
         };
         new_secrets.push((id, SECRET_PURPOSE_PUBLIC_SCM_GITLAB_TOKEN));
-        settings.gitlab_token_secret_id = Some(id);
+        settings.gitlab_token_secret = Some(id);
     } else if payload.clear_gitlab_token {
-        settings.gitlab_token_secret_id = None;
+        settings.gitlab_token_secret = None;
     }
-    settings.github_token_owner_id = github_owner_id;
-    settings.gitlab_token_owner_id = gitlab_owner_id;
+    settings.github_token_owner = github_owner_id;
+    settings.gitlab_token_owner = gitlab_owner_id;
     Ok(new_secrets)
 }
 
@@ -1593,26 +1519,21 @@ async fn persist_public_scm_settings(
     sqlx::query(
         "INSERT INTO organization_public_scm_settings (
             organization_id, github_token_secret_id, github_token_owner_id,
-            gitlab_token_secret_id, gitlab_token_owner_id,
-            inventory_cache_ttl_secs, max_active_scan_jobs
+            gitlab_token_secret_id, gitlab_token_owner_id
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (organization_id) DO UPDATE SET
             github_token_secret_id = EXCLUDED.github_token_secret_id,
             github_token_owner_id = EXCLUDED.github_token_owner_id,
             gitlab_token_secret_id = EXCLUDED.gitlab_token_secret_id,
             gitlab_token_owner_id = EXCLUDED.gitlab_token_owner_id,
-            inventory_cache_ttl_secs = EXCLUDED.inventory_cache_ttl_secs,
-            max_active_scan_jobs = EXCLUDED.max_active_scan_jobs,
             updated_at = now()",
     )
     .bind(organization_id)
-    .bind(settings.github_token_secret_id)
-    .bind(settings.github_token_owner_id)
-    .bind(settings.gitlab_token_secret_id)
-    .bind(settings.gitlab_token_owner_id)
-    .bind(settings.inventory_cache_ttl_secs)
-    .bind(settings.max_active_scan_jobs)
+    .bind(settings.github_token_secret)
+    .bind(settings.github_token_owner)
+    .bind(settings.gitlab_token_secret)
+    .bind(settings.gitlab_token_owner)
     .execute(&mut *tx)
     .await?;
     audit::record_event_tx(
@@ -1627,8 +1548,6 @@ async fn persist_public_scm_settings(
             metadata: json!({
                 "github_token_changed": payload.github_token.is_some() || payload.clear_github_token,
                 "gitlab_token_changed": payload.gitlab_token.is_some() || payload.clear_gitlab_token,
-                "inventory_cache_ttl_secs": settings.inventory_cache_ttl_secs,
-                "max_active_scan_jobs": settings.max_active_scan_jobs,
             }),
         },
     )
@@ -1727,8 +1646,6 @@ impl std::fmt::Debug for UpdatePublicScmSettingsRequest {
                 &self.gitlab_token.as_ref().map(|_| "[REDACTED]"),
             )
             .field("clear_gitlab_token", &self.clear_gitlab_token)
-            .field("inventory_cache_ttl_secs", &self.inventory_cache_ttl_secs)
-            .field("max_active_scan_jobs", &self.max_active_scan_jobs)
             .finish()
     }
 }
@@ -1736,11 +1653,10 @@ impl std::fmt::Debug for UpdatePublicScmSettingsRequest {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_public_scm_settings_values, cache_is_fresh, create_public_project,
-        create_public_project_with_initial_scan, map_public_api_request_rejection,
-        map_public_git_request_rejection, validate_settings_patch, PublicRepositoryProbeCacheRow,
-        PublicScmProbeResponse, PublicScmProvider, PublicScmSettingsRow,
-        UpdatePublicScmSettingsRequest,
+        cache_is_fresh, create_public_project, create_public_project_with_initial_scan,
+        map_public_api_request_rejection, map_public_git_request_rejection, public_probe_response,
+        validate_settings_patch, PublicRepositoryProbe, PublicRepositoryProbeCacheRow,
+        PublicScmProbeResponse, PublicScmProvider, UpdatePublicScmSettingsRequest,
     };
     use crate::error::ApiResult;
     use crate::integrations::rate_limit::RateLimitRejectionReason;
@@ -1755,18 +1671,13 @@ mod tests {
     }
 
     #[test]
-    fn settings_patch_requires_a_change_and_rejects_invalid_limits() {
+    fn settings_patch_requires_a_token_change_and_rejects_removed_tuning_fields() {
         assert!(validate_settings_patch(&request(json!({}))).is_err());
         assert!(
-            validate_settings_patch(&request(json!({"inventory_cache_ttl_secs": 59}))).is_err()
+            validate_settings_patch(&request(json!({"inventory_cache_ttl_secs": 600}))).is_err()
         );
-        assert!(validate_settings_patch(&request(json!({"max_active_scan_jobs": 5}))).is_err());
+        assert!(validate_settings_patch(&request(json!({"max_active_scan_jobs": 0}))).is_err());
         assert!(validate_settings_patch(&request(json!({"github_token": "  "}))).is_err());
-    }
-
-    #[test]
-    fn settings_patch_accepts_unlimited_public_scan_jobs() {
-        assert!(validate_settings_patch(&request(json!({"max_active_scan_jobs": 0}))).is_ok());
     }
 
     #[test]
@@ -1809,7 +1720,7 @@ mod tests {
     }
 
     #[test]
-    fn probe_freshness_respects_the_requesting_organizations_cache_ttl() {
+    fn probe_cache_freshness_uses_its_stored_expiration() {
         let now = Utc::now();
         let cache = PublicRepositoryProbeCacheRow {
             provider: "github".to_string(),
@@ -1828,12 +1739,22 @@ mod tests {
             stale_until: now + Duration::hours(24),
         };
 
-        assert!(cache_is_fresh(&cache, 60, now));
-        assert!(!cache_is_fresh(&cache, 20, now));
+        assert!(cache_is_fresh(&cache, now));
+        let mut expired = cache;
+        expired.expires_at = now;
+        assert!(!cache_is_fresh(&expired, now));
+    }
+
+    #[test]
+    fn public_probe_response_uses_the_fixed_inventory_cache_ttl() {
+        let now = Utc::now();
+        let response = public_probe_response(public_repository_probe_fixture(), now)
+            .expect("build public repository probe response");
+        assert_eq!(response.expires_at, now + Duration::seconds(600));
     }
 
     #[tokio::test]
-    async fn public_project_without_settings_is_scan_eligible_and_unlimited_by_default() {
+    async fn public_project_without_settings_is_scan_eligible_and_not_capped() {
         let Some(db) = crate::test_harness::TestDb::with_migrations().await else {
             return;
         };
@@ -1855,13 +1776,7 @@ mod tests {
         assert!(project.server_scan_eligible);
 
         assert_public_link_and_inventory(db.pool(), project.id).await;
-        assert_public_scan_jobs_are_unlimited_by_default(
-            db.pool(),
-            &organization,
-            project.id,
-            &probe,
-        )
-        .await;
+        assert_public_scan_jobs_are_not_capped(db.pool(), &organization, project.id, &probe).await;
 
         let duplicate = create_public_project(db.pool(), &organization, None, "test", &probe).await;
         assert!(
@@ -1885,10 +1800,8 @@ mod tests {
         .await
         .expect("bootstrap public import scan test organization");
         sqlx::query(
-            "INSERT INTO organization_public_scm_settings (
-                organization_id, max_active_scan_jobs
-             )
-             VALUES ($1, 1)",
+            "INSERT INTO organization_public_scm_settings (organization_id)
+             VALUES ($1)",
         )
         .bind(organization.id)
         .execute(db.pool())
@@ -1911,7 +1824,6 @@ mod tests {
             user.id,
             &user.email,
             &probe,
-            1,
         )
         .await
         .expect("create project and enqueue its initial scan");
@@ -1932,26 +1844,30 @@ mod tests {
         db.cleanup().await;
     }
 
-    fn public_repository_fixture() -> PublicScmProbeResponse {
-        let now = Utc::now();
-        PublicScmProbeResponse {
+    fn public_repository_probe_fixture() -> PublicRepositoryProbe {
+        PublicRepositoryProbe {
             provider: PublicScmProvider::GitHub,
-            repo_full_name: "octo/ephor".to_string(),
-            external_repo_id: "12345".to_string(),
+            host: "github.com",
             web_url: "https://github.com/octo/ephor".to_string(),
             clone_url: "https://github.com/octo/ephor.git".to_string(),
-            default_branch: Some("main".to_string()),
+            repo_full_name: "octo/ephor".to_string(),
+            external_repo_id: "12345".to_string(),
             references: vec![RemoteGitReference {
                 name: "main".to_string(),
                 kind: crate::git_refs::GitRefKind::Branch,
                 last_activity_at: None,
             }],
-            source_mode: "git_smart_http_v2".to_string(),
-            is_cached: false,
-            is_stale: false,
-            checked_at: now,
-            expires_at: now + Duration::minutes(10),
+            git_protocol: crate::integrations::git_smart_http::GitSmartHttpProtocol::V2,
+            default_branch: Some("main".to_string()),
+            rate_limit: crate::integrations::rate_limit::RateLimitHeaders::default(),
+            etag: None,
+            last_modified: None,
         }
+    }
+
+    fn public_repository_fixture() -> PublicScmProbeResponse {
+        public_probe_response(public_repository_probe_fixture(), Utc::now())
+            .expect("build public repository probe response")
     }
 
     async fn assert_public_link_and_inventory(pool: &PgPool, project_id: Uuid) {
@@ -1984,7 +1900,7 @@ mod tests {
         assert_eq!(inventory_source, "git_smart_http");
     }
 
-    async fn assert_public_scan_jobs_are_unlimited_by_default(
+    async fn assert_public_scan_jobs_are_not_capped(
         pool: &PgPool,
         organization: &crate::db::Organization,
         project_id: Uuid,
@@ -1992,7 +1908,7 @@ mod tests {
     ) {
         let scan = create_test_public_scan_job(pool, organization.id, project_id)
             .await
-            .expect("queue a public ScanJob under the organization limit");
+            .expect("queue a public ScanJob");
         assert!(scan.created);
         let deduplicated = create_test_public_scan_job(pool, organization.id, project_id)
             .await
@@ -2011,19 +1927,8 @@ mod tests {
         let secondary_scan =
             create_test_public_scan_job(pool, organization.id, secondary_project.id)
                 .await
-                .expect("queue a second public ScanJob without a default organization cap");
+                .expect("queue a second public ScanJob for the organization");
         assert!(secondary_scan.created);
-    }
-
-    #[test]
-    fn settings_patch_preserves_unspecified_defaults() {
-        let payload = request(json!({"inventory_cache_ttl_secs": 3600}));
-        let mut settings = PublicScmSettingsRow::default();
-
-        apply_public_scm_settings_values(&payload, &mut settings);
-
-        assert_eq!(settings.inventory_cache_ttl_secs, 3600);
-        assert_eq!(settings.max_active_scan_jobs, 0);
     }
 
     async fn create_test_public_scan_job(

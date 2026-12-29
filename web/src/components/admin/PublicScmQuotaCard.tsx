@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { Clock3, Gauge, KeyRound } from "lucide-react";
+import { Clock3, Gauge } from "lucide-react";
 
 import type {
   PublicScmProvider,
@@ -39,9 +39,6 @@ export function PublicScmQuotaCard({
   const apiQuota = quotas.find(
     (quota) => quota.provider === provider && quota.channel === "api",
   );
-  const gitQuota = quotas.find(
-    (quota) => quota.provider === provider && quota.channel === "git",
-  );
   const apiBudget =
     apiQuota?.remaining != null && apiQuota.limit != null
       ? `${apiQuota.remaining} / ${apiQuota.limit} restantes`
@@ -66,7 +63,7 @@ export function PublicScmQuotaCard({
           <Gauge size={16} aria-hidden="true" />
           <div>
             <h2 id={titleId} style={{ margin: 0, fontSize: 14, color: "var(--text-strong)" }}>
-              Quota et cadence {providerName}
+              Quota
             </h2>
             <p style={{ margin: "5px 0 0", color: "var(--text-muted)", fontSize: 12 }}>
               Les quotas sont partagés par l’instance Ephor et actualisés après les appels au
@@ -136,51 +133,7 @@ export function PublicScmQuotaCard({
                 </span>
               )}
             </div>
-
-            <div
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: 6,
-                border: "1px solid var(--border-subtle)",
-                padding: 12,
-              }}
-            >
-              <strong style={{ fontSize: 12, color: "var(--text-strong)" }}>
-                Git Smart HTTP
-              </strong>
-              <span style={{ fontSize: 13, color: "var(--text-strong)" }}>
-                Accès anonyme, quota distinct de l’API
-              </span>
-              {isFuture(gitQuota?.cooldown_until) && (
-                <span role="status" style={{ fontSize: 11, color: "var(--st-open-fg)" }}>
-                  Transport Git suspendu jusqu’à{" "}
-                  {formatTime(gitQuota?.cooldown_until) ?? "l’heure indiquée"}.
-                </span>
-              )}
-              {isFuture(gitQuota?.next_request_at) && (
-                <span role="status" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                  Prochain créneau local : {formatTime(gitQuota?.next_request_at) ?? "bientôt"}.
-                </span>
-              )}
-            </div>
           </div>
-          {!apiQuota?.is_authenticated && (
-            <p
-              style={{
-                display: "flex",
-                alignItems: "flex-start",
-                gap: 6,
-                margin: "10px 0 0",
-                color: "var(--text-muted)",
-                fontSize: 12,
-              }}
-            >
-              <KeyRound size={13} aria-hidden="true" />
-              Un token de lecture {providerName} reste facultatif : il augmente le budget API.
-              Les fetch Git restent anonymes.
-            </p>
-          )}
           {apiQuota?.remaining === 0 && (
             <p
               role="alert"

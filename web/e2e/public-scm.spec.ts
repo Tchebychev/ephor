@@ -26,8 +26,6 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
       body: JSON.stringify({
         has_github_token: false,
         has_gitlab_token: false,
-        inventory_cache_ttl_secs: 600,
-        max_active_scan_jobs: 0,
         rate_limits: [
           {
             provider: "github",
@@ -115,43 +113,67 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   await expect(page.getByTestId("command-center-workbench")).toBeVisible();
   await page.getByTestId("admin-nav-github").click();
 
-  await expect(page.getByTestId("scm-source-mode-public-github")).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await page.getByTestId("scm-source-mode-private-github").click();
+  await expect(page.getByTestId("scm-integration-workspace-github")).toBeVisible();
   await expect(page.getByTestId("gh-installations-list")).toBeVisible();
-  await page.getByTestId("scm-source-mode-public-github").click();
-  await expect(page.getByTestId("public-scm-settings-card")).toBeVisible();
-  await expect(page.getByTestId("public-scm-max-active-jobs")).toHaveValue("0");
-  await expect(page.getByTestId("public-scm-quota-card-github")).toContainText("58 / 60");
-  await expect(page.getByTestId("public-scm-quota-card-github")).toContainText(
-    "facultatif",
+  const githubSettingsButton = page.getByTestId("scm-token-settings-github");
+  await expect(githubSettingsButton).toBeVisible();
+  await githubSettingsButton.click();
+  const githubSettingsDialog = page.getByTestId("public-scm-token-settings-dialog-github");
+  await expect(githubSettingsDialog).toBeVisible();
+  await expect(
+    githubSettingsDialog.getByRole("heading", { name: "Token de lecture GitHub" }),
+  ).toBeVisible();
+  await expect(githubSettingsDialog.getByTestId("public-scm-github-token")).toBeVisible();
+  await expect(githubSettingsDialog.getByTestId("public-scm-github-token-guidance")).toContainText(
+    "Aucun scope",
   );
   await page.setViewportSize({ width: 320, height: 800 });
-  const quotaCard = page.getByTestId("public-scm-quota-card-github");
-  await expect(quotaCard).toBeVisible();
+  const sourceSelector = page.getByTestId("scm-integration-workspace-github");
   expect(
-    await quotaCard.evaluate((element) => element.scrollWidth <= element.clientWidth),
+    await sourceSelector.evaluate((element) => element.scrollWidth <= element.clientWidth),
   ).toBe(true);
-  const tokenGuidance = page.getByTestId("public-scm-github-token-guidance");
-  await expect(tokenGuidance).toBeVisible();
+  const tokenGuidance = githubSettingsDialog.getByTestId("public-scm-github-token-guidance");
   expect(
     await tokenGuidance.evaluate((element) => element.scrollWidth <= element.clientWidth),
   ).toBe(true);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await expect(page.getByTestId("public-scm-github-token")).toBeVisible();
-  await expect(page.getByTestId("public-scm-github-token-guidance")).toContainText(
-    "Aucun scope",
+  await githubSettingsDialog.getByRole("button", { name: "Fermer" }).click();
+  await expect(githubSettingsDialog).toBeHidden();
+  await page.getByTestId("scm-workspace-public-github").click();
+  await expect(page.getByTestId("public-scm-settings-card")).toHaveCount(0);
+  const workspaceRail = page.locator(".scm-workspace__rail");
+  await expect(workspaceRail).not.toContainText("58 / 60 restantes");
+  await expect(workspaceRail).not.toContainText("Réinitialisation fournisseur");
+  await expect(page.getByTestId("public-scm-quota-card-github")).toContainText(
+    "58 / 60 restantes",
   );
-  await expect(page.getByTestId("public-scm-github-token-guidance")).toContainText(
-    "public_repo",
-  );
+  await expect(page.getByTestId("public-scm-cache-ttl")).toHaveCount(0);
+  await expect(page.getByTestId("public-scm-max-active-jobs")).toHaveCount(0);
+  await expect(page.getByTestId("public-scm-quota-card-github")).toContainText("58 / 60");
+  await page.setViewportSize({ width: 320, height: 800 });
+  const quotaCard = page.getByTestId("public-scm-quota-card-github");
+  await expect(quotaCard).toBeVisible();
+  await expect(quotaCard.getByRole("heading", { name: "Quota", exact: true })).toBeVisible();
+  await expect(quotaCard.getByText("Git Smart HTTP")).toHaveCount(0);
+  expect(
+    await quotaCard.evaluate((element) => element.scrollWidth <= element.clientWidth),
+  ).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await expect(page.getByTestId("public-scm-gitlab-token")).toHaveCount(0);
   await expect(page.getByTestId("public-scm-enabled")).toHaveCount(0);
-  await expect(page.getByTestId("open-public-repository-import-github")).toBeEnabled();
+  const githubProjectsSection = page.getByRole("region", { name: "Dépôts publics importés" });
+  const githubImportButton = githubProjectsSection
+    .locator(".scm-workspace__section-heading")
+    .getByTestId("open-public-repository-import-github");
+  await expect(page.getByTestId("public-scm-import-section-github")).toHaveCount(0);
+  await expect(githubImportButton).toHaveAttribute(
+    "aria-label",
+    "Importer un dépôt public GitHub",
+  );
+  await expect(githubImportButton.locator("svg.lucide-plus")).toHaveCount(1);
+  await expect(githubImportButton).toBeEnabled();
 
-  await page.getByTestId("open-public-repository-import-github").click();
+  await githubImportButton.click();
   const githubDialog = page.getByTestId("public-repository-import-dialog");
   await expect(githubDialog).toBeVisible();
   await expect(
@@ -182,28 +204,38 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   );
 
   await page.getByTestId("admin-nav-gitlab").click();
-  await expect(page.getByTestId("scm-source-mode-public-gitlab")).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await page.getByTestId("scm-source-mode-private-gitlab").click();
+  await expect(page.getByTestId("scm-integration-workspace-gitlab")).toBeVisible();
   await expect(page.getByTestId("gitlab-connections-list")).toBeVisible();
-  await page.getByTestId("scm-source-mode-public-gitlab").click();
-  await expect(page.getByTestId("public-scm-settings-card")).toBeVisible();
-  await expect(page.getByTestId("public-scm-gitlab-token")).toBeVisible();
-  await expect(page.getByTestId("public-scm-gitlab-token-guidance")).toContainText(
+  const gitlabSettingsButton = page.getByTestId("scm-token-settings-gitlab");
+  await expect(gitlabSettingsButton).toBeVisible();
+  await gitlabSettingsButton.click();
+  const gitlabSettingsDialog = page.getByTestId("public-scm-token-settings-dialog-gitlab");
+  await expect(gitlabSettingsDialog).toBeVisible();
+  await expect(
+    gitlabSettingsDialog.getByRole("heading", { name: "Token de lecture GitLab" }),
+  ).toBeVisible();
+  await expect(gitlabSettingsDialog.getByTestId("public-scm-gitlab-token")).toBeVisible();
+  await expect(gitlabSettingsDialog.getByTestId("public-scm-gitlab-token-guidance")).toContainText(
     "read_user",
   );
-  await expect(page.getByTestId("public-scm-gitlab-token-guidance")).toContainText(
-    "read_api",
-  );
-  await expect(page.getByTestId("public-scm-gitlab-token-guidance")).toContainText(
-    "read_repository",
-  );
+  await gitlabSettingsDialog.getByRole("button", { name: "Fermer" }).click();
+  await expect(gitlabSettingsDialog).toBeHidden();
+  await page.getByTestId("scm-workspace-public-gitlab").click();
+  await expect(page.getByTestId("public-scm-settings-card")).toHaveCount(0);
   await expect(page.getByTestId("public-scm-github-token")).toHaveCount(0);
   await expect(page.getByTestId("public-scm-enabled")).toHaveCount(0);
-  await expect(page.getByTestId("open-public-repository-import-gitlab")).toBeEnabled();
-  await page.getByTestId("open-public-repository-import-gitlab").click();
+  const gitlabProjectsSection = page.getByRole("region", { name: "Dépôts publics importés" });
+  const gitlabImportButton = gitlabProjectsSection
+    .locator(".scm-workspace__section-heading")
+    .getByTestId("open-public-repository-import-gitlab");
+  await expect(page.getByTestId("public-scm-import-section-gitlab")).toHaveCount(0);
+  await expect(gitlabImportButton).toHaveAttribute(
+    "aria-label",
+    "Importer un dépôt public GitLab",
+  );
+  await expect(gitlabImportButton.locator("svg.lucide-plus")).toHaveCount(1);
+  await expect(gitlabImportButton).toBeEnabled();
+  await gitlabImportButton.click();
   const gitlabDialog = page.getByTestId("public-repository-import-dialog");
   await expect(gitlabDialog).toBeVisible();
   await expect(
@@ -229,6 +261,21 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
   await expect(page.getByTestId("public-scm-provider-gitlab")).toContainText(
     "Analyse serveur initiale mise en file",
   );
+});
+
+test("production ignores experimental SCM page query parameters", async ({ page }) => {
+  await page.goto(server.baseUrl, { waitUntil: "networkidle" });
+  await page.getByTestId("login-email-input").fill(server.adminEmail);
+  await page.getByTestId("login-password-input").fill(server.adminPassword);
+  await page.getByTestId("login-submit-btn").click();
+  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+
+  await page.goto(
+    `${server.baseUrl}/admin/github?org=${encodeURIComponent(server.orgSlug)}&variant=A`,
+  );
+  await page.getByTestId("scm-workspace-public-github").click();
+  await expect(page.getByTestId("public-scm-provider-github")).toBeVisible();
+  await expect(page.getByTestId("scm-prototype-switcher")).toHaveCount(0);
 });
 
 test("public SCM local pacing errors explain their cause and retry delay", async ({ page }) => {
@@ -280,7 +327,7 @@ test("public SCM local pacing errors explain their cause and retry delay", async
   await page.getByTestId("login-submit-btn").click();
   await expect(page.getByTestId("command-center-workbench")).toBeVisible();
   await page.getByTestId("admin-nav-github").click();
-  await page.getByTestId("scm-source-mode-public-github").click();
+  await page.getByTestId("scm-workspace-public-github").click();
   await page.getByTestId("open-public-repository-import-github").click();
 
   const dialog = page.getByTestId("public-repository-import-dialog");

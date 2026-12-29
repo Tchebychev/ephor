@@ -625,6 +625,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{org}/integrations/gitlab/{id}/links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists linked Ephor projects for one GitLab connection (`Admin` or `SecurityLead`). */
+        get: operations["list_gitlab_project_links"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{org}/integrations/gitlab/{id}/projects": {
         parameters: {
             query?: never;
@@ -1101,7 +1118,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Lists queued and running organization ScanJobs (`SecurityLead+`) visible through project RBAC. */
+        /** Lists queued and running organization `ScanJobs` (`SecurityLead+`) visible through project RBAC. */
         get: operations["list_organization_scan_jobs"];
         put?: never;
         post?: never;
@@ -1157,7 +1174,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Replaces an organization cron and its selected project set (`SecurityLead+`). */
+        /** Replaces an organization cron and its project scope (`SecurityLead+`). */
         put: operations["update_organization_scan_schedule"];
         post?: never;
         /** Deletes an organization cron and all of its per-project worker schedules. */
@@ -2765,6 +2782,33 @@ export interface components {
             /** @description Relative incoming webhook path (`POST /api/v1/webhooks/gitlab/{id}`). */
             webhook_path: string;
         };
+        /** @description API representation of a GitLab project linked to an Ephor project. */
+        GitLabProjectLinkResponse: {
+            /** @description Ephor project's default tracked branch. */
+            default_branch: string;
+            /** @description Effective MR note setting after applying the connection default. */
+            effective_mr_note_enabled: boolean;
+            /**
+             * Format: int64
+             * @description Immutable GitLab project ID.
+             */
+            gitlab_project_id: number;
+            /** @description Optional per-project override; `null` inherits the connection default. */
+            mr_note_enabled?: boolean | null;
+            /** @description Current GitLab namespace and project path. */
+            path_with_namespace: string;
+            /**
+             * Format: uuid
+             * @description Linked Ephor project identifier.
+             */
+            project_id: string;
+            /** @description Linked Ephor project display name. */
+            project_name: string;
+            /** @description Linked Ephor project slug. */
+            project_slug: string;
+            /** @description Browser URL of the linked repository on its configured GitLab instance. */
+            web_url: string;
+        };
         /** @description Response returned by `POST /api/v1/webhooks/gitlab/{connection_id}`. */
         GitLabWebhookAckResponse: {
             /** @description GitLab event type parsed from `X-Gitlab-Event` or JSON `object_kind`. */
@@ -3588,16 +3632,6 @@ export interface components {
             has_github_token: boolean;
             /** @description Whether an encrypted GitLab personal access token is configured. */
             has_gitlab_token: boolean;
-            /**
-             * Format: int32
-             * @description Per-organization reference inventory cache duration, in seconds.
-             */
-            inventory_cache_ttl_secs: number;
-            /**
-             * Format: int32
-             * @description Maximum concurrent public `ScanJobs` for this organization; zero means unlimited.
-             */
-            max_active_scan_jobs: number;
             /** @description Provider quota/cooldown status for the scopes active in this organization. */
             rate_limits?: components["schemas"]["PublicScmQuotaStatus"][];
         };
@@ -4450,16 +4484,6 @@ export interface components {
             github_token?: string | null;
             /** @description Replace the GitLab token after provider identity validation. */
             gitlab_token?: string | null;
-            /**
-             * Format: int32
-             * @description Reference inventory cache duration (`60..=86400` seconds).
-             */
-            inventory_cache_ttl_secs?: number | null;
-            /**
-             * Format: int32
-             * @description Concurrent public `ScanJob` limit (`0..=4`, where zero means unlimited).
-             */
-            max_active_scan_jobs?: number | null;
         };
         UpdateRegistryRequest: {
             clear_password?: boolean;
@@ -6851,6 +6875,49 @@ export interface operations {
             };
             /** @description GitLab project or slug already imported */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    list_gitlab_project_links: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization slug or UUID */
+                org: string;
+                /** @description GitLab connection UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ephor projects linked to this GitLab connection */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitLabProjectLinkResponse"][];
+                };
+            };
+            /** @description Admin or SecurityLead role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            /** @description Organization or connection not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

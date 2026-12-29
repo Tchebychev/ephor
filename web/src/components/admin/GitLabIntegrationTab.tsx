@@ -1,12 +1,5 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  FolderSearch,
-  GitBranch,
-  Pencil,
-  Plus,
-  Trash2,
-} from "lucide-react";
 
 import { api, ApiClientError } from "../../api/client";
 import type { AdminTabProps } from "../../extensions/registry";
@@ -14,6 +7,7 @@ import type {
   CreateGitLabConnectionRequest,
   GitLabAuthKind,
   GitLabConnectionResponse,
+  GitLabProjectLinkResponse,
   UpdateGitLabConnectionRequest,
 } from "../../types/domain";
 import { effectiveOrgRole, roleSatisfies } from "../../types/domain";
@@ -21,13 +15,18 @@ import { ConfirmDialog } from "../ConfirmDialog";
 import { AdminWizardModal } from "./AdminWizardModal";
 import { GitLabProjectImportModal } from "./GitLabProjectImportModal";
 import {
-  AdminListWithDetails,
   integrationHealthDetails,
   integrationStatus,
 } from "./AdminListWithDetails";
 import { IntegrationHealthBadge } from "./IntegrationHealthBadge";
 import { PublicScmProviderPanel } from "./PublicScmProviderPanel";
-import { ScmSourceModeSelector, type ScmIntegrationMode } from "./ScmSourceModeSelector";
+import { PublicScmTokenSettingsDialog } from "./PublicScmTokenSettingsDialog";
+import {
+  ScmIntegrationWorkspace,
+  type ScmWorkspaceConnection,
+  type ScmWorkspaceProject,
+} from "./ScmIntegrationWorkspace";
+import { publicRepositoryWebUrl } from "./scmRepositoryLinks";
 import { useIntegrationHealth } from "./useIntegrationHealth";
 
 const AUTH_KIND_LABELS: Record<GitLabAuthKind, string> = {
@@ -52,8 +51,18 @@ function parseCsvIntegers(raw: string): number[] | null {
 
 export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
   const queryClient = useQueryClient();
-  const isAdmin = roleSatisfies(effectiveOrgRole(me, organization.id), "admin");
-  const [sourceMode, setSourceMode] = useState<ScmIntegrationMode>("public");
+  const orgRole = effectiveOrgRole(me, organization.id);
+  const isAdmin = roleSatisfies(orgRole, "admin");
+  const canViewPublicScm = roleSatisfies(orgRole, "security_lead");
+  const [activePane, setActivePane] = useState<"private" | "public">("private");
+  const [publicScmTokenSettingsOpen, setPublicScmTokenSettingsOpen] = useState(false);
+  const [publicRepositoryImportOpen, setPublicRepositoryImportOpen] = useState(false);
+  const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
+  const projectsQuery = useQuery({
+    queryKey: ["projects", organization.slug],
+    queryFn: () => api.listProjects(organization.slug),
+    enabled: canViewPublicScm,
+  });
 
   // Connection create / edit state (Admin)
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -89,6 +98,14 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
   const integrationHealth = useIntegrationHealth(organization.slug);
 
   const connections = connectionsQuery.data ?? [];
+  const activeConnection =
+    connections.find(({ id }) => id === selectedConnectionId) ?? connections[0] ?? null;
+  const linkedProjectsQuery = useQuery({
+    queryKey: ["gitlab-links", organization.slug, activeConnection?.id],
+    queryFn: () =>
+      api.listGitLabConnectionLinks(organization.slug, activeConnection!.id),
+    enabled: activePane === "private" && Boolean(activeConnection),
+  });
   const cardItems = connections.map((connection) => {
     const health = integrationHealth.healthById.get(connection.id);
     const status = integrationStatus(health, {
@@ -171,6 +188,61 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
   });
   const importModalConnection =
     connections.find((connection) => connection.id === importModalConnectionId) ?? null;
+  const workspaceConnections: ScmWorkspaceConnection[] = connections.map(
+    (connection, index) => {
+      const item = cardItems[index];
+      return {
+        id: connection.id,
+        name: connection.display_name,
+        kind: item?.kind ?? `GitLab · ${AUTH_KIND_LABELS[connection.auth_kind]}`,
+        hostUrl: connection.base_url,
+        linkedProjectsCount: connection.linked_projects_count,
+        statusLabel: item?.statusLabel ?? "En attente",
+        statusTone: item?.statusTone ?? "unknown",
+        statusContent: item?.statusContent,
+        serverScanEnabled: connection.server_scan_enabled,
+        hasWebhookSecret: connection.has_webhook_secret,
+        hasCustomCa: connection.has_extra_ca_pem,
+        hasPinnedJwks: connection.has_pinned_jwks,
+        autoProvisionEnabled: connection.auto_provision_enabled,
+        details: item?.details ?? [],
+        onBrowseProjects: () => {
+          setImportFeedback(null);
+          setImportModalConnectionId(connection.id);
+        },
+        onEdit: isAdmin ? () => startEdit(connection) : undefined,
+        onDelete: isAdmin ? () => setConnToDelete(connection) : undefined,
+      };
+    },
+  );
+  const workspaceLinkedProjects: ScmWorkspaceProject[] = (
+    linkedProjectsQuery.data ?? []
+  ).map((link: GitLabProjectLinkResponse) => ({
+    projectId: link.project_id,
+    projectName: link.project_name,
+    projectSlug: link.project_slug,
+    defaultBranch: link.default_branch,
+    repositoryFullName: link.path_with_namespace,
+    repositoryUrl: link.web_url,
+    openAlertsCount:
+      projectsQuery.data?.find((project) => project.slug === link.project_slug)
+        ?.open_alerts_count ?? null,
+    mrNoteEnabled: link.mr_note_enabled,
+    effectiveMrNoteEnabled: link.effective_mr_note_enabled,
+  }));
+  const workspacePublicProjects = (projectsQuery.data ?? [])
+    .filter((project) => project.is_public_scm && project.scm_provider === "gitlab")
+    .map((project) => ({
+      projectId: project.id,
+      projectName: project.name,
+      projectSlug: project.slug,
+      defaultBranch: project.default_branch,
+      repositoryFullName: project.scm_repo_full_name ?? project.slug,
+      repositoryUrl: project.scm_repo_full_name
+        ? publicRepositoryWebUrl("gitlab", project.scm_repo_full_name)
+        : null,
+      openAlertsCount: project.open_alerts_count ?? null,
+    }));
 
   function resetForm() {
     setFormVersion((version) => version + 1);
@@ -311,98 +383,8 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
     },
   });
 
-  const configuredConnections = (
-    <section className="cc-card" data-testid="gitlab-connections-list">
-      <div className="cc-admin-section-header" data-testid="gitlab-section-header">
-        <div>
-          <h3
-            style={{
-              margin: 0,
-              fontSize: 14,
-              color: "var(--text-strong)",
-              display: "flex",
-              alignItems: "center",
-              gap: 6,
-            }}
-          >
-            <GitBranch size={15} /> Connexions GitLab &amp; Self-Managed CE/EE ({connections.length})
-          </h3>
-        </div>
-        {isAdmin && (
-          <button
-            type="button"
-            className="cc-btn cc-btn-primary"
-            data-testid="open-gitlab-editor"
-            onClick={openCreateForm}
-          >
-            <Plus size={13} /> Configurer une intégration GitLab
-          </button>
-        )}
-      </div>
-
-      <AdminListWithDetails
-        listLabel="Connexions GitLab"
-        items={cardItems}
-        emptyMessage="Aucune connexion GitLab configurée pour cette Organization."
-        renderActions={(item) => {
-          const connection = connections.find(({ id }) => id === item.id);
-          if (!connection) return null;
-          return (
-            <>
-              <button
-                type="button"
-                className="cc-btn"
-                data-testid={`open-connection-projects-${connection.id}`}
-                onClick={() => {
-                  setImportFeedback(null);
-                  setImportModalConnectionId(connection.id);
-                }}
-                aria-label={`Parcourir les projets de ${connection.display_name}`}
-              >
-                <FolderSearch size={12} /> Parcourir les projets
-              </button>
-              {isAdmin && (
-                <>
-                  <button
-                    type="button"
-                    className="cc-btn"
-                    onClick={() => startEdit(connection)}
-                    disabled={saveConnectionMutation.isPending}
-                    title="Modifier la connexion"
-                  >
-                    <Pencil size={12} /> Modifier
-                  </button>
-                  <button
-                    type="button"
-                    className="cc-btn cc-btn-danger"
-                    onClick={() => setConnToDelete(connection)}
-                    disabled={
-                      deleteConnectionMutation.isPending || saveConnectionMutation.isPending
-                    }
-                    title="Supprimer la connexion"
-                  >
-                    <Trash2 size={12} /> Supprimer
-                  </button>
-                </>
-              )}
-            </>
-          );
-        }}
-      />
-    </section>
-  );
-
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }} data-testid="gitlab-admin-tab">
-      <ScmSourceModeSelector
-        provider="gitlab"
-        mode={sourceMode}
-        onModeChange={setSourceMode}
-      />
-      {sourceMode === "public" ? (
-        <PublicScmProviderPanel me={me} organization={organization} provider="gitlab" />
-      ) : (
-        <>
       {isAdmin && (
         <AdminWizardModal
           key={formVersion}
@@ -653,8 +635,42 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
           {connFeedback.text}
         </p>
       )}
-      {configuredConnections}
-
+      <ScmIntegrationWorkspace
+        provider="gitlab"
+        providerName="GitLab"
+        publicHost="GitLab.com"
+        privateSubtitle="GitLab / Self-Managed"
+        organizationSlug={organization.slug}
+        isAdmin={isAdmin}
+        canViewPublicScm={canViewPublicScm}
+        activePane={activePane}
+        onChangePane={setActivePane}
+        integrations={workspaceConnections}
+        integrationsLoading={connectionsQuery.isPending}
+        integrationsError={connectionsQuery.isError}
+        selectedIntegrationId={activeConnection?.id ?? null}
+        onSelectIntegration={setSelectedConnectionId}
+        onCreateIntegration={isAdmin ? openCreateForm : undefined}
+        onImportPublicRepository={
+          canViewPublicScm ? () => setPublicRepositoryImportOpen(true) : undefined
+        }
+        onOpenTokenSettings={() => setPublicScmTokenSettingsOpen(true)}
+        linkedProjects={workspaceLinkedProjects}
+        linkedProjectsLoading={linkedProjectsQuery.isLoading}
+        linkedProjectsError={linkedProjectsQuery.isError}
+        publicContent={
+          <PublicScmProviderPanel
+            me={me}
+            organization={organization}
+            provider="gitlab"
+            importOpen={publicRepositoryImportOpen}
+            onCloseImport={() => setPublicRepositoryImportOpen(false)}
+          />
+        }
+        publicProjects={workspacePublicProjects}
+        publicProjectsLoading={projectsQuery.isLoading}
+        publicProjectsError={projectsQuery.isError}
+      />
       {importFeedback && (
         <p
           role={importFeedback.kind === "err" ? "alert" : "status"}
@@ -701,8 +717,12 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
           if (connToDelete) deleteConnectionMutation.mutate(connToDelete.id);
         }}
       />
-        </>
-      )}
+      <PublicScmTokenSettingsDialog
+        organization={organization}
+        provider="gitlab"
+        open={publicScmTokenSettingsOpen}
+        onClose={() => setPublicScmTokenSettingsOpen(false)}
+      />
     </div>
   );
 }
