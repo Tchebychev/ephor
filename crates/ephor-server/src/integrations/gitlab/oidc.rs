@@ -310,7 +310,7 @@ pub struct GitLabOidcClaims {
     /// Optional Git commit SHA.
     #[serde(default)]
     pub sha: Option<String>,
-    /// Optional GitLab pipeline ID (reused for Commit Status `pipeline_id`).
+    /// Optional GitLab pipeline ID used as the scan's CI run identifier.
     #[serde(default, deserialize_with = "deserialize_opt_string_or_i64")]
     pub pipeline_id: Option<String>,
     /// Optional GitLab job ID.
@@ -393,7 +393,7 @@ pub async fn verify_and_authorize_gitlab_oidc(
                 token_secret_id, webhook_secret_id, extra_ca_pem,
                 oidc_issuer_url, oidc_audience, pinned_jwks_json,
                 auto_provision_enabled, allowed_namespace_ids_json,
-                mr_note_enabled_default, server_scan_enabled, created_at, updated_at
+                server_scan_enabled, created_at, updated_at
          FROM gitlab_connections
          WHERE organization_id = $1
            AND rtrim(oidc_issuer_url, '/') = $2
@@ -537,7 +537,7 @@ async fn authorize_existing_project_link(
 ) -> ApiResult<()> {
     let link: Option<GitLabProjectLinkRow> = sqlx::query_as(
         "SELECT project_id, connection_id, gitlab_project_id, path_with_namespace,
-                mr_note_enabled, require_protected_ref, allowed_source_project_ids_json, created_at
+                require_protected_ref, allowed_source_project_ids_json, created_at
          FROM gitlab_project_links
          WHERE project_id = $1",
     )
@@ -701,9 +701,9 @@ async fn auto_provision_gitlab_project(
     sqlx::query(
         "INSERT INTO gitlab_project_links (
             project_id, connection_id, gitlab_project_id, path_with_namespace,
-            mr_note_enabled, require_protected_ref, allowed_source_project_ids_json
+            require_protected_ref, allowed_source_project_ids_json
          )
-         VALUES ($1, $2, $3, $4, NULL, FALSE, '[]'::jsonb)",
+         VALUES ($1, $2, $3, $4, FALSE, '[]'::jsonb)",
     )
     .bind(project.id)
     .bind(connection.id)

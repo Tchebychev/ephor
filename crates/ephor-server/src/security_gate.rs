@@ -623,15 +623,14 @@ pub(crate) async fn evaluate_security_gate_in_scope(
     connection: &mut PgConnection,
     project_id: Uuid,
     tracked_branch_id: Option<Uuid>,
-    pr_number: Option<i32>,
     gate: &SecurityGate,
 ) -> Result<SecurityGateEvaluation, sqlx::Error> {
     let rows: Vec<AlertCountRow> = sqlx::query_as(
         "SELECT a.pillar, a.severity, COUNT(*) AS count
          FROM alerts a
          WHERE a.project_id = $1
+           AND a.tracked_branch_id IS NOT NULL
            AND ($2::uuid IS NULL OR a.tracked_branch_id = $2)
-           AND ($3::integer IS NULL OR a.pr_number = $3)
            AND a.presence = 'open'
            AND NOT EXISTS (
                SELECT 1
@@ -645,7 +644,6 @@ pub(crate) async fn evaluate_security_gate_in_scope(
     )
     .bind(project_id)
     .bind(tracked_branch_id)
-    .bind(pr_number)
     .fetch_all(&mut *connection)
     .await?;
 

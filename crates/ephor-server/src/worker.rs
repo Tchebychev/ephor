@@ -26,7 +26,7 @@ use crate::triage::expire_accepted_risk_decisions;
 /// Maximum exponential backoff cap for retried jobs (1 hour).
 const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(3600);
 
-/// Default logical queue consumed by `--role worker` (`ingest_scan`, webhooks, PR/MR feedback).
+/// Default logical queue consumed by `--role worker` (`ingest_scan` and webhook deliveries).
 pub const JOB_QUEUE_CORE: &str = "core";
 
 /// Dedicated logical queue consumed exclusively by `--role scanner` (`execute_scan_job`).
@@ -489,11 +489,8 @@ async fn process_claimed_job(
             tracing::debug!(%job_id, %job_type, attempts, "job completed");
         }
         Err(err) => {
-            match job_type.as_str() {
-                "deliver_webhook" => crate::observability::record_outbound_error("webhook"),
-                "github_pr_feedback" => crate::observability::record_outbound_error("github"),
-                "gitlab_mr_feedback" => crate::observability::record_outbound_error("gitlab"),
-                _ => {}
+            if job_type == "deliver_webhook" {
+                crate::observability::record_outbound_error("webhook");
             }
             if attempts >= max_attempts {
                 tracing::warn!(

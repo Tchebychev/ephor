@@ -62,7 +62,6 @@ export function GitLabProjectImportModal({
   const [searchValue, setSearchValue] = useState("");
   const [submittedSearch, setSubmittedSearch] = useState("");
   const [selectedProjectIds, setSelectedProjectIds] = useState<number[]>([]);
-  const [mrNoteMode, setMrNoteMode] = useState<"inherit" | "enabled" | "disabled">("inherit");
   const [subpath, setSubpath] = useState("");
   const [allowedSourceProjectIdsCsv, setAllowedSourceProjectIdsCsv] = useState("");
   const [requireProtectedRef, setRequireProtectedRef] = useState(false);
@@ -125,14 +124,10 @@ export function GitLabProjectImportModal({
       if (allowedSourceProjectIds === null) {
         throw new Error("Les IDs de projets sources doivent être des nombres positifs séparés par des virgules.");
       }
-      const mrNoteEnabled =
-        mrNoteMode === "inherit" ? null : mrNoteMode === "enabled";
-
       return api.importGitLabProjects(organization.slug, connection.id, {
         projects: selectedProjectIds.map((gitlabProjectId) => ({
           gitlab_project_id: gitlabProjectId,
           subpath: subpath.trim() || null,
-          mr_note_enabled: mrNoteEnabled,
           require_protected_ref: requireProtectedRef,
           allowed_source_project_ids: allowedSourceProjectIds,
         })),
@@ -380,23 +375,6 @@ export function GitLabProjectImportModal({
               marginTop: 10,
             }}
           >
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
-              Commentaire de synthèse sur les merge requests
-              <select
-                className="cc-input"
-                value={mrNoteMode}
-                onChange={(event) =>
-                  setMrNoteMode(event.target.value as "inherit" | "enabled" | "disabled")
-                }
-              >
-                <option value="inherit">Hériter du réglage de la connexion</option>
-                <option value="enabled">Activer le commentaire</option>
-                <option value="disabled">Désactiver le commentaire</option>
-              </select>
-              <small style={{ color: "var(--text-muted)" }}>
-                Publie un résumé des résultats d’analyse CI sur la merge request.
-              </small>
-            </label>
             <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
               IDs des projets sources autorisés (forks)
               <input

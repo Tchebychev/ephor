@@ -346,7 +346,6 @@ fn build_bare_git_fixture() -> BareRepoFixture {
 struct StubGitLabGitState {
     expected_basic_header: String,
     expected_private_token: String,
-    commit_status_posts: Arc<Mutex<usize>>,
     git_auth_hits: Arc<Mutex<usize>>,
 }
 
@@ -383,7 +382,6 @@ async fn spawn_gitlab_with_git_http(
     let state = StubGitLabGitState {
         expected_basic_header: expected_basic,
         expected_private_token: bot_token.to_string(),
-        commit_status_posts: Arc::new(Mutex::new(0)),
         git_auth_hits: Arc::new(Mutex::new(0)),
     };
 
@@ -442,16 +440,6 @@ async fn spawn_gitlab_with_git_http(
                         "visibility": "private",
                         "namespace": { "id": 10 }
                     })),
-                )
-            }),
-        )
-        .route(
-            "/api/v4/projects/777/statuses/{sha}",
-            post(|State(st): State<StubGitLabGitState>| async move {
-                *st.commit_status_posts.lock().unwrap() += 1;
-                (
-                    StatusCode::CREATED,
-                    Json(json!({ "id": 1, "status": "success" })),
                 )
             }),
         )
@@ -791,9 +779,8 @@ async fn manual_server_scan_e2e_full_history_secrets_subpath_ref_isolation_dedup
     let run = wait_for_scan_run_completed(&client, base, &dev, scan_run_id).await;
     assert_eq!(run["status"], "completed");
 
-    // Verify Git auth was passed via Basic header, and zero Commit Status was posted.
+    // Verify Git auth was passed via the expected Basic header.
     assert!(*gl_state.git_auth_hits.lock().unwrap() > 0);
-    assert_eq!(*gl_state.commit_status_posts.lock().unwrap(), 0);
 
     // Verify correlated alerts on `refs/heads/main`:
     // - 1 SAST finding strictly inside `services/api` (NOT `services/web`)
@@ -2799,7 +2786,6 @@ struct StubGitHubScanState {
     iat_token: String,
     expected_basic: String,
     git_auth_hits: Arc<Mutex<usize>>,
-    check_run_posts: Arc<Mutex<usize>>,
 }
 
 async fn require_gh_git_basic_auth(
@@ -2823,7 +2809,7 @@ async fn require_gh_git_basic_auth(
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn github_server_scan_job_end_to_end_with_iat_and_no_check_runs() {
+async fn github_server_scan_job_end_to_end_with_iat() {
     use rsa::pkcs1::{EncodeRsaPrivateKey, LineEnding};
     use rsa::RsaPrivateKey;
 
@@ -2834,13 +2820,11 @@ async fn github_server_scan_job_end_to_end_with_iat_and_no_check_runs() {
         BASE64.encode(format!("x-access-token:{iat_token}"))
     );
     let git_auth_hits = Arc::new(Mutex::new(0usize));
-    let check_run_posts = Arc::new(Mutex::new(0usize));
 
     let gh_state = StubGitHubScanState {
         iat_token: iat_token.to_string(),
         expected_basic: expected_basic.clone(),
         git_auth_hits: Arc::clone(&git_auth_hits),
-        check_run_posts: Arc::clone(&check_run_posts),
     };
 
     let router = Router::new()
@@ -2853,8 +2837,6 @@ async fn github_server_scan_job_end_to_end_with_iat_and_no_check_runs() {
                         "token": st.iat_token,
                         "expires_at": "2099-01-01T00:00:00Z",
                         "permissions": {
-                            "checks": "write",
-                            "pull_requests": "write",
                             "contents": "read"
                         }
                     })),
@@ -2878,13 +2860,6 @@ async fn github_server_scan_job_end_to_end_with_iat_and_no_check_runs() {
                         }]
                     })),
                 )
-            }),
-        )
-        .route(
-            "/repos/acme/monorepo/check-runs",
-            post(|State(st): State<StubGitHubScanState>| async move {
-                *st.check_run_posts.lock().unwrap() += 1;
-                (StatusCode::CREATED, Json(json!({ "id": 1 })))
             }),
         )
         .fallback_service(ServeDir::new(fixture.bare_dir.clone()))
@@ -2992,12 +2967,6 @@ async fn github_server_scan_job_end_to_end_with_iat_and_no_check_runs() {
         *git_auth_hits.lock().unwrap() > 0,
         "GitHub git fetch must authenticate via x-access-token IAT"
     );
-    assert_eq!(
-        *check_run_posts.lock().unwrap(),
-        0,
-        "server-side ScanJobs must never publish GitHub Check Runs"
-    );
-
     gh_handle.abort();
     server.shutdown().await;
 }

@@ -79,7 +79,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
   const [pinnedJwksText, setPinnedJwksText] = useState("");
   const [autoProvision, setAutoProvision] = useState(false);
   const [allowedNamespacesCsv, setAllowedNamespacesCsv] = useState("");
-  const [mrNoteDefault, setMrNoteDefault] = useState(true);
   const [serverScanEnabled, setServerScanEnabled] = useState(false);
   const [connFeedback, setConnFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(
     null,
@@ -167,10 +166,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
               Analyse serveur active
             </span>
           )}
-          <span className="cc-chip" style={{ fontSize: 10.5 }}>
-            Commentaire de synthèse MR par défaut :{" "}
-            {connection.mr_note_enabled_default ? "actif" : "inactif"}
-          </span>
         </>
       ),
       details: [
@@ -181,7 +176,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
         { label: "Audience OIDC", value: connection.oidc_audience },
         { label: "Secret webhook", value: connection.has_webhook_secret ? "Configuré" : "Absent" },
         { label: "Scan serveur", value: connection.server_scan_enabled ? "Actif" : "Inactif" },
-        { label: "Notes MR", value: connection.mr_note_enabled_default ? "Actives par défaut" : "Inactives par défaut" },
         ...integrationHealthDetails(health),
       ],
     };
@@ -227,8 +221,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
     openAlertsCount:
       projectsQuery.data?.find((project) => project.slug === link.project_slug)
         ?.open_alerts_count ?? null,
-    mrNoteEnabled: link.mr_note_enabled,
-    effectiveMrNoteEnabled: link.effective_mr_note_enabled,
   }));
   const workspacePublicProjects = (projectsQuery.data ?? [])
     .filter((project) => project.is_public_scm && project.scm_provider === "gitlab")
@@ -259,7 +251,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
     setPinnedJwksText("");
     setAutoProvision(false);
     setAllowedNamespacesCsv("");
-    setMrNoteDefault(true);
     setServerScanEnabled(false);
     setConnFeedback(null);
   }
@@ -284,7 +275,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
     setPinnedJwksText("");
     setAutoProvision(conn.auto_provision_enabled);
     setAllowedNamespacesCsv(conn.allowed_namespace_ids.join(", "));
-    setMrNoteDefault(conn.mr_note_enabled_default);
     setServerScanEnabled(conn.server_scan_enabled);
     setConnFeedback(null);
   }
@@ -314,7 +304,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
           oidc_audience: oidcAudience.trim() || undefined,
           auto_provision_enabled: autoProvision,
           allowed_namespace_ids: allowedNs,
-          mr_note_enabled_default: mrNoteDefault,
           server_scan_enabled: serverScanEnabled,
           verify_connection: true,
         };
@@ -337,7 +326,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
         pinned_jwks_json: pinnedJwks,
         auto_provision_enabled: autoProvision,
         allowed_namespace_ids: allowedNs,
-        mr_note_enabled_default: mrNoteDefault,
         server_scan_enabled: serverScanEnabled,
         verify_connection: true,
       };
@@ -455,10 +443,9 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
               ) : (
                 <>
                   Créez un jeton dédié (Service Account, PrAT ou GrAT) avec le scope{" "}
-                  <code className="font-mono">api</code> et le rôle minimum{" "}
-                  <strong>Developer</strong> (requis pour publier les Commit Statuses et les notes
-                  de Merge Request ; aucun accès <code className="font-mono">read_repository</code>{" "}
-                  n’est nécessaire en mode Push CI).
+                  <code className="font-mono">api</code> pour vérifier la connexion et parcourir les
+                  projets. Aucun accès <code className="font-mono">read_repository</code> n’est
+                  nécessaire en mode Push CI.
                 </>
               ),
               fields: (
@@ -592,14 +579,6 @@ export function GitLabIntegrationTab({ me, organization }: AdminTabProps) {
                           value={pinnedJwksText}
                           onChange={(e) => setPinnedJwksText(e.target.value)}
                         />
-                      </label>
-                      <label className="cc-wizard-check">
-                        <input
-                          type="checkbox"
-                          checked={mrNoteDefault}
-                          onChange={(e) => setMrNoteDefault(e.target.checked)}
-                        />
-                        Publier un commentaire de synthèse par défaut sur les merge requests
                       </label>
                       <label className="cc-wizard-check">
                         <input

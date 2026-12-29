@@ -84,8 +84,6 @@ pub struct GitLabConnectionRow {
     pub auto_provision_enabled: bool,
     /// Optional JSON array of immutable GitLab `namespace_id` integers allowed for auto-provisioning.
     pub allowed_namespace_ids_json: Value,
-    /// Default setting for whether MR summary notes are posted on linked projects.
-    pub mr_note_enabled_default: bool,
     /// Opt-in flag enabling server-side `ScanJob` execution on linked projects (default `false`).
     pub server_scan_enabled: bool,
     /// Creation timestamp (UTC).
@@ -112,8 +110,6 @@ pub struct GitLabProjectLinkRow {
     pub gitlab_project_id: i64,
     /// Current GitLab `path_with_namespace` (informational; never used as trust anchor).
     pub path_with_namespace: String,
-    /// Optional per-project MR note override (`None` inherits `connection.mr_note_enabled_default`).
-    pub mr_note_enabled: Option<bool>,
     /// When `true`, GitLab CI OIDC uploads are rejected unless `ref_protected == true`.
     pub require_protected_ref: bool,
     /// JSON array of additional GitLab numeric project IDs allowed as `source_project_id` on fork MRs.
@@ -157,8 +153,6 @@ pub struct GitLabConnectionResponse {
     pub auto_provision_enabled: bool,
     /// Optional list of immutable GitLab `namespace_id`s permitted for auto-provisioning.
     pub allowed_namespace_ids: Vec<i64>,
-    /// Default setting for posting MR summary notes.
-    pub mr_note_enabled_default: bool,
     /// Whether opt-in server-side scanning (`ScanJob`) is enabled on this connection.
     pub server_scan_enabled: bool,
     /// Relative incoming webhook path (`POST /api/v1/webhooks/gitlab/{id}`).
@@ -188,10 +182,6 @@ pub struct GitLabProjectLinkResponse {
     pub path_with_namespace: String,
     /// Browser URL of the linked repository on its configured GitLab instance.
     pub web_url: String,
-    /// Optional per-project override; `null` inherits the connection default.
-    pub mr_note_enabled: Option<bool>,
-    /// Effective MR note setting after applying the connection default.
-    pub effective_mr_note_enabled: bool,
 }
 
 /// Request payload for `POST /api/v1/organizations/{org}/integrations/gitlab`.
@@ -228,9 +218,6 @@ pub struct CreateGitLabConnectionRequest {
     /// Optional list of approved immutable GitLab `namespace_id`s for auto-provisioning.
     #[serde(default)]
     pub allowed_namespace_ids: Vec<i64>,
-    /// Default setting for posting MR notes on linked projects (defaults to `true`).
-    #[serde(default = "default_true")]
-    pub mr_note_enabled_default: bool,
     /// Opt-in flag enabling server-side scanning (`ScanJob`) for linked projects (defaults to `false`).
     #[serde(default)]
     pub server_scan_enabled: bool,
@@ -256,7 +243,6 @@ impl fmt::Debug for CreateGitLabConnectionRequest {
             .field("has_pinned_jwks", &self.pinned_jwks_json.is_some())
             .field("auto_provision_enabled", &self.auto_provision_enabled)
             .field("allowed_namespace_ids", &self.allowed_namespace_ids)
-            .field("mr_note_enabled_default", &self.mr_note_enabled_default)
             .field("server_scan_enabled", &self.server_scan_enabled)
             .field("verify_connection", &self.verify_connection)
             .finish()
@@ -309,9 +295,6 @@ pub struct UpdateGitLabConnectionRequest {
     /// Updated list of approved immutable GitLab `namespace_id`s for auto-provisioning.
     #[serde(default)]
     pub allowed_namespace_ids: Option<Vec<i64>>,
-    /// Updated default MR note toggle.
-    #[serde(default)]
-    pub mr_note_enabled_default: Option<bool>,
     /// Updated opt-in flag enabling server-side scanning (`ScanJob`) for linked projects.
     #[serde(default)]
     pub server_scan_enabled: Option<bool>,
@@ -343,7 +326,6 @@ impl fmt::Debug for UpdateGitLabConnectionRequest {
             .field("clear_pinned_jwks", &self.clear_pinned_jwks)
             .field("auto_provision_enabled", &self.auto_provision_enabled)
             .field("allowed_namespace_ids", &self.allowed_namespace_ids)
-            .field("mr_note_enabled_default", &self.mr_note_enabled_default)
             .field("server_scan_enabled", &self.server_scan_enabled)
             .field("verify_connection", &self.verify_connection)
             .finish()
@@ -391,9 +373,6 @@ pub struct ImportGitLabProjectItem {
     /// Optional relative monorepo subpath.
     #[serde(default)]
     pub subpath: Option<String>,
-    /// Optional per-project MR note override (`null` inherits connection default).
-    #[serde(default)]
-    pub mr_note_enabled: Option<bool>,
     /// Require `ref_protected == true` on GitLab CI OIDC uploads (default `false`).
     #[serde(default)]
     pub require_protected_ref: bool,
@@ -422,8 +401,6 @@ pub struct ImportedGitLabProjectResponse {
     pub gitlab_project_id: i64,
     /// Current GitLab `path_with_namespace`.
     pub path_with_namespace: String,
-    /// Effective MR note setting (`None` inherits connection default).
-    pub mr_note_enabled: Option<bool>,
     /// Whether protected ref is required for GitLab CI OIDC uploads.
     pub require_protected_ref: bool,
     /// Additional allowed `source_project_id`s for fork MRs.
@@ -451,10 +428,6 @@ pub struct GitLabWebhookAckResponse {
     pub event: String,
     /// Optional numeric GitLab project ID extracted from the event payload.
     pub gitlab_project_id: Option<i64>,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 /// Parses a JSON array of integers (tolerating stringified integers) into `Vec<i64>`.

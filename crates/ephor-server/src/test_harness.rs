@@ -25,13 +25,8 @@ use crate::config::{
 };
 use crate::crypto::KeyRing;
 use crate::db::{self, Organization};
-use crate::ingestion::{
-    register_ingestion_handlers_with_hook, CompositePostScanHook, PostScanHook,
-};
-use crate::integrations::github::{register_github_handlers, GitHubPostScanHook, GitHubRuntime};
-use crate::integrations::gitlab::feedback::{
-    register_gitlab_feedback_handler, GitLabPostScanHook, GitLabWorkerContext,
-};
+use crate::ingestion::register_ingestion_handlers_with_hook;
+use crate::integrations::github::GitHubRuntime;
 use crate::net::{OutboundHttpClient, ProxyMode, SsrfPolicy};
 use crate::observability::serve_metrics_on_listener;
 use crate::scanner::runner::run_scanner_loop;
@@ -224,7 +219,7 @@ pub struct TestServerOptions {
     /// Maximum decompressed scan ingestion payload size in bytes (defaults to 50 MiB).
     pub max_ingestion_bytes: usize,
     /// Start an embedded PostgreSQL `SKIP LOCKED` worker running built-in handlers (`ingest_scan`,
-    /// `deliver_webhook`, `github_pr_feedback`, `gitlab_mr_feedback`).
+    /// `deliver_webhook`).
     pub run_worker: bool,
     /// Start an embedded isolated `--role scanner` loop consuming `queue = 'scanner'` (`ScanJob`s).
     pub run_scanner: bool,
@@ -535,14 +530,10 @@ impl TestServer {
                 ..WorkerConfig::default()
             };
             let mut registry = JobRegistry::new();
-            let post_scan_hook: Arc<dyn PostScanHook> = Arc::new(CompositePostScanHook::new(vec![
-                Arc::new(WebhookPostScanHook::new(
-                    worker_public_base_url,
-                    worker_webhook_max_attempts,
-                )),
-                Arc::new(GitHubPostScanHook),
-                Arc::new(GitLabPostScanHook),
-            ]));
+            let post_scan_hook = Arc::new(WebhookPostScanHook::new(
+                worker_public_base_url,
+                worker_webhook_max_attempts,
+            ));
             register_ingestion_handlers_with_hook(&mut registry, post_scan_hook);
             register_webhook_handlers(
                 &mut registry,
@@ -552,16 +543,6 @@ impl TestServer {
                     base_retry_backoff: worker_cfg.base_retry_backoff,
                 },
             );
-            register_github_handlers(&mut registry, github_runtime);
-            let mut gitlab_ctx = GitLabWorkerContext::new(
-                worker_keyring,
-                cfg.outbound_http_config(),
-                cfg.public_base_url
-                    .clone()
-                    .or_else(|| Some(base_url.clone())),
-            );
-            gitlab_ctx.conflict_retry_base_delay = Duration::from_millis(15);
-            register_gitlab_feedback_handler(&mut registry, Arc::new(gitlab_ctx));
             let worker_pool = db.pool().clone();
             let worker_shutdown = shutdown.clone();
             Some(tokio::spawn(async move {

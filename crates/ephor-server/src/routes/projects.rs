@@ -578,7 +578,6 @@ async fn load_project_alert_counts(
             AND (td.expires_at IS NULL OR td.expires_at > now())
          WHERE a.project_id = ANY($1)
            AND a.tracked_branch_id IS NOT NULL
-           AND a.pr_number IS NULL
            AND a.presence = 'open'
            AND td.id IS NULL
          GROUP BY a.project_id",

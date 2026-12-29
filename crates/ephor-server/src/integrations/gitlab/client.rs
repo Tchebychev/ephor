@@ -1,13 +1,12 @@
 //! SSRF-hardened GitLab REST API v4 bot client (`PrAT`, `GrAT`, and Free `Service Accounts`).
 
 use std::fmt;
-use std::time::Duration;
 
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use reqwest::header::{HeaderValue, ACCEPT, CONTENT_TYPE};
 use reqwest::{Method, StatusCode};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -17,17 +16,8 @@ use crate::integrations::gitlab::DEFAULT_GITLAB_BASE_URL;
 use crate::integrations::RemoteGitReference;
 use crate::net::{OutboundHttpClient, OutboundHttpConfig, OutboundHttpError};
 
-/// Maximum number of retries after HTTP `409 Conflict` (or `429`) when posting a Commit Status.
-pub const COMMIT_STATUS_MAX_CONFLICT_RETRIES: usize = 4;
-
 const GITLAB_REFERENCE_PAGE_SIZE: u32 = 100;
 const MAX_GITLAB_REFERENCE_PAGES: u32 = 50;
-
-/// Default base backoff delay before retrying a `409 Conflict` Commit Status update.
-pub const DEFAULT_CONFLICT_RETRY_BASE_DELAY: Duration = Duration::from_millis(100);
-
-/// Maximum character length allowed by GitLab Commit Statuses API for `description`, `target_url`, `ref`.
-const GITLAB_STATUS_FIELD_MAX_CHARS: usize = 255;
 
 /// Errors returned by [`GitLabClient`].
 #[derive(Debug, Error)]
@@ -130,83 +120,6 @@ pub struct GitLabRemoteNamespace {
     pub id: i64,
 }
 
-/// Allowed states for GitLab Commit Statuses (`POST /api/v4/projects/:id/statuses/:sha`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CommitStatusState {
-    /// Scan / pipeline passed.
-    Success,
-    /// Scan / Security Gate failed.
-    Failed,
-    /// Scan could not complete cleanly / canceled.
-    Canceled,
-    /// Pending evaluation.
-    Pending,
-    /// Running evaluation.
-    Running,
-}
-
-impl CommitStatusState {
-    /// Returns the canonical GitLab API state string.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Success => "success",
-            Self::Failed => "failed",
-            Self::Canceled => "canceled",
-            Self::Pending => "pending",
-            Self::Running => "running",
-        }
-    }
-}
-
-/// Request payload for `POST /api/v4/projects/:id/statuses/:sha`.
-#[derive(Debug, Clone, Serialize)]
-pub struct CommitStatusRequest {
-    /// Commit status state (`success`, `failed`, `canceled`, ...).
-    pub state: CommitStatusState,
-    /// Status check context name (always `"ephor"`).
-    pub name: String,
-    /// Concise status description (truncated to <= 255 characters per GitLab API).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    /// Optional deep link to `ephor Server` (truncated / omitted if > 255 characters).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub target_url: Option<String>,
-    /// Optional Git ref name (<= 255 characters).
-    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
-    pub ref_name: Option<String>,
-    /// Optional GitLab `pipeline_id` ensuring the status attaches to the exact MR pipeline.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pipeline_id: Option<i64>,
-}
-
-/// Response returned by GitLab Commit Statuses API.
-#[derive(Debug, Clone, Deserialize)]
-pub struct CommitStatusResponse {
-    /// Commit status ID assigned by GitLab.
-    pub id: i64,
-    /// Recorded state.
-    pub status: String,
-    /// Optional attached `pipeline_id`.
-    #[serde(default)]
-    pub pipeline_id: Option<i64>,
-}
-
-/// Response returned by GitLab MR Notes API (`POST` / `PUT /merge_requests/:iid/notes`).
-#[derive(Debug, Clone, Deserialize)]
-pub struct GitLabNote {
-    /// Numeric note identifier persisted in `gitlab_mr_notes` for idempotent updates.
-    pub id: i64,
-    /// Rendered note body returned by GitLab.
-    #[serde(default)]
-    pub body: String,
-}
-
-#[derive(Debug, Serialize)]
-struct NoteBodyPayload<'a> {
-    body: &'a str,
-}
-
 #[derive(Debug, Deserialize)]
 struct GitLabSelfTokenInfo {
     #[serde(default)]
@@ -223,7 +136,6 @@ pub struct GitLabClient {
     base_url: String,
     access_token: Zeroizing<String>,
     http: OutboundHttpClient,
-    conflict_retry_base_delay: Duration,
 }
 
 impl fmt::Debug for GitLabClient {
@@ -232,7 +144,6 @@ impl fmt::Debug for GitLabClient {
             .field("base_url", &self.base_url)
             .field("access_token", &"[REDACTED]")
             .field("http", &self.http)
-            .field("conflict_retry_base_delay", &self.conflict_retry_base_delay)
             .finish()
     }
 }
@@ -261,15 +172,7 @@ impl GitLabClient {
             base_url: base,
             access_token,
             http,
-            conflict_retry_base_delay: DEFAULT_CONFLICT_RETRY_BASE_DELAY,
         })
-    }
-
-    /// Overrides the base backoff delay used when retrying HTTP `409 Conflict` Commit Status responses.
-    #[must_use]
-    pub fn with_conflict_retry_base_delay(mut self, delay: Duration) -> Self {
-        self.conflict_retry_base_delay = delay;
-        self
     }
 
     /// Verifies live connectivity, bot token authentication, required `api` scope (when exposed
@@ -311,7 +214,7 @@ impl GitLabClient {
                         if !info.scopes.iter().any(|sc| sc == "api") {
                             let found = info.scopes.join(", ");
                             return Err(format!(
-                                "Scope GitLab « api » manquant sur ce jeton (scopes détectés : {found}). Le scope « api » est requis pour publier les Commit Statuses et les notes de Merge Request."
+                                "Scope GitLab « api » manquant sur ce jeton (scopes détectés : {found}). Le scope « api » est requis pour gérer la connexion et lister les projets."
                             ));
                         }
                         scope_confirmed = true;
@@ -549,132 +452,6 @@ impl GitLabClient {
         Ok(references)
     }
 
-    /// Publishes a GitLab Commit Status (`POST /api/v4/projects/:id/statuses/:sha`) with automatic
-    /// exponential retry on HTTP `409 Conflict` (concurrent status transition race) and `429`.
-    pub async fn post_commit_status(
-        &self,
-        gitlab_project_id: i64,
-        sha: &str,
-        req: &CommitStatusRequest,
-    ) -> Result<CommitStatusResponse, GitLabClientError> {
-        let sha_trimmed = sha.trim();
-        if sha_trimmed.is_empty()
-            || !sha_trimmed
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        {
-            return Err(GitLabClientError::InvalidInput(
-                "commit SHA contains invalid characters".to_string(),
-            ));
-        }
-
-        let sanitized_req = CommitStatusRequest {
-            state: req.state,
-            name: truncate_gitlab_field(&req.name, GITLAB_STATUS_FIELD_MAX_CHARS),
-            description: req
-                .description
-                .as_deref()
-                .map(|d| truncate_gitlab_field(d, GITLAB_STATUS_FIELD_MAX_CHARS)),
-            target_url: req
-                .target_url
-                .as_deref()
-                .filter(|u| u.chars().count() <= GITLAB_STATUS_FIELD_MAX_CHARS)
-                .map(str::to_string),
-            ref_name: req
-                .ref_name
-                .as_deref()
-                .map(|r| truncate_gitlab_field(r, GITLAB_STATUS_FIELD_MAX_CHARS)),
-            pipeline_id: req.pipeline_id,
-        };
-
-        let body_bytes = serde_json::to_vec(&sanitized_req)
-            .map_err(|err| GitLabClientError::InvalidInput(err.to_string()))?;
-        let url = format!(
-            "{}/api/v4/projects/{gitlab_project_id}/statuses/{sha_trimmed}",
-            self.base_url
-        );
-
-        let mut attempt = 0usize;
-        loop {
-            let resp = self
-                .send_authenticated(Method::POST, &url, Some(body_bytes.clone()))
-                .await?;
-            let status = resp.status();
-
-            if status.is_success() {
-                return parse_json_response(resp).await;
-            }
-
-            let is_retryable =
-                status == StatusCode::CONFLICT || status == StatusCode::TOO_MANY_REQUESTS;
-            if is_retryable && attempt < COMMIT_STATUS_MAX_CONFLICT_RETRIES {
-                let retry_after = resp
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.trim().parse::<u64>().ok())
-                    .map(Duration::from_secs);
-                let exponent = u32::try_from(attempt).unwrap_or(4).min(6);
-                let backoff = retry_after.unwrap_or_else(|| {
-                    self.conflict_retry_base_delay
-                        .saturating_mul(1u32 << exponent)
-                });
-                attempt += 1;
-                tracing::info!(
-                    gitlab_project_id,
-                    sha = sha_trimmed,
-                    status = status.as_u16(),
-                    attempt,
-                    backoff_ms = backoff.as_millis(),
-                    "retrying GitLab Commit Status update after retryable status"
-                );
-                tokio::time::sleep(backoff).await;
-                continue;
-            }
-
-            return Err(extract_api_error(resp).await);
-        }
-    }
-
-    /// Creates a new Merge Request note (`POST /api/v4/projects/:id/merge_requests/:iid/notes`).
-    pub async fn create_mr_note(
-        &self,
-        gitlab_project_id: i64,
-        mr_iid: i32,
-        body: &str,
-    ) -> Result<GitLabNote, GitLabClientError> {
-        let url = format!(
-            "{}/api/v4/projects/{gitlab_project_id}/merge_requests/{mr_iid}/notes",
-            self.base_url
-        );
-        let payload = serde_json::to_vec(&NoteBodyPayload { body })
-            .map_err(|err| GitLabClientError::InvalidInput(err.to_string()))?;
-        let resp = self
-            .send_authenticated(Method::POST, &url, Some(payload))
-            .await?;
-        parse_json_response(resp).await
-    }
-
-    /// Updates an existing Merge Request note (`PUT /api/v4/projects/:id/merge_requests/:iid/notes/:note_id`).
-    pub async fn update_mr_note(
-        &self,
-        gitlab_project_id: i64,
-        mr_iid: i32,
-        note_id: i64,
-        body: &str,
-    ) -> Result<GitLabNote, GitLabClientError> {
-        let url = format!(
-            "{}/api/v4/projects/{gitlab_project_id}/merge_requests/{mr_iid}/notes/{note_id}",
-            self.base_url
-        );
-        let payload = serde_json::to_vec(&NoteBodyPayload { body })
-            .map_err(|err| GitLabClientError::InvalidInput(err.to_string()))?;
-        let resp = self
-            .send_authenticated(Method::PUT, &url, Some(payload))
-            .await?;
-        parse_json_response(resp).await
-    }
-
     async fn send_authenticated(
         &self,
         method: Method,
@@ -734,16 +511,5 @@ async fn extract_api_error(resp: reqwest::Response) -> GitLabClientError {
         } else {
             snippet
         },
-    }
-}
-
-fn truncate_gitlab_field(input: &str, max_chars: usize) -> String {
-    let mut iter = input.chars();
-    let collected: String = iter.by_ref().take(max_chars).collect();
-    if iter.next().is_some() && max_chars > 3 {
-        let prefix: String = collected.chars().take(max_chars - 3).collect();
-        format!("{prefix}...")
-    } else {
-        collected
     }
 }

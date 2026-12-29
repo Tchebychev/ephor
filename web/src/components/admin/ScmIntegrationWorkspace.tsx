@@ -48,10 +48,6 @@ export interface ScmWorkspaceProject {
   repositoryFullName: string;
   repositoryUrl: string | null;
   openAlertsCount: number | null;
-  mrNoteEnabled?: boolean | null;
-  effectiveMrNoteEnabled?: boolean;
-  mrNoteDefault?: boolean;
-  onChangeMrNote?: (value: boolean | null) => void;
 }
 
 export function ScmIntegrationWorkspace({
@@ -457,7 +453,6 @@ function ProjectLinksTable({
             <th scope="col">Dépôt distant</th>
             <th scope="col">Branche</th>
             <th scope="col">Alertes ouvertes</th>
-            <th scope="col">Commentaires PR / notes MR</th>
           </tr>
         </thead>
         <tbody>
@@ -493,38 +488,6 @@ function ProjectLinksTable({
               </td>
               <td className="font-mono">{project.defaultBranch}</td>
               <td>{project.openAlertsCount ?? "—"}</td>
-              <td>
-                {project.onChangeMrNote ? (
-                  <select
-                    className="cc-input scm-workspace__note-select"
-                    aria-label={`Commentaire PR ou note MR pour ${project.projectSlug}`}
-                    value={
-                      project.mrNoteEnabled == null
-                        ? "inherit"
-                        : project.mrNoteEnabled
-                          ? "enabled"
-                          : "disabled"
-                    }
-                    onChange={(event) =>
-                      project.onChangeMrNote?.(
-                        event.currentTarget.value === "inherit"
-                          ? null
-                          : event.currentTarget.value === "enabled",
-                      )
-                    }
-                  >
-                    <option value="inherit">
-                      Hérité ({project.mrNoteDefault ? "Activé" : "Désactivé"})
-                    </option>
-                    <option value="enabled">Activé</option>
-                    <option value="disabled">Désactivé</option>
-                  </select>
-                ) : project.effectiveMrNoteEnabled === undefined ? (
-                  <span className="scm-workspace__not-applicable">—</span>
-                ) : (
-                  <span>{project.effectiveMrNoteEnabled ? "Activée" : "Désactivée"}</span>
-                )}
-              </td>
             </tr>
           ))}
         </tbody>

@@ -66,7 +66,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
   const [oidcAllowedOwnerId, setOidcAllowedOwnerId] = useState("");
   const [pinnedJwksText, setPinnedJwksText] = useState("");
   const [autoProvision, setAutoProvision] = useState(false);
-  const [prCommentDefault, setPrCommentDefault] = useState(true);
   const [serverScanEnabled, setServerScanEnabled] = useState(false);
   const [formFeedback, setFormFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [installationToDelete, setInstallationToDelete] =
@@ -169,7 +168,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
     setOidcAllowedOwnerId("");
     setPinnedJwksText("");
     setAutoProvision(false);
-    setPrCommentDefault(true);
     setServerScanEnabled(false);
     setFormFeedback(null);
   }
@@ -196,7 +194,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
     setOidcAllowedOwnerId(inst.oidc_allowed_owner_id ? String(inst.oidc_allowed_owner_id) : "");
     setPinnedJwksText("");
     setAutoProvision(inst.auto_provision_enabled);
-    setPrCommentDefault(inst.pr_comment_enabled_default);
     setServerScanEnabled(inst.server_scan_enabled);
     setFormFeedback(null);
   }
@@ -242,7 +239,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
           oidc_allowed_owner_id: parsedOwnerId,
           clear_oidc_allowed_owner_id: !oidcAllowedOwnerId.trim(),
           auto_provision_enabled: autoProvision,
-          pr_comment_enabled_default: prCommentDefault,
           server_scan_enabled: serverScanEnabled,
           verify_connection: true,
         });
@@ -266,7 +262,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
         pinned_jwks_json: pinnedJwks,
         oidc_allowed_owner_id: parsedOwnerId,
         auto_provision_enabled: autoProvision,
-        pr_comment_enabled_default: prCommentDefault,
         server_scan_enabled: serverScanEnabled,
         verify_connection: true,
       });
@@ -319,24 +314,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
     },
   });
 
-  const updateLinkMutation = useMutation({
-    mutationFn: ({
-      projectSlug,
-      prComment,
-    }: {
-      projectSlug: string;
-      prComment: boolean | null;
-    }) =>
-      api.updateGitHubProjectLink(organization.slug, projectSlug, {
-        pr_comment_enabled: prComment,
-      }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: ["github-links", organization.slug, activeInstallation?.id],
-      });
-    },
-  });
-
   function copyWebhook(inst: GitHubInstallationResponse) {
     const fullUrl = inst.webhook_url.startsWith("http")
       ? inst.webhook_url
@@ -383,10 +360,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
     openAlertsCount:
       projectsQuery.data?.find((project) => project.slug === link.project_slug)
         ?.open_alerts_count ?? null,
-    mrNoteEnabled: link.pr_comment_enabled,
-    mrNoteDefault: activeInstallation?.pr_comment_enabled_default,
-    onChangeMrNote: (value) =>
-      updateLinkMutation.mutate({ projectSlug: link.project_slug, prComment: value }),
   }));
   const workspacePublicProjects = (projectsQuery.data ?? [])
     .filter((project) => project.is_public_scm && project.scm_provider === "github")
@@ -463,21 +436,13 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
               heading: "Configurer l’accès",
               help: serverScanEnabled ? (
                 <>
-                  L’analyse côté serveur est activée : permissions requises de la GitHub App :{" "}
-                  <code className="font-mono">checks:write</code>,{" "}
-                  <code className="font-mono">pull_requests:write</code>,{" "}
-                  <code className="font-mono">metadata:read</code> et{" "}
-                  <code className="font-mono">contents:read</code> (lecture seule du dépôt pour les
-                  ScanJobs serveur).
+                  L’analyse côté serveur est activée : permission{" "}
+                  <code className="font-mono">contents:read</code> requise pour lire le dépôt ;{" "}
+                  <code className="font-mono">metadata:read</code> reste nécessaire pour la liaison.
                 </>
               ) : (
                 <>
-                  Permissions minimales de la GitHub App :{" "}
-                  <code className="font-mono">checks:write</code>,{" "}
-                  <code className="font-mono">pull_requests:write</code>,{" "}
-                  <code className="font-mono">metadata:read</code> (aucun accès{" "}
-                  <code className="font-mono">contents</code> ni GitHub Advanced Security requis en
-                  mode Push CI).
+                  Permission minimale de la GitHub App : <code className="font-mono">metadata:read</code>.
                 </>
               ),
               fields: (
@@ -619,14 +584,6 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
                       <label className="cc-wizard-check">
                         <input
                           type="checkbox"
-                          checked={prCommentDefault}
-                          onChange={(e) => setPrCommentDefault(e.target.checked)}
-                        />
-                        Publier un commentaire de synthèse par défaut sur les pull requests
-                      </label>
-                      <label className="cc-wizard-check">
-                        <input
-                          type="checkbox"
                           checked={autoProvision}
                           onChange={(e) => setAutoProvision(e.target.checked)}
                         />
@@ -708,8 +665,7 @@ export function GitHubIntegrationTab({ me, organization }: AdminTabProps) {
             <>
               L’installation <strong>{installationToDelete.name}</strong> (App #
               <code className="font-mono">{installationToDelete.app_id}</code>) ainsi que sa clé
-              privée RSA et son secret webhook chiffrés seront supprimés. Les retours Check Runs et
-              PR associés s’arrêteront.
+              privée RSA et son secret webhook chiffrés seront supprimés.
             </>
           ) : null
         }

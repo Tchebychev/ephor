@@ -289,8 +289,7 @@ pub const fn effective_bucket(
     }
 }
 
-/// Structured event emitted after a `ScanRun` finishes correlation so downstream SCM feedback
-/// (`#61`/`#62`) and outbound webhooks (`#63`) can plug in cleanly.
+/// Structured event emitted after a `ScanRun` finishes correlation for outbound webhooks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanCompletedEvent {
     /// Completed scan run identifier.
@@ -299,8 +298,6 @@ pub struct ScanCompletedEvent {
     pub organization_id: Uuid,
     /// Owning project identifier.
     pub project_id: Uuid,
-    /// Pull Request / Merge Request number when this scan was a PR/MR delta.
-    pub pr_number: Option<i32>,
     /// `true` when this `ScanRun` originated from a server-side `ScanJob` (`source = 'server_scanner'`).
     pub is_server_scan: bool,
     /// Final server Security Gate verdict.
@@ -314,52 +311,19 @@ pub struct ScanCompletedEvent {
 /// Boxed future returned by [`PostScanHook`].
 pub type PostScanHookFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>>;
 
-/// Extension hook invoked after a `ScanRun` completes correlation (extension point for `#61`/`#62`/`#63`).
+/// Extension hook invoked after a `ScanRun` completes correlation.
 pub trait PostScanHook: fmt::Debug + Send + Sync + 'static {
     /// Called after `scan_run` commits in PostgreSQL with `status = 'completed'`.
     fn on_scan_completed(&self, pool: PgPool, event: ScanCompletedEvent) -> PostScanHookFuture;
 }
 
-/// Default no-op [`PostScanHook`] used until SCM feedback and webhook dispatch hooks are mounted.
+/// Default no-op [`PostScanHook`] used when no post-scan processing is configured.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoopPostScanHook;
 
 impl PostScanHook for NoopPostScanHook {
     fn on_scan_completed(&self, _pool: PgPool, _event: ScanCompletedEvent) -> PostScanHookFuture {
         Box::pin(async { Ok(()) })
-    }
-}
-
-/// Composes multiple [`PostScanHook`] implementations so independent integrations (GitHub, GitLab,
-/// outbound webhooks) run after each completed `ScanRun` without colliding.
-#[derive(Debug, Default, Clone)]
-pub struct CompositePostScanHook {
-    hooks: Vec<Arc<dyn PostScanHook>>,
-}
-
-impl CompositePostScanHook {
-    /// Creates a composite hook from an ordered list of [`PostScanHook`] implementations.
-    pub fn new(hooks: Vec<Arc<dyn PostScanHook>>) -> Self {
-        Self { hooks }
-    }
-}
-
-impl PostScanHook for CompositePostScanHook {
-    fn on_scan_completed(&self, pool: PgPool, event: ScanCompletedEvent) -> PostScanHookFuture {
-        let hooks = self.hooks.clone();
-        Box::pin(async move {
-            let mut errors = Vec::new();
-            for hook in hooks {
-                if let Err(err) = hook.on_scan_completed(pool.clone(), event.clone()).await {
-                    errors.push(err);
-                }
-            }
-            if errors.is_empty() {
-                Ok(())
-            } else {
-                Err(errors.join("; "))
-            }
-        })
     }
 }
 

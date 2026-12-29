@@ -120,20 +120,3 @@ pub(crate) async fn ensure_tracked_reference(
         .fetch_one(&mut **tx)
         .await
 }
-
-pub(crate) async fn find_tracked_branch_or_default(
-    tx: &mut Transaction<'_, Postgres>,
-    project_id: Uuid,
-    branch_name: &str,
-) -> Result<Option<Uuid>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT id FROM tracked_branches
-         WHERE project_id = $1 AND ref_kind = 'branch' AND (name = $2 OR is_default)
-         ORDER BY (name = $2) DESC
-         LIMIT 1",
-    )
-    .bind(project_id)
-    .bind(branch_name)
-    .fetch_optional(&mut **tx)
-    .await
-}

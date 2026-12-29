@@ -106,15 +106,15 @@ pub struct OrgAlertsQuery {
     /// Optional project slug or UUID filter.
     #[serde(default)]
     pub project: Option<String>,
-    /// Optional `TrackedBranch` name filter (mutually exclusive with `pr_number`).
+    /// Optional `TrackedBranch` name filter.
     #[serde(default)]
     pub branch: Option<String>,
-    /// Full `refs/heads/...` or `refs/tags/...` reference, mutually exclusive with `branch` and `pr_number`.
+    /// Full `refs/heads/...` or `refs/tags/...` reference, mutually exclusive with `branch`.
     #[serde(default, rename = "ref")]
     pub git_ref: Option<String>,
-    /// Optional Pull Request / Merge Request number filter (isolated PR-delta alerts).
-    #[serde(default)]
-    pub pr_number: Option<i32>,
+    #[serde(default, rename = "pr_number")]
+    #[param(ignore)]
+    legacy_pr_number: Option<i32>,
     /// Optional pillar filter (`sast`, `sca`, or `secrets`).
     #[serde(default)]
     pub pillar: Option<String>,
@@ -138,15 +138,15 @@ pub struct OrgAlertsQuery {
 /// Query parameters for `GET /api/v1/projects/{org}/{project}/alerts`.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 pub struct ProjectAlertsQuery {
-    /// Optional `TrackedBranch` name filter (mutually exclusive with `pr_number`).
+    /// Optional `TrackedBranch` name filter.
     #[serde(default)]
     pub branch: Option<String>,
-    /// Full `refs/heads/...` or `refs/tags/...` reference, mutually exclusive with `branch` and `pr_number`.
+    /// Full `refs/heads/...` or `refs/tags/...` reference, mutually exclusive with `branch`.
     #[serde(default, rename = "ref")]
     pub git_ref: Option<String>,
-    /// Optional Pull Request / Merge Request number filter (isolated PR-delta alerts).
-    #[serde(default)]
-    pub pr_number: Option<i32>,
+    #[serde(default, rename = "pr_number")]
+    #[param(ignore)]
+    legacy_pr_number: Option<i32>,
     /// Optional pillar filter (`sast`, `sca`, or `secrets`).
     #[serde(default)]
     pub pillar: Option<String>,
@@ -191,13 +191,18 @@ pub async fn list_org_alerts(
     Path(org_ref): Path<String>,
     Query(query): Query<OrgAlertsQuery>,
 ) -> ApiResult<Json<AlertListResponse>> {
+    if query.legacy_pr_number.is_some() {
+        return Err(ApiError::bad_request(
+            "PR/MR Delta alert scopes are no longer supported",
+        ));
+    }
+
     let org = db::find_organization(&state.pool, &org_ref).await?;
     let caller = principal.into_org_caller(org.id)?;
     let options = build_query_options(
         query.project.as_deref(),
         query.branch,
         query.git_ref,
-        query.pr_number,
         query.pillar.as_deref(),
         query.severity.as_deref(),
         query.bucket.as_deref(),
@@ -210,7 +215,7 @@ pub async fn list_org_alerts(
     Ok(Json(response))
 }
 
-/// Lists and filters `Alert`s for a specific `Project` (supports `TrackedBranch` or PR-delta views).
+/// Lists and filters `Alert`s for a specific `Project`.
 #[utoipa::path(
     get,
     path = "/api/v1/projects/{org}/{project}/alerts",
@@ -234,13 +239,18 @@ pub async fn list_project_alerts(
     Path((org_ref, project_ref)): Path<(String, String)>,
     Query(query): Query<ProjectAlertsQuery>,
 ) -> ApiResult<Json<AlertListResponse>> {
+    if query.legacy_pr_number.is_some() {
+        return Err(ApiError::bad_request(
+            "PR/MR Delta alert scopes are no longer supported",
+        ));
+    }
+
     let org = db::find_organization(&state.pool, &org_ref).await?;
     let caller = principal.into_org_caller(org.id)?;
     let options = build_query_options(
         Some(&project_ref),
         query.branch,
         query.git_ref,
-        query.pr_number,
         query.pillar.as_deref(),
         query.severity.as_deref(),
         query.bucket.as_deref(),
@@ -429,7 +439,6 @@ fn build_query_options(
     project: Option<&str>,
     branch: Option<String>,
     git_ref: Option<String>,
-    pr_number: Option<i32>,
     pillar_raw: Option<&str>,
     severity_raw: Option<&str>,
     bucket_raw: Option<&str>,
@@ -461,7 +470,6 @@ fn build_query_options(
             .map(str::to_string),
         branch,
         git_ref,
-        pr_number,
         pillar,
         severity,
         bucket,

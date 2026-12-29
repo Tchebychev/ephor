@@ -45,9 +45,6 @@ pub struct WebhookScanRef {
     pub ref_name: String,
     /// Git commit SHA.
     pub commit_sha: String,
-    /// Optional Pull Request / Merge Request number.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pr_number: Option<i32>,
     /// Execution mode (`full`, `diff`, `staged`).
     pub mode: String,
     /// Security Gate verdict (`pass`, `fail`, `pending`).
@@ -302,7 +299,6 @@ fn sanitize_scan_ref(scan: &WebhookScanRef) -> WebhookScanRef {
         scan_run_id: scan.scan_run_id,
         ref_name: sanitize_bounded_text(&scan.ref_name, MAX_SHORT_FIELD_CHARS),
         commit_sha: sanitize_bounded_text(&scan.commit_sha, MAX_SHORT_FIELD_CHARS),
-        pr_number: scan.pr_number,
         mode: sanitize_bounded_text(&scan.mode, 32),
         quality_gate_status: sanitize_bounded_text(&scan.quality_gate_status, 32),
         deep_link: sanitize_bounded_text(&scan.deep_link, MAX_LINK_CHARS),
@@ -382,7 +378,6 @@ mod tests {
                 scan_run_id: Uuid::new_v4(),
                 ref_name: "main".to_string(),
                 commit_sha: "abcdef1234567890".to_string(),
-                pr_number: None,
                 mode: "full".to_string(),
                 quality_gate_status: "fail".to_string(),
                 deep_link: build_deep_link(

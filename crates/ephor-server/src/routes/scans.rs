@@ -27,9 +27,7 @@ use crate::auth::session::{sha256_hex, AuthenticatedSession};
 use crate::auth::token::{verify_bearer_token, ApiTokenPermission, AuthenticatedApiToken};
 use crate::db;
 use crate::error::{ApiError, ApiErrorBody, ApiResult};
-use crate::git_refs::{
-    ensure_tracked_reference, find_tracked_branch_or_default, GitRefKind, GitReference,
-};
+use crate::git_refs::{ensure_tracked_reference, GitRefKind, GitReference};
 use crate::ingestion::{
     QualityGateStatus, ScanFormat, ScanRunMode, ScanRunStatus, INGEST_SCAN_MAX_ATTEMPTS,
     JOB_TYPE_INGEST_SCAN,
@@ -186,11 +184,13 @@ pub struct IngestScanContext {
     /// Scan execution mode (`full`, `diff`, or `staged`; defaults to `full`).
     #[serde(default)]
     pub mode: Option<ScanRunMode>,
-    /// Pull Request / Merge Request number for isolated PR-delta evaluation.
+    /// Legacy PR/MR Delta metadata, accepted only to return an explicit unsupported-feature error.
     #[serde(default)]
+    #[schema(ignore)]
     pub pr_number: Option<i32>,
-    /// Target `TrackedBranch` name for PR/MR delta comparison (defaults to project default branch).
+    /// Legacy PR/MR Delta metadata, accepted only to return an explicit unsupported-feature error.
     #[serde(default)]
+    #[schema(ignore)]
     pub pr_base_branch: Option<String>,
     /// Optional explicit idempotency key (overrides natural composite key).
     #[serde(default)]
@@ -226,18 +226,14 @@ pub struct ScanRunResponse {
     pub organization_slug: String,
     /// Owning `Project` slug.
     pub project_slug: String,
-    /// Associated `TrackedBranch` identifier (scanned branch, or target branch for PR deltas).
+    /// Associated `TrackedBranch` identifier.
     pub tracked_branch_id: Option<Uuid>,
     /// Normalized branch or ref name.
     pub ref_name: String,
-    /// Full Git reference for a branch or tag scan; absent on PR/MR scans.
+    /// Full Git reference for a branch or tag scan.
     pub git_ref: Option<String>,
     /// Git commit SHA.
     pub commit_sha: String,
-    /// Optional Pull Request / Merge Request number (`None` for branch scans).
-    pub pr_number: Option<i32>,
-    /// Target `TrackedBranch` name for PR/MR delta scans.
-    pub pr_base_branch: Option<String>,
     /// Execution mode (`full`, `diff`, `staged`).
     pub mode: ScanRunMode,
     /// Ingested report format (`ephor_json`, `sarif`).
@@ -280,8 +276,6 @@ struct ScanRunDetailRow {
     ref_kind: Option<GitRefKind>,
     tracked_ref_name: Option<String>,
     commit_sha: String,
-    pr_number: Option<i32>,
-    pr_base_branch: Option<String>,
     mode: String,
     format: String,
     idempotency_key: String,
@@ -431,6 +425,21 @@ pub async fn ingest_scan(
     let (envelope_ctx, mut report_value, _unredacted_payload) =
         extract_envelope_or_report(root_value, payload_bytes, state.max_ingestion_bytes)?;
 
+    if envelope_ctx.pr_number.is_some()
+        || envelope_ctx.pr_base_branch.is_some()
+        || header_str(&headers, "x-ephor-pr-number").is_some()
+        || header_str(&headers, "x-ephor-pr-base-branch").is_some()
+        || oidc_hints
+            .ref_name
+            .as_deref()
+            .is_some_and(|ref_name| ref_name.trim().starts_with("refs/pull/"))
+        || oidc_hints.base_ref.is_some()
+    {
+        return Err(ApiError::bad_request(
+            "PR/MR Delta scans are no longer supported",
+        ));
+    }
+
     let format = resolve_format(
         explicit_query_format,
         &headers,
@@ -446,23 +455,10 @@ pub async fn ingest_scan(
             .or(oidc_hints.sha.as_deref()),
     )?;
     let mode = resolve_mode(&headers, envelope_ctx.mode)?;
-    let pr_number = resolve_pr_number(
-        &headers,
-        envelope_ctx.pr_number,
-        oidc_hints.ref_name.as_deref(),
-    )?;
     let (ref_name, tracked_ref) = resolve_scan_reference(
         &headers,
         envelope_ctx.ref_name.as_deref(),
         &oidc_hints,
-        pr_number,
-        &project.default_branch,
-    )?;
-    let pr_base_branch = resolve_pr_base_branch(
-        &headers,
-        envelope_ctx.pr_base_branch.as_deref(),
-        oidc_hints.base_ref.as_deref(),
-        pr_number,
         &project.default_branch,
     )?;
     let verified_oidc_ci_run_id = if oidc_hints.prefer_oidc_ci_run_id {
@@ -501,7 +497,6 @@ pub async fn ingest_scan(
             project.id,
             &commit_sha,
             &ref_name,
-            pr_number,
             mode,
             format,
             ci_run_id.as_deref(),
@@ -509,10 +504,7 @@ pub async fn ingest_scan(
         ),
     };
     // Tag keys must not replay legacy branch records or explicit keys used for a branch.
-    let idempotency_key = if tracked_ref
-        .as_ref()
-        .is_some_and(|r| r.kind == GitRefKind::Tag)
-    {
+    let idempotency_key = if tracked_ref.kind == GitRefKind::Tag {
         format!("tag:{idempotency_key}")
     } else {
         idempotency_key
@@ -525,19 +517,16 @@ pub async fn ingest_scan(
 
     let mut tx = state.pool.begin().await?;
 
-    let tracked_branch_id = if let Some(reference) = tracked_ref {
-        Some(ensure_tracked_reference(&mut tx, project.id, reference.kind, reference.name).await?)
-    } else {
-        let base_branch = pr_base_branch.as_deref().unwrap_or(&project.default_branch);
-        find_tracked_branch_or_default(&mut tx, project.id, base_branch).await?
-    };
+    let tracked_branch_id = Some(
+        ensure_tracked_reference(&mut tx, project.id, tracked_ref.kind, tracked_ref.name).await?,
+    );
 
     let inserted: Option<(Uuid, String)> = sqlx::query_as(
         "INSERT INTO scan_runs (
-            project_id, tracked_branch_id, ref_name, commit_sha, pr_number, pr_base_branch,
+            project_id, tracked_branch_id, ref_name, commit_sha,
             mode, format, idempotency_key, ci_run_id, status, quality_gate_status, raw_payload
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued', 'pending', $11)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'queued', 'pending', $9)
          ON CONFLICT (project_id, idempotency_key) DO NOTHING
          RETURNING id, status",
     )
@@ -545,8 +534,6 @@ pub async fn ingest_scan(
     .bind(tracked_branch_id)
     .bind(&ref_name)
     .bind(&commit_sha)
-    .bind(pr_number)
-    .bind(&pr_base_branch)
     .bind(mode.as_str())
     .bind(format.as_str())
     .bind(&idempotency_key)
@@ -567,23 +554,17 @@ pub async fn ingest_scan(
         .await?;
         (id, status, false)
     } else {
-        let (existing_id, existing_status, existing_ref, existing_pr): (
-            Uuid,
-            String,
-            Option<Uuid>,
-            Option<i32>,
-        ) = sqlx::query_as(
-            "SELECT id, status, tracked_branch_id, pr_number
+        let (existing_id, existing_status, existing_ref): (Uuid, String, Option<Uuid>) =
+            sqlx::query_as(
+                "SELECT id, status, tracked_branch_id
              FROM scan_runs
              WHERE project_id = $1 AND idempotency_key = $2",
-        )
-        .bind(project.id)
-        .bind(&idempotency_key)
-        .fetch_one(&mut *tx)
-        .await?;
-        if existing_pr != pr_number
-            || (pr_number.is_none() && existing_ref.is_some() && existing_ref != tracked_branch_id)
-        {
+            )
+            .bind(project.id)
+            .bind(&idempotency_key)
+            .fetch_one(&mut *tx)
+            .await?;
+        if existing_ref != tracked_branch_id {
             return Err(ApiError::conflict(
                 "idempotency key already used for a different scan scope",
             ));
@@ -609,7 +590,6 @@ pub async fn ingest_scan(
                     "project_slug": project.slug,
                     "ref_name": ref_name,
                     "commit_sha": commit_sha,
-                    "pr_number": pr_number,
                     "mode": mode.as_str(),
                     "format": format.as_str(),
                 }),
@@ -658,8 +638,6 @@ pub async fn get_scan_run(
                 tb.ref_kind,
                 tb.name AS tracked_ref_name,
                 sr.commit_sha,
-                sr.pr_number,
-                sr.pr_base_branch,
                 sr.mode,
                 sr.format,
                 sr.idempotency_key,
@@ -678,7 +656,8 @@ pub async fn get_scan_run(
          JOIN projects p ON p.id = sr.project_id
          JOIN organizations o ON o.id = p.organization_id
          LEFT JOIN tracked_branches tb ON tb.id = sr.tracked_branch_id
-         WHERE sr.id = $1",
+         WHERE sr.id = $1
+           AND sr.pr_number IS NULL",
     )
     .bind(scan_id)
     .fetch_optional(&state.pool)
@@ -709,16 +688,11 @@ pub async fn get_scan_run(
         project_slug: row.project_slug,
         tracked_branch_id: row.tracked_branch_id,
         ref_name: row.ref_name,
-        git_ref: if row.pr_number.is_none() {
-            row.ref_kind
-                .zip(row.tracked_ref_name)
-                .map(|(kind, name)| kind.qualify(&name))
-        } else {
-            None
-        },
+        git_ref: row
+            .ref_kind
+            .zip(row.tracked_ref_name)
+            .map(|(kind, name)| kind.qualify(&name)),
         commit_sha: row.commit_sha,
-        pr_number: row.pr_number,
-        pr_base_branch: row.pr_base_branch,
         mode,
         format,
         idempotency_key: row.idempotency_key,
@@ -949,54 +923,12 @@ fn resolve_mode(headers: &HeaderMap, ctx_mode: Option<ScanRunMode>) -> ApiResult
     Ok(ctx_mode.unwrap_or(ScanRunMode::Full))
 }
 
-fn parse_pull_request_ref(raw: &str) -> Option<i32> {
-    let rest = raw.trim().strip_prefix("refs/pull/")?;
-    let num_str = rest.split('/').next()?;
-    let parsed = num_str.parse::<i32>().ok()?;
-    (parsed > 0).then_some(parsed)
-}
-
-fn resolve_pr_number(
-    headers: &HeaderMap,
-    ctx_pr: Option<i32>,
-    oidc_ref: Option<&str>,
-) -> ApiResult<Option<i32>> {
-    let val = if let Some(raw) = header_str(headers, "x-ephor-pr-number") {
-        let parsed = raw
-            .parse::<i32>()
-            .map_err(|_| ApiError::bad_request("X-Ephor-Pr-Number must be a positive integer"))?;
-        Some(parsed)
-    } else if ctx_pr.is_some() {
-        ctx_pr
-    } else {
-        oidc_ref.and_then(parse_pull_request_ref)
-    };
-
-    if let Some(n) = val {
-        if n <= 0 {
-            return Err(ApiError::bad_request(
-                "pr_number must be a positive integer",
-            ));
-        }
-    }
-    Ok(val)
-}
-
-fn normalize_branch_ref(raw: &str) -> String {
-    let trimmed = raw.trim();
-    trimmed
-        .strip_prefix("refs/heads/")
-        .unwrap_or(trimmed)
-        .to_string()
-}
-
 fn resolve_scan_reference<'a>(
     headers: &'a HeaderMap,
     ctx_ref: Option<&'a str>,
     oidc: &'a OidcScanHints,
-    pr_number: Option<i32>,
     default_branch: &'a str,
-) -> ApiResult<(String, Option<GitReference<'a>>)> {
+) -> ApiResult<(String, GitReference<'a>)> {
     let supplied = header_str(headers, "x-ephor-ref")
         .or_else(|| ctx_ref.map(str::trim).filter(|s| !s.is_empty()));
     let claimed = oidc
@@ -1005,27 +937,6 @@ fn resolve_scan_reference<'a>(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let claim_is_tag = oidc.ref_type.as_deref() == Some("tag");
-    if let Some(number) = pr_number {
-        if claim_is_tag
-            || claimed.is_some_and(|r| r.starts_with("refs/tags/"))
-            || supplied.is_some_and(|r| r.starts_with("refs/tags/"))
-        {
-            return Err(ApiError::bad_request(
-                "tag scans cannot have a PR/MR number",
-            ));
-        }
-        let name = supplied
-            .or(claimed)
-            .map(normalize_branch_ref)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| format!("pr/{number}"));
-        if name.len() > 255 {
-            return Err(ApiError::bad_request(
-                "ref_name must be at most 255 characters",
-            ));
-        }
-        return Ok((name, None));
-    }
 
     let reference = if let Some(claim) = claimed {
         let short_kind = if claim_is_tag {
@@ -1077,40 +988,7 @@ fn resolve_scan_reference<'a>(
         GitRefKind::Branch => reference.name.to_owned(),
         GitRefKind::Tag => reference.kind.qualify(reference.name),
     };
-    Ok((name, Some(reference)))
-}
-
-fn resolve_pr_base_branch(
-    headers: &HeaderMap,
-    ctx_base: Option<&str>,
-    oidc_base_ref: Option<&str>,
-    pr_number: Option<i32>,
-    default_branch: &str,
-) -> ApiResult<Option<String>> {
-    let explicit = header_str(headers, "x-ephor-pr-base-branch")
-        .or_else(|| ctx_base.map(str::trim).filter(|s| !s.is_empty()));
-
-    if pr_number.is_none() {
-        if explicit.is_some() {
-            return Err(ApiError::bad_request(
-                "pr_base_branch requires pr_number (provide X-Ephor-Pr-Number or context.pr_number)",
-            ));
-        }
-        return Ok(None);
-    }
-
-    let resolved = explicit
-        .or_else(|| oidc_base_ref.map(str::trim).filter(|s| !s.is_empty()))
-        .map_or_else(
-            || GitReference::new(GitRefKind::Branch, default_branch),
-            |raw| GitReference::parse_upload(raw, GitRefKind::Branch),
-        )?;
-    if resolved.kind != GitRefKind::Branch {
-        return Err(ApiError::bad_request(
-            "PR/MR base reference must be a branch",
-        ));
-    }
-    Ok(Some(resolved.name.to_owned()))
+    Ok((name, reference))
 }
 
 fn resolve_optional_header_or_ctx(
@@ -1161,17 +1039,15 @@ fn compute_natural_idempotency_key(
     project_id: Uuid,
     commit_sha: &str,
     ref_name: &str,
-    pr_number: Option<i32>,
     mode: ScanRunMode,
     format: ScanFormat,
     ci_run_id: Option<&str>,
     report: &Value,
 ) -> String {
     let pillars_csv = extract_report_pillars_csv(format, report);
-    let pr_str = pr_number.map_or_else(String::new, |n| n.to_string());
     let ci_str = ci_run_id.unwrap_or("");
     let composite = format!(
-        "{project_id}|{commit_sha}|{ref_name}|{pr_str}|{}|{}|{pillars_csv}|{ci_str}",
+        "{project_id}|{commit_sha}|{ref_name}|{}|{}|{pillars_csv}|{ci_str}",
         mode.as_str(),
         format.as_str()
     );
