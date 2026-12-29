@@ -299,8 +299,8 @@ async fn idle_scanner_registers_and_renews_its_worker_heartbeat() {
     let Some(server) = TestServer::spawn_with_options(TestServerOptions {
         run_scanner: true,
         scanner_concurrency: Some(2),
-        scanner_heartbeat_interval: Some(Duration::from_millis(50)),
-        scanner_lease_timeout_secs: Some(2),
+        scanner_heartbeat_interval: Some(Duration::from_secs(30)),
+        scanner_lease_timeout_secs: Some(1),
         ..TestServerOptions::default()
     })
     .await

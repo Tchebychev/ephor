@@ -9,7 +9,7 @@ The Administration scanner view previously inferred workers only from running Sc
 
 ## Decision
 
-- Each `--role scanner` process registers its `worker_id`, configured concurrency, heartbeat, and lease expiration in PostgreSQL. It refreshes the lease periodically and removes its registration on graceful shutdown; crashed processes disappear from the live pool when their lease expires.
+- Each `--role scanner` process registers its `worker_id`, configured concurrency, heartbeat, and lease expiration in PostgreSQL. It refreshes the lease periodically, capping the heartbeat interval at one third of the lease timeout, and removes its registration on graceful shutdown; crashed processes disappear from the live pool when their lease expires.
 - Report capacity in concurrent execution slots. `active_slots` counts running scanner queue leases held by live processes, `total_slots` sums the configured concurrency of live processes, and `waiting_slots` is `total_slots - active_slots`.
 - Return these counts as `scanner_worker_pool` on the existing organization ScanJobs response. The pool counts are instance-wide; the `items` list remains scoped to the selected Organization. The Administration UI shows the three capacity counts rather than listing worker IDs.
 - Continue to require the selected Organization's `Admin` role for the endpoint and page.

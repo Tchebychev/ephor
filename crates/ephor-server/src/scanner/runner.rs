@@ -56,6 +56,10 @@ pub async fn run_scanner_loop(
             "scanner heartbeat interval must be greater than zero".to_string(),
         ));
     }
+    let heartbeat_interval = effective_scanner_heartbeat_interval(
+        ctx.config.heartbeat_interval,
+        ctx.config.lease_timeout_secs,
+    )?;
     heartbeat_scanner_worker(
         &pool,
         &worker_id,
@@ -79,7 +83,7 @@ pub async fn run_scanner_loop(
         worker_id.clone(),
         concurrency,
         ctx.config.lease_timeout_secs,
-        ctx.config.heartbeat_interval,
+        heartbeat_interval,
         heartbeat_shutdown.clone(),
     );
     let result = run_scanner_jobs(pool.clone(), ctx, shutdown).await;
@@ -94,6 +98,23 @@ pub async fn run_scanner_loop(
     unregister_scanner_worker(&pool, &worker_id).await?;
     tracing::info!(worker_id = %worker_id, "scanner loop stopped cleanly");
     result
+}
+
+fn effective_scanner_heartbeat_interval(
+    configured_interval: Duration,
+    lease_timeout_secs: i64,
+) -> ServerResult<Duration> {
+    let lease_timeout_secs = u64::try_from(lease_timeout_secs).map_err(|_| {
+        ServerError::Config("scanner worker lease timeout must be greater than zero".to_string())
+    })?;
+    if lease_timeout_secs == 0 {
+        return Err(ServerError::Config(
+            "scanner worker lease timeout must be greater than zero".to_string(),
+        ));
+    }
+
+    let maximum_interval = Duration::from_secs(lease_timeout_secs) / 3;
+    Ok(configured_interval.min(maximum_interval))
 }
 
 async fn run_scanner_jobs(
