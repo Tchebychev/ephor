@@ -415,59 +415,17 @@ async fn public_scm_tuning_migration_removes_legacy_columns_and_preserves_tokens
     .await
     .expect("insert existing public SCM settings");
 
-    let public_project_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO projects (organization_id, slug, name, default_branch)
-         VALUES ($1, 'public-cache', 'Public cache', 'main')
-         RETURNING id",
+    let public_project_id = seed_reference_inventory_cache(
+        db.pool(),
+        organization.id,
+        "public-cache",
+        "git_smart_http",
     )
-    .bind(organization.id)
-    .fetch_one(db.pool())
-    .await
-    .expect("create project with a public repository link");
-    sqlx::query(
-        "INSERT INTO public_project_links (
-            project_id, provider, host, repo_full_name, clone_url, web_url, external_repo_id
-         )
-         VALUES (
-            $1, 'github', 'github.com', 'octo/public-cache',
-            'https://github.com/octo/public-cache.git',
-            'https://github.com/octo/public-cache', '12345'
-         )",
-    )
-    .bind(public_project_id)
-    .execute(db.pool())
-    .await
-    .expect("link project to its public repository");
-
-    let unrelated_project_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO projects (organization_id, slug, name, default_branch)
-         VALUES ($1, 'unrelated-cache', 'Unrelated cache', 'main')
-         RETURNING id",
-    )
-    .bind(organization.id)
-    .fetch_one(db.pool())
-    .await
-    .expect("create unrelated project");
-    for (project_id, source_mode) in [
-        (public_project_id, "git_smart_http"),
-        (unrelated_project_id, "github_api"),
-    ] {
-        sqlx::query(
-            "INSERT INTO remote_reference_inventory_cache (
-                project_id, items_json, source_mode, fetched_at, expires_at,
-                cache_status, stale_until
-             )
-             VALUES (
-                $1, '[]'::jsonb, $2, now() - INTERVAL '30 minutes',
-                now() + INTERVAL '1 hour', 'fresh', now() + INTERVAL '30 days'
-             )",
-        )
-        .bind(project_id)
-        .bind(source_mode)
-        .execute(db.pool())
-        .await
-        .expect("insert existing reference inventory cache");
-    }
+    .await;
+    link_public_test_repository(db.pool(), public_project_id).await;
+    let unrelated_project_id =
+        seed_reference_inventory_cache(db.pool(), organization.id, "unrelated-cache", "github_api")
+            .await;
 
     sqlx::query(
         "ALTER TABLE organization_public_scm_settings
@@ -515,37 +473,96 @@ async fn public_scm_tuning_migration_removes_legacy_columns_and_preserves_tokens
         );
     }
 
-    let public_inventory_uses_fixed_freshness: bool = sqlx::query_scalar(
+    assert!(
+        reference_inventory_uses_fixed_freshness(db.pool(), public_project_id).await,
+        "existing public reference inventories must use the fixed cache and stale-grace periods"
+    );
+    assert!(
+        unrelated_reference_inventory_keeps_its_freshness(db.pool(), unrelated_project_id).await,
+        "the migration must not change unrelated reference inventory caches"
+    );
+
+    db.cleanup().await;
+}
+
+async fn seed_reference_inventory_cache(
+    pool: &PgPool,
+    organization_id: Uuid,
+    slug: &str,
+    source_mode: &str,
+) -> Uuid {
+    let project_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO projects (organization_id, slug, name, default_branch)
+         VALUES ($1, $2, $2, 'main')
+         RETURNING id",
+    )
+    .bind(organization_id)
+    .bind(slug)
+    .fetch_one(pool)
+    .await
+    .expect("create project for reference inventory cache");
+    sqlx::query(
+        "INSERT INTO remote_reference_inventory_cache (
+            project_id, items_json, source_mode, fetched_at, expires_at,
+            cache_status, stale_until
+         )
+         VALUES (
+            $1, '[]'::jsonb, $2, now() - INTERVAL '30 minutes',
+            now() + INTERVAL '1 hour', 'fresh', now() + INTERVAL '30 days'
+         )",
+    )
+    .bind(project_id)
+    .bind(source_mode)
+    .execute(pool)
+    .await
+    .expect("insert existing reference inventory cache");
+    project_id
+}
+
+async fn link_public_test_repository(pool: &PgPool, project_id: Uuid) {
+    sqlx::query(
+        "INSERT INTO public_project_links (
+            project_id, provider, host, repo_full_name, clone_url, web_url, external_repo_id
+         )
+         VALUES (
+            $1, 'github', 'github.com', 'octo/public-cache',
+            'https://github.com/octo/public-cache.git',
+            'https://github.com/octo/public-cache', '12345'
+         )",
+    )
+    .bind(project_id)
+    .execute(pool)
+    .await
+    .expect("link project to its public repository");
+}
+
+async fn reference_inventory_uses_fixed_freshness(pool: &PgPool, project_id: Uuid) -> bool {
+    sqlx::query_scalar(
         "SELECT expires_at = fetched_at + INTERVAL '10 minutes'
                 AND stale_until = fetched_at + INTERVAL '24 hours 10 minutes'
          FROM remote_reference_inventory_cache
          WHERE project_id = $1",
     )
-    .bind(public_project_id)
-    .fetch_one(db.pool())
+    .bind(project_id)
+    .fetch_one(pool)
     .await
-    .expect("read reset public reference inventory freshness");
-    assert!(
-        public_inventory_uses_fixed_freshness,
-        "existing public reference inventories must use the fixed cache and stale-grace periods"
-    );
+    .expect("read fixed public reference inventory freshness")
+}
 
-    let unrelated_inventory_was_preserved: bool = sqlx::query_scalar(
+async fn unrelated_reference_inventory_keeps_its_freshness(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> bool {
+    sqlx::query_scalar(
         "SELECT expires_at > fetched_at + INTERVAL '10 minutes'
                 AND stale_until > fetched_at + INTERVAL '24 hours 10 minutes'
          FROM remote_reference_inventory_cache
          WHERE project_id = $1",
     )
-    .bind(unrelated_project_id)
-    .fetch_one(db.pool())
+    .bind(project_id)
+    .fetch_one(pool)
     .await
-    .expect("read unrelated reference inventory freshness");
-    assert!(
-        unrelated_inventory_was_preserved,
-        "the migration must not change unrelated reference inventory caches"
-    );
-
-    db.cleanup().await;
+    .expect("read unrelated reference inventory freshness")
 }
 
 #[tokio::test]
