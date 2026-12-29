@@ -3,6 +3,7 @@ import type { LucideIcon } from "lucide-react";
 import {
   Building2,
   CalendarClock,
+  Activity,
   FolderKanban,
   GitBranch,
   KeyRound,
@@ -28,6 +29,7 @@ import { OidcLoginButtons } from "../components/auth/OidcLoginButtons";
 import { RegistriesTab } from "../components/admin/RegistriesTab";
 import { WebhooksTab } from "../components/admin/WebhooksTab";
 import { OrganizationScanSchedulesTab } from "../components/admin/OrganizationScanSchedulesTab";
+import { ScannerOperationsTab } from "../components/admin/ScannerOperationsTab";
 
 /**
  * Props injected into every Admin tab module registered in `ADMIN_TABS`.
@@ -173,6 +175,15 @@ export const ADMIN_TABS: AdminTabDefinition[] = [
     icon: CalendarClock,
     minRole: "security_lead",
     component: OrganizationScanSchedulesTab,
+  },
+  {
+    id: "scan-jobs",
+    category: "governance",
+    label: "Analyses serveur",
+    shortLabel: "Analyses",
+    icon: Activity,
+    minRole: "admin",
+    component: ScannerOperationsTab,
   },
   {
     id: "webhooks",

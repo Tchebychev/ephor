@@ -1,6 +1,5 @@
 import { useState } from "react";
 import {
-  Activity,
   FolderKanban,
   GitPullRequest,
   LogOut,
@@ -23,7 +22,6 @@ import { QualityGateBadge } from "./Badges";
 export type AppView =
   | { kind: "workbench" }
   | { kind: "projects" }
-  | { kind: "organization-scan-jobs" }
   | { kind: "admin"; tabId: string };
 
 export interface ProjectRiskSummary {
@@ -284,22 +282,6 @@ export function LeftRail({
         </span>
         <CountPill value={totalOpenAcrossProjects} />
       </button>
-
-      {roleSatisfies(userRole, "security_lead") && (
-        <button
-          type="button"
-          data-testid="scope-org-scan-jobs-btn"
-          className={`cc-nav-btn ${
-            activeView.kind === "organization-scan-jobs" ? "cc-nav-btn-active" : ""
-          }`}
-          onClick={() => onNavigate({ kind: "organization-scan-jobs" })}
-        >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <Activity size={13} />
-            Analyses en cours
-          </span>
-        </button>
-      )}
 
       <button
         type="button"
