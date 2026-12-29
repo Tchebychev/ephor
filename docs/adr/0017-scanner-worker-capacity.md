@@ -13,7 +13,7 @@ The Administration scanner view previously inferred workers only from running Sc
 - Report capacity in concurrent execution slots. `active_slots` counts running scanner queue leases held by live processes, `total_slots` sums the configured concurrency of live processes, and `waiting_slots` is `total_slots - active_slots`.
 - Return these counts as `scanner_worker_pool` on the existing organization ScanJobs response. The pool counts are instance-wide; the `items` list remains scoped to the selected Organization. The Administration UI shows the three capacity counts rather than listing worker IDs.
 - Continue to require the selected Organization's `Admin` role for the endpoint and page.
-- Migration 0040 repeats the public reference inventory expiry backfill appended to migration 0038 after early deployments may have applied its original contents. The migrator repairs only the known original 0038 checksums for LF and CRLF line endings before applying the additive backfill.
+- Scanner registry migration 0039 must remain deployable on installations that recorded migration 0038 before its public reference inventory backfill was appended. Before SQLx validates later migrations, the migrator repairs only the two known original 0038 checksums (LF and CRLF); additive migration 0040 then reapplies the idempotent backfill.
 
 ## Alternatives Considered
 
