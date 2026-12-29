@@ -2798,7 +2798,7 @@ export interface components {
             verification_mode: string;
         };
         /**
-         * @description Kind of a tracked Git reference. Pull requests have a separate scope.
+         * @description Kind of a tracked Git reference.
          * @enum {string}
          */
         GitRefKind: "branch" | "tag";

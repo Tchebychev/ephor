@@ -100,7 +100,7 @@ ephor push report.json --project acme/payments-api --ref refs/tags/1.0.0
 
 For API clients, list scanned references with `GET /api/v1/organizations/{org}/projects/{project}/refs` (`limit`, `offset`). Filter alerts with `ref=refs/tags/1.0.0` or `ref=refs/heads/main`; the legacy `branch=main` filter still matches branches only. Choose one of `ref` or `branch`. PR/MR Delta filters and scan metadata are no longer supported; requests using them return `400 Bad Request`.
 
-When upgrading an existing deployment, back up PostgreSQL before migration 0013. Stop the old API and workers before migrating, then start the matching new API and workers: the old binaries still use the previous uniqueness constraint. Existing scans and alerts keep their IDs and remain branches. To recover to the old release after accepting tag scans, restore the pre-upgrade backup rather than collapsing tags into branches.
+When upgrading an existing deployment, back up PostgreSQL before migration 0013. Stop the old API and workers before migrating, then start the matching new API and workers: the old binaries still use the previous uniqueness constraint. Existing branch-scoped scans and alerts keep their IDs and remain branches. Historical PR/MR-scoped rows keep their stored IDs and scopes but are excluded from current scan and alert APIs. To recover to the old release after accepting tag scans, restore the pre-upgrade backup rather than collapsing tags into branches.
 
 ### Kubernetes HA Production (Default Helm Chart Mode)
 

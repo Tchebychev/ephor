@@ -138,7 +138,7 @@ pub struct ScanArgs {
     #[arg(long, value_delimiter = ',')]
     pub only: Option<Vec<PillarArg>>,
 
-    /// Scan PR diff relative to a Git base reference (e.g., origin/main).
+    /// Scan changes relative to a Git base reference (e.g., origin/main).
     #[arg(long, conflicts_with = "staged")]
     pub diff: Option<String>,
 

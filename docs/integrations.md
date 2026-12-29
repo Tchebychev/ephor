@@ -41,6 +41,7 @@ name: AppSec Scan (ephor)
 on:
   push:
     branches: [main]
+  pull_request:
 
 permissions:
   contents: read
