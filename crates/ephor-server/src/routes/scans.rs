@@ -41,6 +41,8 @@ use crate::rbac::{require_project_role, RbacRole};
 use crate::routes::projects::find_project;
 use crate::state::AppState;
 
+const UNSUPPORTED_PR_MR_DELTA_MESSAGE: &str = "PR/MR Delta scans are no longer supported";
+
 #[derive(Debug, Default)]
 struct OidcScanHints {
     sha: Option<String>,
@@ -353,6 +355,17 @@ pub async fn ingest_scan(
                     raw_jwt,
                 )
                 .await?;
+                if verified.claims.base_ref.is_some()
+                    || verified
+                        .claims
+                        .git_ref
+                        .as_deref()
+                        .is_some_and(|git_ref| git_ref.trim().starts_with("refs/pull/"))
+                    || header_str(&headers, "x-ephor-pr-number").is_some()
+                    || header_str(&headers, "x-ephor-pr-base-branch").is_some()
+                {
+                    return Err(ApiError::bad_request(UNSUPPORTED_PR_MR_DELTA_MESSAGE));
+                }
                 let project =
                     authorize_or_auto_provision_project(&state.pool, &org, &project_ref, &verified)
                         .await?;
@@ -435,9 +448,7 @@ pub async fn ingest_scan(
             .is_some_and(|ref_name| ref_name.trim().starts_with("refs/pull/"))
         || oidc_hints.base_ref.is_some()
     {
-        return Err(ApiError::bad_request(
-            "PR/MR Delta scans are no longer supported",
-        ));
+        return Err(ApiError::bad_request(UNSUPPORTED_PR_MR_DELTA_MESSAGE));
     }
 
     let format = resolve_format(

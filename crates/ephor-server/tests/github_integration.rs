@@ -724,6 +724,40 @@ async fn github_actions_oidc_keyless_upload_jti_replay_filters_and_auto_provisio
     .expect("auto-provisioned link must exist");
     assert_eq!(linked_repo_id, 900_200);
 
+    let pr_auto_jwt = oidc_key.sign_rs256(
+        Some("live-kid-1"),
+        &json!({
+            "iss": stub_url,
+            "aud": "https://ephor.corp.example",
+            "jti": "jti-auto-pr",
+            "iat": now - 10,
+            "nbf": now - 10,
+            "exp": now + 300,
+            "repository": "octo-corp/auto-pr-svc",
+            "repository_id": "900202",
+            "repository_owner_id": "555",
+            "ref": "refs/pull/42/merge",
+            "base_ref": "main",
+            "head_ref": "feature/scan",
+            "event_name": "pull_request",
+            "sha": "dddddddddddddddddddddddddddddddddddddddd",
+        }),
+    );
+    let pr_auto_resp = client
+        .post(format!("{base}/api/v1/projects/default/auto-pr-svc/scans"))
+        .header(AUTHORIZATION, format!("Bearer {pr_auto_jwt}"))
+        .json(&minimal_report)
+        .send()
+        .await
+        .expect("PR auto-provision rejection");
+    assert_eq!(pr_auto_resp.status(), StatusCode::BAD_REQUEST);
+    let pr_project_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE slug = 'auto-pr-svc'")
+            .fetch_one(server.pool())
+            .await
+            .expect("count projects after rejected PR scan");
+    assert_eq!(pr_project_count, 0);
+
     // 2. Air-gapped offline `pinned_jwks_json` verification (zero outbound HTTP calls!).
     let offline_issuer = "https://airgap.ghes.internal/_services/token";
     let create_offline = client
