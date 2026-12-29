@@ -148,7 +148,8 @@ pub async fn list_gitlab_project_links(
     let connection = find_connection(&state.pool, organization.id, connection_id).await?;
 
     let rows: Vec<GitLabProjectLinkRow> = sqlx::query_as(
-        "SELECT p.id, p.name, p.slug, p.default_branch,
+        "SELECT p.id AS project_id, p.name AS project_name, p.slug AS project_slug,
+                p.default_branch,
                 l.gitlab_project_id, l.path_with_namespace, l.mr_note_enabled
          FROM gitlab_project_links l
          JOIN projects p ON p.id = l.project_id
