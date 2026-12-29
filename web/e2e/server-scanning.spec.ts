@@ -501,7 +501,7 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await page.unroute(scanJobsListRoute);
 });
 
-test("Admin sees active ScanJobs and assigned scanner workers in Administration", async ({
+test("Admin sees scanner capacity and active ScanJobs in Administration", async ({
   page,
 }) => {
   const jobsUrl = `/api/v1/organizations/${encodeURIComponent(server.orgSlug)}/scan-jobs`;
@@ -511,6 +511,11 @@ test("Admin sees active ScanJobs and assigned scanner workers in Administration"
       contentType: "application/json",
       body: JSON.stringify({
         active_worker_count: 1,
+        scanner_worker_pool: {
+          active_slots: 1,
+          waiting_slots: 1,
+          total_slots: 2,
+        },
         items: [
           {
             job: {
@@ -555,10 +560,10 @@ test("Admin sees active ScanJobs and assigned scanner workers in Administration"
   await scanJobsTab.click();
 
   await expect(page.getByTestId("scanner-operations-tab")).toBeVisible();
-  await expect(page.getByTestId("scanner-worker-count")).toHaveText("1");
-  await expect(page.getByTestId("scanner-worker-scanner-worker-1")).toContainText(
-    "Payments API",
-  );
+  await expect(page.getByTestId("scanner-active-worker-slots")).toHaveText("1");
+  await expect(page.getByTestId("scanner-waiting-worker-slots")).toHaveText("1");
+  await expect(page.getByTestId("scanner-total-worker-slots")).toHaveText("2");
+  await expect(page.getByTestId("scanner-worker-scanner-worker-1")).toHaveCount(0);
   await expect(page.getByTestId(`org-scan-job-${server.projectSlug}`)).toContainText(
     "Payments API",
   );
@@ -573,6 +578,11 @@ test("Organization ScanJobs empty state uses compact typography", async ({ page 
       contentType: "application/json",
       body: JSON.stringify({
         active_worker_count: 0,
+        scanner_worker_pool: {
+          active_slots: 0,
+          waiting_slots: 2,
+          total_slots: 2,
+        },
         items: [],
         limit: 100,
         offset: 0,
@@ -589,8 +599,9 @@ test("Organization ScanJobs empty state uses compact typography", async ({ page 
     exact: true,
   });
   await expect(emptyState).toBeVisible();
-  await expect(page.getByTestId("scanner-worker-count")).toHaveText("0");
-  await expect(page.getByTestId("scanner-workers-empty")).toBeVisible();
+  await expect(page.getByTestId("scanner-active-worker-slots")).toHaveText("0");
+  await expect(page.getByTestId("scanner-waiting-worker-slots")).toHaveText("2");
+  await expect(page.getByTestId("scanner-total-worker-slots")).toHaveText("2");
   expect(await emptyState.evaluate((element) => getComputedStyle(element).fontSize)).toBe("12px");
 });
 

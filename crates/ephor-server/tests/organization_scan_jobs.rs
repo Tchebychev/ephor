@@ -1,4 +1,7 @@
+use std::time::{Duration, Instant};
+
 use axum::http::StatusCode;
+use chrono::{DateTime, Utc};
 use ephor_server::auth::bootstrap_admin_user;
 use ephor_server::test_harness::{TestServer, TestServerOptions};
 use reqwest::header::{COOKIE, SET_COOKIE};
@@ -92,6 +95,32 @@ async fn insert_running_scanner_job(
     .await
     .expect("insert scanner queue lease");
     scan_job_id
+}
+
+async fn insert_scanner_worker(
+    pool: &sqlx::PgPool,
+    worker_id: &str,
+    concurrency: i32,
+    online: bool,
+) {
+    sqlx::query(
+        "INSERT INTO scanner_workers (
+            worker_id, concurrency, lease_timeout_secs, heartbeat_at, lease_expires_at
+         )
+         VALUES (
+            $1,
+            $2,
+            300,
+            CASE WHEN $3 THEN now() ELSE now() - INTERVAL '10 minutes' END,
+            CASE WHEN $3 THEN now() + INTERVAL '5 minutes' ELSE now() - INTERVAL '5 minutes' END
+         )",
+    )
+    .bind(worker_id)
+    .bind(concurrency)
+    .bind(online)
+    .execute(pool)
+    .await
+    .expect("insert scanner worker heartbeat");
 }
 
 async fn create_project_scoped_user(
@@ -206,6 +235,9 @@ async fn organization_scan_jobs_require_admin_and_report_active_scanner_workers(
         "scanner-worker-test",
     )
     .await;
+    insert_scanner_worker(server.pool(), "scanner-worker-test", 2, true).await;
+    insert_scanner_worker(server.pool(), "scanner-worker-idle", 1, true).await;
+    insert_scanner_worker(server.pool(), "scanner-worker-expired", 10, false).await;
 
     let url = format!("{base_url}/api/v1/organizations/default/scan-jobs");
     let admin_page = client
@@ -219,6 +251,9 @@ async fn organization_scan_jobs_require_admin_and_report_active_scanner_workers(
     assert_eq!(admin_body["items"].as_array().map(Vec::len), Some(1));
     assert_eq!(admin_body["has_more"], true);
     assert_eq!(admin_body["active_worker_count"], 1);
+    assert_eq!(admin_body["scanner_worker_pool"]["active_slots"], 1);
+    assert_eq!(admin_body["scanner_worker_pool"]["waiting_slots"], 2);
+    assert_eq!(admin_body["scanner_worker_pool"]["total_slots"], 3);
     assert_eq!(
         admin_body["items"][0]["job"]["id"],
         running_scan_job_id.to_string()
@@ -254,6 +289,60 @@ async fn organization_scan_jobs_require_admin_and_report_active_scanner_workers(
         .await
         .expect("list organization ScanJobs as Viewer");
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn idle_scanner_registers_and_renews_its_worker_heartbeat() {
+    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
+        run_scanner: true,
+        scanner_concurrency: Some(2),
+        scanner_heartbeat_interval: Some(Duration::from_millis(50)),
+        scanner_lease_timeout_secs: Some(2),
+        ..TestServerOptions::default()
+    })
+    .await
+    else {
+        return;
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let (worker_id, concurrency, initial_heartbeat): (String, i32, DateTime<Utc>) = loop {
+        let worker = sqlx::query_as(
+            "SELECT worker_id, concurrency, heartbeat_at
+             FROM scanner_workers
+             WHERE lease_expires_at > now()",
+        )
+        .fetch_optional(server.pool())
+        .await
+        .expect("query registered scanner worker");
+        if let Some(worker) = worker {
+            break worker;
+        }
+        assert!(Instant::now() < deadline, "scanner worker did not register");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    assert_eq!(concurrency, 2);
+
+    let renewed_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let heartbeat: DateTime<Utc> =
+            sqlx::query_scalar("SELECT heartbeat_at FROM scanner_workers WHERE worker_id = $1")
+                .bind(&worker_id)
+                .fetch_one(server.pool())
+                .await
+                .expect("query scanner worker heartbeat");
+        if heartbeat > initial_heartbeat {
+            break;
+        }
+        assert!(
+            Instant::now() < renewed_deadline,
+            "scanner worker heartbeat was not renewed"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 
     server.shutdown().await;
 }

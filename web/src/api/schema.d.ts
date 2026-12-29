@@ -3270,6 +3270,7 @@ export interface components {
             limit: number;
             /** Format: int64 */
             offset: number;
+            scanner_worker_pool: components["schemas"]["ScannerWorkerPoolStatus"];
         };
         /** @description Organization member entry returned by `GET /api/v1/organizations/{org}/members`. */
         OrganizationMemberResponse: {
@@ -4056,6 +4057,23 @@ export interface components {
              * @description Number of scanned references across all pages.
              */
             total: number;
+        };
+        ScannerWorkerPoolStatus: {
+            /**
+             * Format: int64
+             * @description Concurrent ScanJob slots currently leased by live scanner workers.
+             */
+            active_slots: number;
+            /**
+             * Format: int64
+             * @description Total concurrent ScanJob slots across live scanner workers in the instance.
+             */
+            total_slots: number;
+            /**
+             * Format: int64
+             * @description Live scanner capacity not currently assigned a ScanJob.
+             */
+            waiting_slots: number;
         };
         /** @description One condition evaluated against open, untriaged alerts in the current scan scope. */
         SecurityGateCondition: {
@@ -9058,7 +9076,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Active organization ScanJobs and assigned scanner workers */
+            /** @description Active organization ScanJobs and instance-wide scanner capacity */
             200: {
                 headers: {
                     [name: string]: unknown;

@@ -4,7 +4,7 @@ use std::path::Path;
 use std::str::FromStr;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use ephor_core::dependencies::{mark_unanalyzed, DependencyGraph};
@@ -20,7 +20,7 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::error::ServerResult;
+use crate::error::{ServerError, ServerResult};
 use crate::git_refs::ensure_tracked_reference;
 use crate::ingestion::redaction::{
     sanitize_finding_for_persistence, sanitize_suppressed_for_persistence,
@@ -33,7 +33,10 @@ use crate::scanner::git_fetch::{fetch_repo_reference, resolve_scm_git_target, Gi
 use crate::scanner::logs::{self, ScanJobLogLevel};
 use crate::scanner::osv_sync::{record_existing_osv_db_freshness, run_periodic_osv_sync};
 use crate::scanner::safe_config::load_safe_repo_config;
-use crate::scanner::{ScanJobRow, ScannerContext, JOB_TYPE_EXECUTE_SCAN_JOB};
+use crate::scanner::{
+    heartbeat_scanner_worker, unregister_scanner_worker, ScanJobRow, ScannerContext,
+    JOB_TYPE_EXECUTE_SCAN_JOB,
+};
 use crate::worker::{
     claim_next_job_for_queue, complete_claimed_job, enqueue_job_in_queue_tx, fail_claimed_job,
     renew_job_lease, requeue_claimed_job_for_shutdown, Job, JOB_QUEUE_CORE, JOB_QUEUE_SCANNER,
@@ -47,10 +50,22 @@ pub async fn run_scanner_loop(
     shutdown: CancellationToken,
 ) -> ServerResult<()> {
     let concurrency = ctx.config.concurrency.max(1);
-    let semaphore = Arc::new(Semaphore::new(concurrency));
+    let worker_id = ctx.config.worker_id.clone();
+    if ctx.config.heartbeat_interval.is_zero() {
+        return Err(ServerError::Config(
+            "scanner heartbeat interval must be greater than zero".to_string(),
+        ));
+    }
+    heartbeat_scanner_worker(
+        &pool,
+        &worker_id,
+        concurrency,
+        ctx.config.lease_timeout_secs,
+    )
+    .await?;
 
     tracing::info!(
-        worker_id = %ctx.config.worker_id,
+        worker_id = %worker_id,
         concurrency,
         timeout_secs = ctx.config.job_timeout.as_secs(),
         max_workspace_bytes = ctx.config.max_workspace_bytes,
@@ -58,6 +73,36 @@ pub async fn run_scanner_loop(
         "starting isolated PostgreSQL SKIP LOCKED scanner loop"
     );
 
+    let heartbeat_shutdown = CancellationToken::new();
+    let heartbeat_task = spawn_scanner_worker_heartbeat(
+        pool.clone(),
+        worker_id.clone(),
+        concurrency,
+        ctx.config.lease_timeout_secs,
+        ctx.config.heartbeat_interval,
+        heartbeat_shutdown.clone(),
+    );
+    let result = run_scanner_jobs(pool.clone(), ctx, shutdown).await;
+    heartbeat_shutdown.cancel();
+    if let Err(error) = heartbeat_task.await {
+        tracing::error!(
+            worker_id = %worker_id,
+            error = %error,
+            "scanner worker heartbeat task failed"
+        );
+    }
+    unregister_scanner_worker(&pool, &worker_id).await?;
+    tracing::info!(worker_id = %worker_id, "scanner loop stopped cleanly");
+    result
+}
+
+async fn run_scanner_jobs(
+    pool: PgPool,
+    ctx: Arc<ScannerContext>,
+    shutdown: CancellationToken,
+) -> ServerResult<()> {
+    let concurrency = ctx.config.concurrency.max(1);
+    let semaphore = Arc::new(Semaphore::new(concurrency));
     record_existing_osv_db_freshness(ctx.config.cache_dir.as_deref());
     let osv_sync_task = ctx.config.osv_sync_interval.map(|interval| {
         let cache_dir = ctx.config.cache_dir.clone();
@@ -127,8 +172,43 @@ pub async fn run_scanner_loop(
     if let Some(sync_handle) = osv_sync_task {
         let _ = sync_handle.await;
     }
-    tracing::info!(worker_id = %ctx.config.worker_id, "scanner loop stopped cleanly");
     Ok(())
+}
+
+fn spawn_scanner_worker_heartbeat(
+    pool: PgPool,
+    worker_id: String,
+    concurrency: usize,
+    lease_timeout_secs: i64,
+    heartbeat_interval: Duration,
+    shutdown: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(heartbeat_interval);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => break,
+                _ = interval.tick() => {
+                    if let Err(error) = heartbeat_scanner_worker(
+                        &pool,
+                        &worker_id,
+                        concurrency,
+                        lease_timeout_secs,
+                    )
+                    .await
+                    {
+                        tracing::warn!(
+                            worker_id = %worker_id,
+                            error = %error,
+                            "failed to renew scanner worker heartbeat"
+                        );
+                    }
+                }
+            }
+        }
+    })
 }
 
 async fn handle_claimed_scanner_job(

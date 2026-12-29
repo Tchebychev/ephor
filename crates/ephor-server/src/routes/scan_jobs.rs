@@ -19,8 +19,8 @@ use crate::routes::projects::find_project;
 use crate::scanner::{
     cancel_scan_job as cancel_scan_job_db, count_organization_active_scanner_workers,
     create_or_deduplicate_scan_job, find_scan_job, list_organization_active_scan_jobs,
-    list_project_scan_jobs, normalize_requested_pillars, OrganizationScanJobRow, ScanJobResponse,
-    ScanJobTrigger,
+    list_project_scan_jobs, normalize_requested_pillars, scanner_worker_pool_status,
+    OrganizationScanJobRow, ScanJobResponse, ScanJobTrigger, ScannerWorkerPoolStatus,
 };
 use crate::state::AppState;
 
@@ -64,6 +64,7 @@ pub struct OrganizationActiveScanJobResponse {
 pub struct OrganizationActiveScanJobsResponse {
     pub items: Vec<OrganizationActiveScanJobResponse>,
     pub active_worker_count: i64,
+    pub scanner_worker_pool: ScannerWorkerPoolStatus,
     pub limit: i64,
     pub offset: i64,
     pub has_more: bool,
@@ -219,7 +220,7 @@ pub async fn list_scan_jobs(
         ListScanJobsQuery,
     ),
     responses(
-        (status = 200, description = "Active organization ScanJobs and assigned scanner workers", body = OrganizationActiveScanJobsResponse),
+        (status = 200, description = "Active organization ScanJobs and instance-wide scanner capacity", body = OrganizationActiveScanJobsResponse),
         (status = 403, description = "Requires Admin role in the organization", body = ApiErrorBody),
         (status = 404, description = "Organization not found", body = ApiErrorBody),
     )
@@ -240,6 +241,7 @@ pub async fn list_organization_scan_jobs(
             .await?;
     let active_worker_count =
         count_organization_active_scanner_workers(&state.pool, org.id).await?;
+    let scanner_worker_pool = scanner_worker_pool_status(&state.pool).await?;
     let items = rows
         .into_iter()
         .map(
@@ -264,6 +266,7 @@ pub async fn list_organization_scan_jobs(
     Ok(Json(OrganizationActiveScanJobsResponse {
         items,
         active_worker_count,
+        scanner_worker_pool,
         limit,
         offset,
         has_more,

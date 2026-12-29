@@ -8,6 +8,7 @@ import { formatTimestamp, gitReferenceLabel } from "../../types/domain";
 import { ephorProjectHref } from "./scmRepositoryLinks";
 
 type ActiveScanJob = OrganizationActiveScanJobsResponse["items"][number];
+type ScannerWorkerPool = OrganizationActiveScanJobsResponse["scanner_worker_pool"];
 
 export function ScannerOperationsTab({ organization }: AdminTabProps) {
   const jobsQuery = useInfiniteQuery({
@@ -24,15 +25,7 @@ export function ScannerOperationsTab({ organization }: AdminTabProps) {
   });
   const pages = jobsQuery.data?.pages ?? [];
   const jobs = pages.flatMap((page) => page.items);
-  const activeWorkerCount = pages[0]?.active_worker_count ?? 0;
-  const jobsByWorker = new Map<string, ActiveScanJob[]>();
-  for (const item of jobs) {
-    if (!item.worker_id) continue;
-    const workerJobs = jobsByWorker.get(item.worker_id) ?? [];
-    workerJobs.push(item);
-    jobsByWorker.set(item.worker_id, workerJobs);
-  }
-  const workers = Array.from(jobsByWorker.entries());
+  const workerPool = pages[0]?.scanner_worker_pool;
 
   return (
     <div
@@ -40,10 +33,7 @@ export function ScannerOperationsTab({ organization }: AdminTabProps) {
       style={{ display: "flex", flexDirection: "column", gap: 16 }}
     >
       <ScannerWorkersSection
-        organizationName={organization.name}
-        organizationSlug={organization.slug}
-        activeWorkerCount={activeWorkerCount}
-        workers={workers}
+        workerPool={workerPool}
         isPending={jobsQuery.isPending}
         isError={jobsQuery.isError}
       />
@@ -63,17 +53,11 @@ export function ScannerOperationsTab({ organization }: AdminTabProps) {
 }
 
 function ScannerWorkersSection({
-  organizationName,
-  organizationSlug,
-  activeWorkerCount,
-  workers,
+  workerPool,
   isPending,
   isError,
 }: {
-  organizationName: string;
-  organizationSlug: string;
-  activeWorkerCount: number;
-  workers: Array<[string, ActiveScanJob[]]>;
+  workerPool: ScannerWorkerPool | undefined;
   isPending: boolean;
   isError: boolean;
 }) {
@@ -82,65 +66,60 @@ function ScannerWorkersSection({
       <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
         <div>
           <h2 style={{ margin: 0, fontSize: 14, color: "var(--text-strong)" }}>
-            Workers d’analyse
+            Capacité des workers d’analyse
           </h2>
           <p style={{ margin: "4px 0 0", color: "var(--text-muted)", fontSize: 12 }}>
-            Workers tenant un ScanJob en cours dans {organizationName}.
+            Pool de l’instance, mesuré en slots de concurrence.
           </p>
         </div>
-        <span className="cc-chip" data-testid="scanner-worker-count">
-          {isPending || isError ? "—" : activeWorkerCount}
-        </span>
       </header>
 
       {isPending ? (
         <p role="status" style={{ margin: "12px 0 0", color: "var(--text-muted)", fontSize: 12 }}>
-          Chargement des workers…
+          Chargement de la capacité des workers…
         </p>
       ) : isError ? (
         <p role="alert" style={{ margin: "12px 0 0", color: "var(--st-open-fg)", fontSize: 12 }}>
-          Impossible de charger les workers d’analyse.
-        </p>
-      ) : activeWorkerCount === 0 ? (
-        <p
-          role="status"
-          data-testid="scanner-workers-empty"
-          style={{ margin: "12px 0 0", color: "var(--text-muted)", fontSize: 12 }}
-        >
-          Aucun worker ne traite actuellement de ScanJob.
+          Impossible de charger la capacité des workers.
         </p>
       ) : (
-        <ul
-          data-testid="scanner-worker-list"
-          style={{ listStyle: "none", padding: 0, margin: "12px 0 0", display: "grid", gap: 8 }}
+        <dl
+          data-testid="scanner-worker-pool"
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+            gap: 8,
+            margin: "12px 0 0",
+          }}
         >
-          {workers.map(([workerId, workerJobs]) => (
-            <li
-              key={workerId}
-              className="cc-card"
-              data-testid={`scanner-worker-${workerId}`}
-              style={{ display: "flex", flexDirection: "column", gap: 8 }}
+          <div className="cc-card" style={{ padding: 10 }}>
+            <dt style={{ color: "var(--text-muted)", fontSize: 12 }}>Workers actifs</dt>
+            <dd
+              data-testid="scanner-active-worker-slots"
+              style={{ margin: "4px 0 0", color: "var(--text-strong)", fontSize: 20 }}
             >
-              <h3 style={{ margin: 0, fontSize: 12, color: "var(--text-strong)" }}>
-                {workerId} · {workerJobs.length} job(s)
-              </h3>
-              <ul style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 6 }}>
-                {workerJobs.map((item) => (
-                  <li key={item.job.id} style={{ color: "var(--text-secondary)", fontSize: 12 }}>
-                    <a href={ephorProjectHref(organizationSlug, item.project_slug)}>
-                      {item.project_name}
-                    </a>{" "}
-                    <span className="font-mono">{gitReferenceLabel(item.job.git_ref)}</span>
-                    <span style={{ color: "var(--text-muted)" }}>
-                      {" "}
-                      · lease {formatTimestamp(item.worker_heartbeat_at ?? item.job.updated_at)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </li>
-          ))}
-        </ul>
+              {workerPool?.active_slots ?? "—"}
+            </dd>
+          </div>
+          <div className="cc-card" style={{ padding: 10 }}>
+            <dt style={{ color: "var(--text-muted)", fontSize: 12 }}>Workers en attente</dt>
+            <dd
+              data-testid="scanner-waiting-worker-slots"
+              style={{ margin: "4px 0 0", color: "var(--text-strong)", fontSize: 20 }}
+            >
+              {workerPool?.waiting_slots ?? "—"}
+            </dd>
+          </div>
+          <div className="cc-card" style={{ padding: 10 }}>
+            <dt style={{ color: "var(--text-muted)", fontSize: 12 }}>Workers totaux</dt>
+            <dd
+              data-testid="scanner-total-worker-slots"
+              style={{ margin: "4px 0 0", color: "var(--text-strong)", fontSize: 20 }}
+            >
+              {workerPool?.total_slots ?? "—"}
+            </dd>
+          </div>
+        </dl>
       )}
     </section>
   );
