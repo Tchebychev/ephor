@@ -317,9 +317,33 @@ use utoipa::OpenApi;
         (name = "registries", description = "Default public and configured private registries used by server-side dependency resolution"),
         (name = "scan_schedules", description = "Periodic 5-field POSIX cron ScanSchedules with IANA timezones"),
         (name = "alerts", description = "Alert search/filtering, detail timeline, collaborative triage, and comments"),
-        (name = "github", description = "GitHub & GHES App integration, guided repo import, webhooks, and PR feedback"),
+        (name = "github", description = "GitHub & GHES App integration, guided repo import, webhooks, and server-side scanning"),
         (name = "webhooks", description = "Standard Webhooks v1.0.0 outbound endpoints, deliveries, and dead-letter replay"),
         (name = "gitlab", description = "GitLab & Self-Managed CE/EE connections, guided project import, and webhooks"),
     )
 )]
 pub struct ApiDoc;
+
+#[cfg(test)]
+mod tests {
+    use super::ApiDoc;
+    use utoipa::OpenApi;
+
+    #[test]
+    fn generated_contract_omits_pr_mr_delta_fields_and_feedback_settings() {
+        let document = serde_json::to_string(&ApiDoc::openapi()).expect("serialize OpenAPI");
+        for removed_field in [
+            "pr_number",
+            "pr_base_branch",
+            "pr_comment_enabled",
+            "mr_note_enabled",
+            "github_pr_feedback",
+            "gitlab_mr_feedback",
+        ] {
+            assert!(
+                !document.contains(removed_field),
+                "OpenAPI still exposes removed PR/MR contract: {removed_field}"
+            );
+        }
+    }
+}

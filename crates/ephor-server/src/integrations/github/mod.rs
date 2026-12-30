@@ -1,9 +1,8 @@
 //! GitHub & GHES integration (`github.com` and GitHub Enterprise Server):
 //! GitHub App auth, incoming webhook verification, keyless GitHub Actions OIDC ingestion,
-//! guided repository import, and asynchronous PR feedback (Check Runs + idempotent PR comments).
+//! guided repository import, and server-side repository scanning.
 
 pub mod client;
-pub mod feedback;
 pub mod oidc;
 pub mod webhook;
 
@@ -11,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use serde_json::{json, Value};
+use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -19,14 +18,9 @@ use zeroize::Zeroizing;
 use crate::config::ServerConfig;
 use crate::crypto::{load_encrypted_secret, KeyRing};
 use crate::error::ServerResult;
-use crate::ingestion::{PostScanHook, PostScanHookFuture, ScanCompletedEvent};
 use crate::integrations::github::client::{generate_app_jwt, GitHubApiClient, IatCache};
-use crate::integrations::github::feedback::{
-    process_github_pr_feedback_job, GITHUB_PR_FEEDBACK_MAX_ATTEMPTS, JOB_TYPE_GITHUB_PR_FEEDBACK,
-};
 use crate::integrations::github::oidc::JwksCache;
 use crate::net::{OutboundHttpClient, OutboundHttpConfig, OutboundHttpError, SsrfPolicy};
-use crate::worker::{enqueue_job, JobRegistry};
 
 /// `encrypted_secrets.purpose` for GitHub App RSA private keys.
 pub const SECRET_PURPOSE_GITHUB_PRIVATE_KEY: &str = "github_app_private_key";
@@ -67,8 +61,6 @@ pub struct GitHubInstallationRow {
     pub oidc_allowed_owner_id: Option<i64>,
     /// Whether opt-in CI auto-provisioning of new `Project`s is enabled.
     pub auto_provision_enabled: bool,
-    /// Default PR summary comment toggle inherited by linked projects.
-    pub pr_comment_enabled_default: bool,
     /// Opt-in flag enabling server-side `ScanJob` execution on linked projects (default `false`).
     pub server_scan_enabled: bool,
     /// Creation timestamp (UTC).
@@ -92,8 +84,6 @@ pub struct GitHubRuntime {
     pub iat_cache: Arc<IatCache>,
     /// In-memory OIDC JWKS cache with TTL and rate-limited `kid` refresh.
     pub jwks_cache: Arc<JwksCache>,
-    /// Optional canonical public base URL for `ephor Server` deep links in Check Runs & PR comments.
-    pub public_base_url: Option<String>,
 }
 
 impl Default for GitHubRuntime {
@@ -105,7 +95,6 @@ impl Default for GitHubRuntime {
             extra_ca_certs_pem: Vec::new(),
             iat_cache: Arc::new(IatCache::new()),
             jwks_cache: Arc::new(JwksCache::new()),
-            public_base_url: None,
         }
     }
 }
@@ -120,7 +109,6 @@ impl GitHubRuntime {
             extra_ca_certs_pem: config.outbound_ca_certs_pem.clone(),
             iat_cache: Arc::new(IatCache::new()),
             jwks_cache: Arc::new(JwksCache::new()),
-            public_base_url: config.public_base_url.clone(),
         })
     }
 
@@ -191,56 +179,4 @@ impl GitHubRuntime {
         self.iat_cache.insert(inst.id, iat).await;
         Ok(token)
     }
-}
-
-/// [`PostScanHook`] implementation that enqueues `github_pr_feedback` jobs for PR scans on
-/// projects linked via `github_project_links`.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct GitHubPostScanHook;
-
-impl PostScanHook for GitHubPostScanHook {
-    fn on_scan_completed(&self, pool: PgPool, event: ScanCompletedEvent) -> PostScanHookFuture {
-        Box::pin(async move {
-            if event.is_server_scan {
-                return Ok(());
-            }
-            let Some(pr_number) = event.pr_number else {
-                return Ok(());
-            };
-
-            let linked: Option<Uuid> = sqlx::query_scalar(
-                "SELECT installation_id FROM github_project_links WHERE project_id = $1",
-            )
-            .bind(event.project_id)
-            .fetch_optional(&pool)
-            .await
-            .map_err(|err| format!("failed to check github_project_links: {err}"))?;
-
-            if linked.is_none() {
-                return Ok(());
-            }
-
-            enqueue_job(
-                &pool,
-                JOB_TYPE_GITHUB_PR_FEEDBACK,
-                json!({
-                    "scan_run_id": event.scan_run_id,
-                    "project_id": event.project_id,
-                    "pr_number": pr_number,
-                }),
-                GITHUB_PR_FEEDBACK_MAX_ATTEMPTS,
-            )
-            .await
-            .map_err(|err| format!("failed to enqueue github_pr_feedback job: {err}"))?;
-
-            Ok(())
-        })
-    }
-}
-
-/// Registers the asynchronous `github_pr_feedback` background job handler in `registry`.
-pub fn register_github_handlers(registry: &mut JobRegistry, runtime: GitHubRuntime) {
-    registry.register(JOB_TYPE_GITHUB_PR_FEEDBACK, move |pool, job| {
-        process_github_pr_feedback_job(pool, job, runtime.clone())
-    });
 }

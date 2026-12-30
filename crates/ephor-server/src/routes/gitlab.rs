@@ -87,7 +87,7 @@ pub async fn list_gitlab_connections(
                 token_secret_id, webhook_secret_id, extra_ca_pem,
                 oidc_issuer_url, oidc_audience, pinned_jwks_json,
                 auto_provision_enabled, allowed_namespace_ids_json,
-                mr_note_enabled_default, server_scan_enabled, created_at, updated_at
+                server_scan_enabled, created_at, updated_at
          FROM gitlab_connections
          WHERE organization_id = $1
          ORDER BY created_at DESC",
@@ -114,7 +114,6 @@ struct GitLabProjectLinkRow {
     default_branch: String,
     gitlab_project_id: i64,
     path_with_namespace: String,
-    mr_note_enabled: Option<bool>,
 }
 
 /// Lists linked Ephor projects for one GitLab connection (`Admin` or `SecurityLead`).
@@ -150,7 +149,7 @@ pub async fn list_gitlab_project_links(
     let rows: Vec<GitLabProjectLinkRow> = sqlx::query_as(
         "SELECT p.id AS project_id, p.name AS project_name, p.slug AS project_slug,
                 p.default_branch,
-                l.gitlab_project_id, l.path_with_namespace, l.mr_note_enabled
+                l.gitlab_project_id, l.path_with_namespace
          FROM gitlab_project_links l
          JOIN projects p ON p.id = l.project_id
          WHERE l.connection_id = $1 AND p.organization_id = $2
@@ -172,10 +171,6 @@ pub async fn list_gitlab_project_links(
                 gitlab_project_id: row.gitlab_project_id,
                 web_url: gitlab_project_web_url(&connection.base_url, &row.path_with_namespace)?,
                 path_with_namespace: row.path_with_namespace,
-                effective_mr_note_enabled: row
-                    .mr_note_enabled
-                    .unwrap_or(connection.mr_note_enabled_default),
-                mr_note_enabled: row.mr_note_enabled,
             })
         })
         .collect::<ApiResult<Vec<_>>>()?;
@@ -351,14 +346,14 @@ pub async fn create_gitlab_connection(
             token_secret_id, webhook_secret_id, extra_ca_pem,
             oidc_issuer_url, oidc_audience, pinned_jwks_json,
             auto_provision_enabled, allowed_namespace_ids_json,
-            mr_note_enabled_default, server_scan_enabled
+            server_scan_enabled
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          RETURNING id, organization_id, display_name, base_url, auth_kind,
                    token_secret_id, webhook_secret_id, extra_ca_pem,
                    oidc_issuer_url, oidc_audience, pinned_jwks_json,
                    auto_provision_enabled, allowed_namespace_ids_json,
-                   mr_note_enabled_default, server_scan_enabled, created_at, updated_at",
+                   server_scan_enabled, created_at, updated_at",
     )
     .bind(org.id)
     .bind(&display_name)
@@ -372,7 +367,6 @@ pub async fn create_gitlab_connection(
     .bind(&pinned_jwks_json)
     .bind(payload.auto_provision_enabled)
     .bind(&allowed_ns_json)
-    .bind(payload.mr_note_enabled_default)
     .bind(payload.server_scan_enabled)
     .fetch_one(&state.pool)
     .await
@@ -614,9 +608,6 @@ pub async fn update_gitlab_connection(
     let auto_provision_enabled = payload
         .auto_provision_enabled
         .unwrap_or(existing.auto_provision_enabled);
-    let mr_note_enabled_default = payload
-        .mr_note_enabled_default
-        .unwrap_or(existing.mr_note_enabled_default);
     let allowed_ns_json = match payload.allowed_namespace_ids {
         Some(ids) => Value::Array(ids.into_iter().map(Value::from).collect()),
         None => existing.allowed_namespace_ids_json.clone(),
@@ -634,15 +625,14 @@ pub async fn update_gitlab_connection(
              pinned_jwks_json = $10,
              auto_provision_enabled = $11,
              allowed_namespace_ids_json = $12,
-             mr_note_enabled_default = $13,
-             server_scan_enabled = $14,
+             server_scan_enabled = $13,
              updated_at = now()
          WHERE id = $1 AND organization_id = $2
          RETURNING id, organization_id, display_name, base_url, auth_kind,
                    token_secret_id, webhook_secret_id, extra_ca_pem,
                    oidc_issuer_url, oidc_audience, pinned_jwks_json,
                    auto_provision_enabled, allowed_namespace_ids_json,
-                   mr_note_enabled_default, server_scan_enabled, created_at, updated_at",
+                   server_scan_enabled, created_at, updated_at",
     )
     .bind(connection_id)
     .bind(org.id)
@@ -656,7 +646,6 @@ pub async fn update_gitlab_connection(
     .bind(&pinned_jwks_json)
     .bind(auto_provision_enabled)
     .bind(&allowed_ns_json)
-    .bind(mr_note_enabled_default)
     .bind(server_scan_enabled)
     .fetch_one(&state.pool)
     .await?;
@@ -695,7 +684,6 @@ pub async fn update_gitlab_connection(
                 "base_url": response.base_url,
                 "auth_kind": response.auth_kind,
                 "auto_provision_enabled": response.auto_provision_enabled,
-                "mr_note_enabled_default": response.mr_note_enabled_default,
                 "server_scan_enabled": response.server_scan_enabled,
                 "previous_server_scan_enabled": existing.server_scan_enabled,
             }),
@@ -1076,15 +1064,14 @@ pub async fn import_gitlab_projects(
         sqlx::query(
             "INSERT INTO gitlab_project_links (
                 project_id, connection_id, gitlab_project_id, path_with_namespace,
-                mr_note_enabled, require_protected_ref, allowed_source_project_ids_json
+                require_protected_ref, allowed_source_project_ids_json
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+             VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(project_row.id)
         .bind(connection.id)
         .bind(remote.id)
         .bind(&remote.path_with_namespace)
-        .bind(item.mr_note_enabled)
         .bind(item.require_protected_ref)
         .bind(&allowed_sources_json)
         .execute(&mut *tx)
@@ -1119,7 +1106,6 @@ pub async fn import_gitlab_projects(
             project: hydrated,
             gitlab_project_id: remote.id,
             path_with_namespace: remote.path_with_namespace,
-            mr_note_enabled: item.mr_note_enabled,
             require_protected_ref: item.require_protected_ref,
             allowed_source_project_ids: item.allowed_source_project_ids,
         });
@@ -1179,7 +1165,7 @@ pub async fn receive_gitlab_webhook(
                 token_secret_id, webhook_secret_id, extra_ca_pem,
                 oidc_issuer_url, oidc_audience, pinned_jwks_json,
                 auto_provision_enabled, allowed_namespace_ids_json,
-                mr_note_enabled_default, server_scan_enabled, created_at, updated_at
+                server_scan_enabled, created_at, updated_at
          FROM gitlab_connections
          WHERE id = $1",
     )
@@ -1323,7 +1309,7 @@ pub(crate) async fn find_connection(
                 token_secret_id, webhook_secret_id, extra_ca_pem,
                 oidc_issuer_url, oidc_audience, pinned_jwks_json,
                 auto_provision_enabled, allowed_namespace_ids_json,
-                mr_note_enabled_default, server_scan_enabled, created_at, updated_at
+                server_scan_enabled, created_at, updated_at
          FROM gitlab_connections
          WHERE id = $1 AND organization_id = $2",
     )
@@ -1405,7 +1391,6 @@ fn to_connection_response(
         oidc_audience: row.oidc_audience,
         auto_provision_enabled: row.auto_provision_enabled,
         allowed_namespace_ids,
-        mr_note_enabled_default: row.mr_note_enabled_default,
         server_scan_enabled: row.server_scan_enabled,
         webhook_path,
         linked_projects_count,

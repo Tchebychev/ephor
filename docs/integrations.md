@@ -17,7 +17,7 @@ docker run --rm --network=none \
   ghcr.io/tchebychev/ephor:latest \
   scan . --offline --format sarif --output ephor.sarif.json
 
-# Pull-request diff scan relative to origin/main
+# Generic diff scan relative to origin/main
 docker run --rm --network=none \
   -v "${PWD}:/workspace" \
   -w /workspace \
@@ -59,7 +59,6 @@ jobs:
         uses: Tchebychev/ephor@0.1.0
         with:
           target: "."
-          diff: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
           fail-on: "high"
           sarif-output: "ephor.sarif.json"
           upload-sarif: "true"
@@ -82,7 +81,7 @@ ephor_security_scan:
     EPHOR_TARGET: "."
 ```
 
-Merge-request pipelines automatically pass `--diff ${CI_MERGE_REQUEST_DIFF_BASE_SHA}` and upload `ephor.sarif.json` as an artifact even when findings fail the job.
+The template runs a full scan of the checked-out ref and uploads `ephor.sarif.json` as an artifact even when findings fail the job. It no longer selects a merge-request base automatically; generic `--diff` and `--staged` modes remain available in the CLI.
 
 ## 4. Public repositories in ephor Server
 

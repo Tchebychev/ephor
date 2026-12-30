@@ -239,10 +239,9 @@ async fn ingest_and_wait(
     project_slug: &str,
     commit_sha: &str,
     ref_name: &str,
-    pr_number: Option<i32>,
     report: &ScanReport,
 ) -> Value {
-    let mut req = client
+    let resp = client
         .post(format!(
             "{base}/api/v1/projects/default/{project_slug}/scans"
         ))
@@ -250,13 +249,7 @@ async fn ingest_and_wait(
         .header(CONTENT_TYPE, "application/json")
         .header("X-Ephor-Commit-Sha", commit_sha)
         .header("X-Ephor-Ref", ref_name)
-        .header("X-Ephor-Mode", "full");
-    if let Some(pr) = pr_number {
-        req = req
-            .header("X-Ephor-Pr-Number", pr.to_string())
-            .header("X-Ephor-Pr-Base-Branch", "main");
-    }
-    let resp = req
+        .header("X-Ephor-Mode", "full")
         .body(serde_json::to_vec(report).expect("serialize report"))
         .send()
         .await
@@ -392,7 +385,6 @@ async fn alert_search_filtering_pagination_bucket_counts_detail_and_rbac_scoping
         "app-alpha",
         "commit-alpha-1",
         "main",
-        None,
         &report1,
     )
     .await;
@@ -410,36 +402,9 @@ async fn alert_search_filtering_pagination_bucket_counts_detail_and_rbac_scoping
         "app-alpha",
         "commit-alpha-2",
         "main",
-        None,
         &report2,
     )
     .await;
-
-    // PR #42 delta scan on app-alpha introducing one new High SAST finding.
-    let f_pr = make_finding(
-        Pillar::Sast,
-        "sast.js.xss",
-        "Reflected XSS in search view",
-        "web/search.tsx",
-        Severity::High,
-        "aaaa555555555555555555555555555555555555555555555555555555555555",
-        Some("div.innerHTML = query"),
-        None,
-        vec![("cwe", "CWE-79")],
-    );
-    let pr_report = build_report(vec![f_sca, f_pr], vec![], &[Pillar::Sast, Pillar::Sca]);
-    let pr_scan = ingest_and_wait(
-        &client,
-        base,
-        &token,
-        "app-alpha",
-        "commit-pr-42",
-        "feat/search",
-        Some(42),
-        &pr_report,
-    )
-    .await;
-    assert_eq!(pr_scan["quality_gate_status"], "fail");
 
     // Scan on app-beta main: 1 Low SAST finding (should be hidden from alpha-viewer!).
     let f_beta = make_finding(
@@ -461,7 +426,6 @@ async fn alert_search_filtering_pagination_bucket_counts_detail_and_rbac_scoping
         "app-beta",
         "commit-beta-1",
         "main",
-        None,
         &beta_report,
     )
     .await;
@@ -474,7 +438,7 @@ async fn alert_search_filtering_pagination_bucket_counts_detail_and_rbac_scoping
         .expect("unauth alerts");
     assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
 
-    // 2. Admin sees all tracked-branch alerts across app-alpha + app-beta (5 total), EXCLUDING PR #42 delta!
+    // 2. Admin sees all tracked-branch alerts across app-alpha + app-beta (5 total).
     let org_all: Value = client
         .get(format!("{base}/api/v1/organizations/default/alerts"))
         .header(COOKIE, &admin.cookie)
@@ -583,26 +547,16 @@ async fn alert_search_filtering_pagination_bucket_counts_detail_and_rbac_scoping
     assert_eq!(page2["items"].as_array().expect("items").len(), 2);
     assert_ne!(page1["items"][0]["id"], page2["items"][0]["id"]);
 
-    // 6. PR delta scope query + PR Security Gate status.
-    let pr_alerts: Value = client
+    // 6. Legacy PR/MR Delta filters are rejected rather than widening to branch alerts.
+    let legacy_pr_filter = client
         .get(format!(
             "{base}/api/v1/projects/default/app-alpha/alerts?pr_number=42"
         ))
         .header(COOKIE, &admin.cookie)
         .send()
         .await
-        .expect("pr alerts")
-        .error_for_status()
-        .expect("200")
-        .json()
-        .await
-        .expect("json");
-    assert_eq!(pr_alerts["total"], 1);
-    assert_eq!(pr_alerts["items"][0]["rule_id"], "sast.js.xss");
-    assert_eq!(pr_alerts["items"][0]["pr_number"], 42);
-    assert_eq!(pr_alerts["quality_gate"]["status"], "fail");
-    assert_eq!(pr_alerts["quality_gate"]["blocking_alerts"], 1);
-    assert_eq!(pr_alerts["quality_gate"]["pr_number"], 42);
+        .expect("legacy filter request");
+    assert_eq!(legacy_pr_filter.status(), StatusCode::BAD_REQUEST);
 
     // 7. RBAC project scoping: alpha-viewer sees only app-alpha (4 alerts), never app-beta!
     let viewer_org: Value = client
@@ -775,7 +729,6 @@ async fn triage_rbac_validation_and_comments_enforce_matrix_and_org_policy() {
         "payments",
         "commit-pay-1",
         "main",
-        None,
         &report,
     )
     .await;
@@ -1094,7 +1047,7 @@ async fn triage_rbac_validation_and_comments_enforce_matrix_and_org_policy() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn triage_propagates_across_project_fingerprint_from_main_to_pr_and_flips_quality_gate() {
+async fn triage_propagates_across_project_fingerprint_between_branches_and_flips_quality_gate() {
     let Some(server) = TestServer::spawn_with_options(TestServerOptions {
         bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
         bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
@@ -1126,22 +1079,24 @@ async fn triage_propagates_across_project_fingerprint_from_main_to_pr_and_flips_
     );
     let report = build_report(vec![finding], vec![], &[Pillar::Sast]);
 
-    // 1. PR #77 scan detects `shared_fp` -> PR Security Gate FAILS.
-    let pr_scan = ingest_and_wait(
+    // 1. Feature branch scan detects `shared_fp` -> its Security Gate FAILS.
+    let feature_scan = ingest_and_wait(
         &client,
         base,
         &token,
         "billing",
-        "commit-pr-77",
+        "commit-feature-1",
         "feat/invoice",
-        Some(77),
         &report,
     )
     .await;
-    let pr_scan_id = pr_scan["id"].as_str().expect("pr scan id").to_string();
-    assert_eq!(pr_scan["quality_gate_status"], "fail");
+    let feature_scan_id = feature_scan["id"]
+        .as_str()
+        .expect("feature scan id")
+        .to_string();
+    assert_eq!(feature_scan["quality_gate_status"], "fail");
 
-    // 2. `main` scan also has `shared_fp` -> both `main` and PR #77 have persistent Alert rows for (billing, shared_fp).
+    // 2. `main` also has `shared_fp`, with a separate persistent Alert row.
     let main_scan = ingest_and_wait(
         &client,
         base,
@@ -1149,7 +1104,6 @@ async fn triage_propagates_across_project_fingerprint_from_main_to_pr_and_flips_
         "billing",
         "commit-main-1",
         "main",
-        None,
         &report,
     )
     .await;
@@ -1174,27 +1128,27 @@ async fn triage_propagates_across_project_fingerprint_from_main_to_pr_and_flips_
         .expect("main alert id")
         .to_string();
 
-    let pr_alerts_before: Value = client
+    let feature_alerts_before: Value = client
         .get(format!(
-            "{base}/api/v1/projects/default/billing/alerts?pr_number=77"
+            "{base}/api/v1/projects/default/billing/alerts?branch=feat/invoice"
         ))
         .header(COOKIE, &admin.cookie)
         .send()
         .await
-        .expect("pr alerts before")
+        .expect("feature alerts before")
         .error_for_status()
         .expect("200")
         .json()
         .await
         .expect("json");
-    let pr_alert_id = pr_alerts_before["items"][0]["id"]
+    let feature_alert_id = feature_alerts_before["items"][0]["id"]
         .as_str()
-        .expect("pr alert id")
+        .expect("feature alert id")
         .to_string();
-    assert_ne!(main_alert_id, pr_alert_id);
-    assert_eq!(pr_alerts_before["quality_gate"]["status"], "fail");
+    assert_ne!(main_alert_id, feature_alert_id);
+    assert_eq!(feature_alerts_before["quality_gate"]["status"], "fail");
 
-    // 3. Triage ONLY the `main` alert -> propagates to PR #77 and flips PR Security Gate from FAIL to PASS!
+    // 3. Triage only the main Alert; the shared fingerprint triages both branch rows.
     let triaged: Value = client
         .post(format!("{base}/api/v1/alerts/{main_alert_id}/triage"))
         .header(COOKIE, &admin.cookie)
@@ -1214,40 +1168,43 @@ async fn triage_propagates_across_project_fingerprint_from_main_to_pr_and_flips_
         .expect("json");
     assert_eq!(triaged["bucket"], "triaged");
 
-    // PR alert is now triaged with a `triaged` AlertEvent in its timeline!
-    let pr_detail: Value = client
-        .get(format!("{base}/api/v1/alerts/{pr_alert_id}"))
+    // The feature-branch Alert also records the propagated triage event.
+    let feature_detail: Value = client
+        .get(format!("{base}/api/v1/alerts/{feature_alert_id}"))
         .header(COOKIE, &admin.cookie)
         .send()
         .await
-        .expect("pr alert detail")
+        .expect("feature alert detail")
         .error_for_status()
         .expect("200")
         .json()
         .await
         .expect("json");
-    assert_eq!(pr_detail["bucket"], "triaged");
-    assert_eq!(pr_detail["active_triage"]["decision"], "false_positive");
-    assert!(pr_detail["events"]
+    assert_eq!(feature_detail["bucket"], "triaged");
+    assert_eq!(
+        feature_detail["active_triage"]["decision"],
+        "false_positive"
+    );
+    assert!(feature_detail["events"]
         .as_array()
-        .expect("pr events")
+        .expect("feature events")
         .iter()
         .any(|e| e["event_type"] == "triaged"));
 
-    // PR Security Gate on BOTH `GET /api/v1/scans/{pr_scan_id}` and alerts overview flipped to PASS!
-    let pr_scan_after: Value = client
-        .get(format!("{base}/api/v1/scans/{pr_scan_id}"))
+    // The feature branch's latest scan and alert overview both flip to PASS.
+    let feature_scan_after: Value = client
+        .get(format!("{base}/api/v1/scans/{feature_scan_id}"))
         .header(COOKIE, &admin.cookie)
         .send()
         .await
-        .expect("pr scan after triage")
+        .expect("feature scan after triage")
         .error_for_status()
         .expect("200")
         .json()
         .await
         .expect("json");
-    assert_eq!(pr_scan_after["quality_gate_status"], "pass");
-    assert_eq!(pr_scan_after["summary"]["blocking_alerts"], 0);
+    assert_eq!(feature_scan_after["quality_gate_status"], "pass");
+    assert_eq!(feature_scan_after["summary"]["blocking_alerts"], 0);
 
     let main_scan_after: Value = client
         .get(format!("{base}/api/v1/scans/{main_scan_id}"))
@@ -1262,25 +1219,25 @@ async fn triage_propagates_across_project_fingerprint_from_main_to_pr_and_flips_
         .expect("json");
     assert_eq!(main_scan_after["quality_gate_status"], "pass");
 
-    let pr_alerts_after: Value = client
+    let feature_alerts_after: Value = client
         .get(format!(
-            "{base}/api/v1/projects/default/billing/alerts?pr_number=77"
+            "{base}/api/v1/projects/default/billing/alerts?branch=feat/invoice"
         ))
         .header(COOKIE, &admin.cookie)
         .send()
         .await
-        .expect("pr alerts after")
+        .expect("feature alerts after")
         .error_for_status()
         .expect("200")
         .json()
         .await
         .expect("json");
-    assert_eq!(pr_alerts_after["quality_gate"]["status"], "pass");
-    assert_eq!(pr_alerts_after["quality_gate"]["blocking_alerts"], 0);
-    assert_eq!(pr_alerts_after["bucket_counts"]["open"], 0);
-    assert_eq!(pr_alerts_after["bucket_counts"]["triaged"], 1);
+    assert_eq!(feature_alerts_after["quality_gate"]["status"], "pass");
+    assert_eq!(feature_alerts_after["quality_gate"]["blocking_alerts"], 0);
+    assert_eq!(feature_alerts_after["bucket_counts"]["open"], 0);
+    assert_eq!(feature_alerts_after["bucket_counts"]["triaged"], 1);
 
-    // 4. Reopen on `main` propagates back to PR #77 and flips PR Security Gate back to FAIL!
+    // 4. Reopening on main propagates to the feature branch and flips its gate back to FAIL.
     let _reopened: Value = client
         .post(format!("{base}/api/v1/alerts/{main_alert_id}/reopen"))
         .header(COOKIE, &admin.cookie)
@@ -1296,34 +1253,34 @@ async fn triage_propagates_across_project_fingerprint_from_main_to_pr_and_flips_
         .await
         .expect("json");
 
-    let pr_scan_reopened: Value = client
-        .get(format!("{base}/api/v1/scans/{pr_scan_id}"))
+    let feature_scan_reopened: Value = client
+        .get(format!("{base}/api/v1/scans/{feature_scan_id}"))
         .header(COOKIE, &admin.cookie)
         .send()
         .await
-        .expect("pr scan after reopen")
+        .expect("feature scan after reopen")
         .error_for_status()
         .expect("200")
         .json()
         .await
         .expect("json");
-    assert_eq!(pr_scan_reopened["quality_gate_status"], "fail");
-    assert_eq!(pr_scan_reopened["summary"]["blocking_alerts"], 1);
+    assert_eq!(feature_scan_reopened["quality_gate_status"], "fail");
+    assert_eq!(feature_scan_reopened["summary"]["blocking_alerts"], 1);
 
-    let pr_detail_reopened: Value = client
-        .get(format!("{base}/api/v1/alerts/{pr_alert_id}"))
+    let feature_detail_reopened: Value = client
+        .get(format!("{base}/api/v1/alerts/{feature_alert_id}"))
         .header(COOKIE, &admin.cookie)
         .send()
         .await
-        .expect("pr detail reopened")
+        .expect("feature detail reopened")
         .error_for_status()
         .expect("200")
         .json()
         .await
         .expect("json");
-    assert_eq!(pr_detail_reopened["bucket"], "open");
-    assert!(pr_detail_reopened["active_triage"].is_null());
-    assert!(pr_detail_reopened["events"]
+    assert_eq!(feature_detail_reopened["bucket"], "open");
+    assert!(feature_detail_reopened["active_triage"].is_null());
+    assert!(feature_detail_reopened["events"]
         .as_array()
         .expect("events")
         .iter()
@@ -1395,7 +1352,6 @@ async fn suppressed_in_code_and_ui_triage_coexist_nondestructively() {
         "coexist",
         "commit-co-1",
         "main",
-        None,
         &report1,
     )
     .await;
@@ -1499,7 +1455,6 @@ async fn suppressed_in_code_and_ui_triage_coexist_nondestructively() {
         "coexist",
         "commit-co-2",
         "main",
-        None,
         &report2,
     )
     .await;
@@ -1636,35 +1591,29 @@ async fn list_projects_returns_exact_sql_aggregated_open_and_critical_counts() {
         "proj-risk",
         "commit-risk-1",
         "main",
-        None,
         &report,
     )
     .await;
 
-    // PR-delta finding must NOT inflate TrackedBranch project counts
-    let pr_only = make_finding(
-        Pillar::Sast,
-        "sast.py.pr-only",
-        "PR eval",
-        "src/pr.py",
-        Severity::Critical,
-        "fp-proj-count-pr-04",
-        Some("eval(x)"),
-        None,
-        vec![],
-    );
-    let pr_report = build_report(vec![pr_only], vec![], &[Pillar::Sast]);
-    ingest_and_wait(
-        &client,
-        base,
-        &token,
-        "proj-clean",
-        "commit-pr-1",
-        "refs/pull/9/merge",
-        Some(9),
-        &pr_report,
+    // Historical PR-delta rows remain stored but must not appear in branch views or project counts.
+    let clean_project_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM projects WHERE slug = 'proj-clean'")
+            .fetch_one(server.pool())
+            .await
+            .expect("clean project id");
+    sqlx::query(
+        "INSERT INTO alerts (
+            project_id, tracked_branch_id, pr_number, fingerprint, pillar, rule_id, title,
+            message, severity, file_path, start_line, engine, first_seen_commit, last_seen_commit
+         )
+         VALUES ($1, NULL, 9, $2, 'sast', 'sast.legacy.pr', 'Historical PR finding',
+                 'Archived Delta alert', 'critical', 'src/pr.py', 1, 'opengrep', 'legacy-pr', 'legacy-pr')",
     )
-    .await;
+    .bind(clean_project_id)
+    .bind("f100000000000000000000000000000000000000000000000000000000000009")
+    .execute(server.pool())
+    .await
+    .expect("insert legacy PR alert");
 
     let projects: Vec<Value> = client
         .get(format!("{base}/api/v1/organizations/default/projects"))
@@ -1689,6 +1638,21 @@ async fn list_projects_returns_exact_sql_aggregated_open_and_critical_counts() {
     assert_eq!(risk["critical_alerts_count"], 1);
     assert_eq!(clean["open_alerts_count"], 0);
     assert_eq!(clean["critical_alerts_count"], 0);
+
+    let clean_alerts: Value = client
+        .get(format!(
+            "{base}/api/v1/projects/default/proj-clean/alerts?bucket=all"
+        ))
+        .header(COOKIE, &admin.cookie)
+        .send()
+        .await
+        .expect("clean project alerts")
+        .error_for_status()
+        .expect("200")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(clean_alerts["total"], 0);
 
     // Triaging the critical alert decrements BOTH open_alerts_count and critical_alerts_count!
     let alerts: Value = client
@@ -1743,8 +1707,8 @@ async fn list_projects_returns_exact_sql_aggregated_open_and_critical_counts() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn accepted_risk_expiration_returns_alert_to_open_flips_pr_quality_gate_and_is_concurrency_safe(
-) {
+async fn accepted_risk_expiration_returns_alert_to_open_flips_branch_gate_and_is_concurrency_safe()
+{
     use ephor_server::ingestion::register_ingestion_handlers;
     use ephor_server::triage::expire_accepted_risk_decisions;
     use ephor_server::worker::{run_worker_loop, JobRegistry, WorkerConfig};
@@ -1809,20 +1773,22 @@ async fn accepted_risk_expiration_returns_alert_to_open_flips_pr_quality_gate_an
         vec![("cwe", "CWE-22")],
     );
 
-    let pr_report = build_report(vec![expiring_finding.clone()], vec![], &[Pillar::Sast]);
-    let pr_scan = ingest_and_wait(
+    let feature_report = build_report(vec![expiring_finding.clone()], vec![], &[Pillar::Sast]);
+    let feature_scan = ingest_and_wait(
         &client,
         base,
         &token,
         "expiry-app",
-        "commit-exp-pr-88",
+        "commit-exp-feature-88",
         "feat/outbound",
-        Some(88),
-        &pr_report,
+        &feature_report,
     )
     .await;
-    let pr_scan_id = pr_scan["id"].as_str().expect("pr scan id").to_string();
-    assert_eq!(pr_scan["quality_gate_status"], "fail");
+    let feature_scan_id = feature_scan["id"]
+        .as_str()
+        .expect("feature scan id")
+        .to_string();
+    assert_eq!(feature_scan["quality_gate_status"], "fail");
 
     let main_report = build_report(
         vec![expiring_finding, future_finding],
@@ -1836,7 +1802,6 @@ async fn accepted_risk_expiration_returns_alert_to_open_flips_pr_quality_gate_an
         "expiry-app",
         "commit-exp-main-1",
         "main",
-        None,
         &main_report,
     )
     .await;
@@ -1874,25 +1839,25 @@ async fn accepted_risk_expiration_returns_alert_to_open_flips_pr_quality_gate_an
         .expect("id")
         .to_string();
 
-    let pr_list: Value = client
+    let feature_list: Value = client
         .get(format!(
-            "{base}/api/v1/projects/default/expiry-app/alerts?pr_number=88"
+            "{base}/api/v1/projects/default/expiry-app/alerts?branch=feat/outbound"
         ))
         .header(COOKIE, &admin.cookie)
         .send()
         .await
-        .expect("pr list")
+        .expect("feature branch list")
         .error_for_status()
         .expect("200")
         .json()
         .await
         .expect("json");
-    let pr_alert_id = pr_list["items"][0]["id"]
+    let feature_alert_id = feature_list["items"][0]["id"]
         .as_str()
-        .expect("pr alert id")
+        .expect("feature alert id")
         .to_string();
 
-    // Triage both as `accepted_risk` with future expiration -> PR #88 Security Gate flips to PASS.
+    // Triage the shared finding; both branch-scoped Security Gates flip to PASS.
     let exp_triage: Value = client
         .post(format!("{base}/api/v1/alerts/{expiring_id}/triage"))
         .header(COOKIE, &admin.cookie)
@@ -1937,18 +1902,18 @@ async fn accepted_risk_expiration_returns_alert_to_open_flips_pr_quality_gate_an
         .await
         .expect("json");
 
-    let pr_scan_pass: Value = client
-        .get(format!("{base}/api/v1/scans/{pr_scan_id}"))
+    let feature_scan_pass: Value = client
+        .get(format!("{base}/api/v1/scans/{feature_scan_id}"))
         .header(COOKIE, &admin.cookie)
         .send()
         .await
-        .expect("pr scan pass")
+        .expect("feature scan pass")
         .error_for_status()
         .expect("200")
         .json()
         .await
         .expect("json");
-    assert_eq!(pr_scan_pass["quality_gate_status"], "pass");
+    assert_eq!(feature_scan_pass["quality_gate_status"], "pass");
 
     // Fast-forward `expires_at` of ONLY `expiring_triage_id` into the past.
     sqlx::query(
@@ -1969,10 +1934,10 @@ async fn accepted_risk_expiration_returns_alert_to_open_flips_pr_quality_gate_an
 
     // Exactly ONE pod must have expired the decision (advisory lock prevents races & duplicates!).
     assert_eq!(sum_a.expired_decisions + sum_b.expired_decisions, 1);
-    assert_eq!(sum_a.affected_alerts + sum_b.affected_alerts, 2); // main + PR #88
+    assert_eq!(sum_a.affected_alerts + sum_b.affected_alerts, 2); // main + feature branch
 
-    // Expiring alert on BOTH main and PR #88 returned to `open` with exactly ONE `triage_expired` event!
-    for alert_id in [&expiring_id, &pr_alert_id] {
+    // The shared expiring finding returns to `open` on both branches with one event per Alert.
+    for alert_id in [&expiring_id, &feature_alert_id] {
         let detail: Value = client
             .get(format!("{base}/api/v1/alerts/{alert_id}"))
             .header(COOKIE, &admin.cookie)
@@ -2014,20 +1979,20 @@ async fn accepted_risk_expiration_returns_alert_to_open_flips_pr_quality_gate_an
     assert_eq!(future_detail["bucket"], "triaged");
     assert_eq!(future_detail["active_triage"]["decision"], "accepted_risk");
 
-    // PR #88 Security Gate flipped BACK from PASS to FAIL!
-    let pr_scan_fail: Value = client
-        .get(format!("{base}/api/v1/scans/{pr_scan_id}"))
+    // The feature branch Security Gate flips back to FAIL.
+    let feature_scan_fail: Value = client
+        .get(format!("{base}/api/v1/scans/{feature_scan_id}"))
         .header(COOKIE, &admin.cookie)
         .send()
         .await
-        .expect("pr scan fail")
+        .expect("feature scan fail")
         .error_for_status()
         .expect("200")
         .json()
         .await
         .expect("json");
-    assert_eq!(pr_scan_fail["quality_gate_status"], "fail");
-    assert_eq!(pr_scan_fail["summary"]["blocking_alerts"], 1);
+    assert_eq!(feature_scan_fail["quality_gate_status"], "fail");
+    assert_eq!(feature_scan_fail["summary"]["blocking_alerts"], 1);
 
     // Exactly ONE `triage.expired` AuditLog entry recorded!
     let audit_expired: Value = client
@@ -2101,8 +2066,8 @@ async fn worker_loop_periodically_expires_accepted_risk_and_openapi_exposes_aler
         );
     }
 
-    // 2. Ingest PR #99 High finding, triage with short 250ms AcceptedRisk, and wait for the
-    //    periodic worker loop to automatically expire it and flip PR #99 back to FAIL!
+    // 2. Ingest a feature-branch High finding, triage briefly, and wait for the periodic worker
+    //    loop to expire the waiver and flip the branch gate back to FAIL.
     let finding = make_finding(
         Pillar::Sast,
         "sast.go.sqli",
@@ -2115,34 +2080,33 @@ async fn worker_loop_periodically_expires_accepted_risk_and_openapi_exposes_aler
         vec![],
     );
     let report = build_report(vec![finding], vec![], &[Pillar::Sast]);
-    let pr_scan = ingest_and_wait(
+    let branch_scan = ingest_and_wait(
         &client,
         base,
         &token,
         "auto-exp",
-        "commit-pr-99",
+        "commit-feature-99",
         "feat/auto",
-        Some(99),
         &report,
     )
     .await;
-    let pr_scan_id = pr_scan["id"].as_str().expect("pr scan id").to_string();
-    assert_eq!(pr_scan["quality_gate_status"], "fail");
+    let scan_id = branch_scan["id"].as_str().expect("scan id").to_string();
+    assert_eq!(branch_scan["quality_gate_status"], "fail");
 
-    let pr_alerts: Value = client
+    let branch_alerts: Value = client
         .get(format!(
-            "{base}/api/v1/projects/default/auto-exp/alerts?pr_number=99"
+            "{base}/api/v1/projects/default/auto-exp/alerts?branch=feat/auto"
         ))
         .header(COOKIE, &admin.cookie)
         .send()
         .await
-        .expect("pr alerts")
+        .expect("branch alerts")
         .error_for_status()
         .expect("200")
         .json()
         .await
         .expect("json");
-    let alert_id = pr_alerts["items"][0]["id"]
+    let alert_id = branch_alerts["items"][0]["id"]
         .as_str()
         .expect("alert id")
         .to_string();
@@ -2167,11 +2131,11 @@ async fn worker_loop_periodically_expires_accepted_risk_and_openapi_exposes_aler
         .await
         .expect("json");
 
-    // Poll until the background worker loop automatically expires the AcceptedRisk and flips PR #99 back to FAIL.
+    // Poll until the worker expires the AcceptedRisk and restores the branch gate to FAIL.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let scan_now: Value = client
-            .get(format!("{base}/api/v1/scans/{pr_scan_id}"))
+            .get(format!("{base}/api/v1/scans/{scan_id}"))
             .header(COOKIE, &admin.cookie)
             .send()
             .await

@@ -30,8 +30,8 @@ When editing, leave a credential blank to keep the stored value. For OIDC, use t
 
 Required scopes and permissions on external providers:
 
-- **GitLab (Service Account, Project or Group Access Token):** scope `api` with at least the **Developer** role on target projects/groups (required to publish Commit Statuses via `POST /api/v4/projects/:id/statuses/:sha` and upsert Merge Request notes; `read_api` alone is insufficient). When opt-in **server-side scanning (`server_scan_enabled`)** is enabled on a Group or Project Access Token, also grant `read_repository` for hardened Git-over-HTTP fetches.
-- **GitHub App:** repository permissions `checks:write`, `pull_requests:write`, and `metadata:read` (no GitHub Advanced Security required). When opt-in **server-side scanning (`server_scan_enabled`)** is enabled, also grant `contents:read` (read-only).
+- **GitLab (Service Account, Project or Group Access Token):** scope `api` for connection verification and project discovery; the server does not publish Commit Statuses or Merge Request notes. When opt-in **server-side scanning (`server_scan_enabled`)** is enabled on a Group or Project Access Token, also grant `read_repository` for hardened Git-over-HTTP fetches.
+- **GitHub App:** repository permission `metadata:read`. When opt-in **server-side scanning (`server_scan_enabled`)** is enabled, also grant `contents:read` (read-only).
 - **SSO (OIDC):** `openid` (added automatically), plus `profile`, `email`, and `groups` (or your IdP's groups scope) when mapping IdP groups to teams and roles.
 
 ### Opt-in server-side scanning (`--role scanner`)
@@ -90,7 +90,7 @@ Personal tokens evaluate the owner's live RBAC roles and account status on every
 
 Open a project and choose a branch or tag in **Référence Git**. The project opens on the default branch if scanned, otherwise on the most recently scanned reference. A successful scan with no findings still appears in the selector; a project with no scanned references shows **Aucune référence Git scannée**. Use **Toutes les références** to see the combined list.
 
-The alert list, counts, and Security Gate follow the selected reference. A scan that fixes an alert on a branch does not fix it on a tag, even if they share a name. Manual triage still applies to the same fingerprint across the project, and PR/MR deltas stay separate.
+The alert list, counts, and Security Gate follow the selected branch or tag. A scan that fixes an alert on a branch does not fix it on a tag, even if they share a name. Manual triage still applies to the same fingerprint across the project.
 
 Each organization has a named default Security Gate; an Admin can create policies with per-pillar severity thresholds and maximum alert counts, then assign a project override. Conditions represent violations, and nested `ET`/`OU` groups combine them; the Gate fails when the complete expression is true. Expressions allow at most 18 conditions and 8 group levels. Conditions count open, untriaged alerts in the selected scan scope. Flat `conditions` and `condition_logic` API payloads remain accepted as one group; responses keep those fields as a legacy projection, but editing a nested Gate requires its `expression`. The legacy `quality_gate_min_severity` API fields also remain for compatibility; see [ADR 0009](./adr/0009-organization-scoped-security-gates.md), [ADR 0010](./adr/0010-configurable-security-gate-condition-logic.md), and [ADR 0011](./adr/0011-nested-security-gate-expressions.md) for the policy and authorization contracts.
 
@@ -100,9 +100,9 @@ To upload a report for a tag from a local checkout, pass the full reference; Git
 ephor push report.json --project acme/payments-api --ref refs/tags/1.0.0
 ```
 
-For API clients, list scanned references with `GET /api/v1/organizations/{org}/projects/{project}/refs` (`limit`, `offset`). Filter alerts with `ref=refs/tags/1.0.0` or `ref=refs/heads/main`; the legacy `branch=main` filter still matches branches only. Do not combine `ref`, `branch`, and `pr_number`.
+For API clients, list scanned references with `GET /api/v1/organizations/{org}/projects/{project}/refs` (`limit`, `offset`). Filter alerts with `ref=refs/tags/1.0.0` or `ref=refs/heads/main`; the legacy `branch=main` filter still matches branches only. Choose one of `ref` or `branch`. PR/MR Delta filters and scan metadata are no longer supported; requests using them return `400 Bad Request`.
 
-When upgrading an existing deployment, back up PostgreSQL before migration 0013. Stop the old API and workers before migrating, then start the matching new API and workers: the old binaries still use the previous uniqueness constraint. Existing scans and alerts keep their IDs and remain branches. To recover to the old release after accepting tag scans, restore the pre-upgrade backup rather than collapsing tags into branches.
+When upgrading an existing deployment, back up PostgreSQL before migration 0013. Stop the old API and workers before migrating, then start the matching new API and workers: the old binaries still use the previous uniqueness constraint. Existing branch-scoped scans and alerts keep their IDs and remain branches. Historical PR/MR-scoped rows keep their stored IDs and scopes but are excluded from current scan and alert APIs. To recover to the old release after accepting tag scans, restore the pre-upgrade backup rather than collapsing tags into branches.
 
 ### Kubernetes HA Production (Default Helm Chart Mode)
 

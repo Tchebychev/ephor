@@ -865,7 +865,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Updates per-project GitHub feedback and OIDC allowlist settings (`Admin` or `SecurityLead`). */
+        /** Updates per-project GitHub OIDC allowlist settings (`Admin` or `SecurityLead`). */
         put: operations["update_github_project_link"];
         post?: never;
         delete?: never;
@@ -1478,7 +1478,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Lists and filters `Alert`s for a specific `Project` (supports `TrackedBranch` or PR-delta views). */
+        /** Lists and filters `Alert`s for a specific `Project`. */
         get: operations["list_project_alerts"];
         put?: never;
         post?: never;
@@ -1695,7 +1695,7 @@ export interface components {
             fixed_at?: string | null;
             /** @description Optional SCA fixed dependency version. */
             fixed_version?: string | null;
-            /** @description Full Git reference for a branch or tag alert; absent on PR/MR deltas. */
+            /** @description Full Git reference for a branch or tag alert. */
             git_ref?: string | null;
             /**
              * Format: uuid
@@ -1722,11 +1722,6 @@ export interface components {
             organization_slug: string;
             /** @description Security analysis pillar (`sast`, `sca`, or `secrets`). */
             pillar: components["schemas"]["AlertPillar"];
-            /**
-             * Format: int32
-             * @description Pull Request / Merge Request number (`null` for `TrackedBranch` alerts).
-             */
-            pr_number?: number | null;
             /** @description Persistent presence state (`open`, `suppressed_in_code`, `fixed`). */
             presence: components["schemas"]["PresenceState"];
             /**
@@ -1772,10 +1767,10 @@ export interface components {
             title: string;
             /**
              * Format: uuid
-             * @description Associated `TrackedBranch` identifier (`null` for PR-delta alerts).
+             * @description Associated `TrackedBranch` identifier.
              */
             tracked_branch_id?: string | null;
-            /** @description Associated `TrackedBranch` name (`null` for PR-delta alerts). */
+            /** @description Associated `TrackedBranch` name. */
             tracked_branch_name?: string | null;
             /**
              * Format: date-time
@@ -1878,7 +1873,7 @@ export interface components {
             fixed_at?: string | null;
             /** @description Optional SCA fixed dependency version. */
             fixed_version?: string | null;
-            /** @description Full Git reference for a branch or tag alert; absent on PR/MR deltas. */
+            /** @description Full Git reference for a branch or tag alert. */
             git_ref?: string | null;
             /**
              * Format: uuid
@@ -1901,11 +1896,6 @@ export interface components {
             organization_id: string;
             /** @description Security analysis pillar (`sast`, `sca`, or `secrets`). */
             pillar: components["schemas"]["AlertPillar"];
-            /**
-             * Format: int32
-             * @description Pull Request / Merge Request number (`null` for `TrackedBranch` alerts).
-             */
-            pr_number?: number | null;
             /** @description Persistent presence state (`open`, `suppressed_in_code`, `fixed`). */
             presence: components["schemas"]["PresenceState"];
             /**
@@ -1936,10 +1926,10 @@ export interface components {
             title: string;
             /**
              * Format: uuid
-             * @description Associated `TrackedBranch` identifier (`null` for PR-delta alerts).
+             * @description Associated `TrackedBranch` identifier.
              */
             tracked_branch_id?: string | null;
-            /** @description Associated `TrackedBranch` name (`null` for PR-delta alerts). */
+            /** @description Associated `TrackedBranch` name. */
             tracked_branch_name?: string | null;
         };
         /** @description JSON error envelope returned by HTTP API endpoints. */
@@ -2229,8 +2219,6 @@ export interface components {
             oidc_issuer_url?: string | null;
             /** @description Optional offline pinned JWKS JSON object for air-gapped OIDC verification. */
             pinned_jwks_json?: unknown;
-            /** @description Enable 1 idempotent PR summary comment by default on linked projects (default `true`). */
-            pr_comment_enabled_default?: boolean | null;
             /** @description RSA private key PEM downloaded from GitHub App settings (encrypted via AEAD, write-only). */
             private_key_pem: string;
             /** @description Enable opt-in server-side scanning (`ScanJob`) on linked projects (default `false`; requires `contents:read`). */
@@ -2256,8 +2244,6 @@ export interface components {
             display_name: string;
             /** @description Optional custom PEM CA bundle for Self-Managed TLS verification. */
             extra_ca_pem?: string | null;
-            /** @description Default setting for posting MR notes on linked projects (defaults to `true`). */
-            mr_note_enabled_default?: boolean;
             /** @description Dedicated OIDC `aud` claim (defaults to server `public_base_url` if set, otherwise required). */
             oidc_audience?: string | null;
             /** @description Optional OIDC issuer URL (defaults to normalized `base_url`). */
@@ -2594,8 +2580,6 @@ export interface components {
              * @description Owning organization UUID.
              */
             organization_id: string;
-            /** @description Default PR comment toggle inherited by linked projects. */
-            pr_comment_enabled_default: boolean;
             /** @description Whether opt-in server-side scanning (`ScanJob`) is enabled on this installation. */
             server_scan_enabled: boolean;
             /**
@@ -2606,7 +2590,7 @@ export interface components {
             /** @description Incoming webhook endpoint path (or full URL when `public_base_url` is set). */
             webhook_url: string;
         };
-        /** @description API representation of a project's immutable GitHub link & PR/OIDC settings. */
+        /** @description API representation of a project's immutable GitHub link and OIDC settings. */
         GitHubProjectLinkResponse: {
             /** @description Configured OIDC `ref` glob allowlist. */
             allowed_refs: string[];
@@ -2619,15 +2603,11 @@ export interface components {
             created_at: string;
             /** @description Project default tracked branch. */
             default_branch: string;
-            /** @description Effective PR comment setting after applying installation default. */
-            effective_pr_comment_enabled: boolean;
             /**
              * Format: uuid
              * @description Owning `github_installations.id`.
              */
             installation_id: string;
-            /** @description Optional per-project PR comment override (`null` inherits installation default). */
-            pr_comment_enabled?: boolean | null;
             /**
              * Format: uuid
              * @description Linked `ephor` project UUID.
@@ -2761,8 +2741,6 @@ export interface components {
              * @description Number of `ephor` projects currently linked to this GitLab connection.
              */
             linked_projects_count: number;
-            /** @description Default setting for posting MR summary notes. */
-            mr_note_enabled_default: boolean;
             /** @description Dedicated GitLab CI OIDC `aud` claim. */
             oidc_audience: string;
             /** @description Expected GitLab CI OIDC `iss` claim. */
@@ -2786,15 +2764,11 @@ export interface components {
         GitLabProjectLinkResponse: {
             /** @description Ephor project's default tracked branch. */
             default_branch: string;
-            /** @description Effective MR note setting after applying the connection default. */
-            effective_mr_note_enabled: boolean;
             /**
              * Format: int64
              * @description Immutable GitLab project ID.
              */
             gitlab_project_id: number;
-            /** @description Optional per-project override; `null` inherits the connection default. */
-            mr_note_enabled?: boolean | null;
             /** @description Current GitLab namespace and project path. */
             path_with_namespace: string;
             /**
@@ -2824,7 +2798,7 @@ export interface components {
             verification_mode: string;
         };
         /**
-         * @description Kind of a tracked Git reference. Pull requests have a separate scope.
+         * @description Kind of a tracked Git reference.
          * @enum {string}
          */
         GitRefKind: "branch" | "tag";
@@ -2892,8 +2866,6 @@ export interface components {
             default_branch?: string | null;
             /** @description Optional display name override (defaults to repo name). */
             name?: string | null;
-            /** @description Optional per-project PR comment override (`null` inherits installation default). */
-            pr_comment_enabled?: boolean | null;
             /** @description Full repository name (`owner/repo`). */
             repo_full_name: string;
             /**
@@ -2937,8 +2909,6 @@ export interface components {
              * @description Immutable numeric GitLab project ID to import.
              */
             gitlab_project_id: number;
-            /** @description Optional per-project MR note override (`null` inherits connection default). */
-            mr_note_enabled?: boolean | null;
             /** @description Optional explicit display name (defaults to GitLab project `name`). */
             name?: string | null;
             /** @description Require `ref_protected == true` on GitLab CI OIDC uploads (default `false`). */
@@ -2992,8 +2962,6 @@ export interface components {
              * @description Bound immutable GitLab project ID.
              */
             gitlab_project_id: number;
-            /** @description Effective MR note setting (`None` inherits connection default). */
-            mr_note_enabled?: boolean | null;
             /** @description Current GitLab `path_with_namespace`. */
             path_with_namespace: string;
             /** @description Created `ephor` project including its default `TrackedBranch`. */
@@ -3026,13 +2994,6 @@ export interface components {
             /** @description Optional explicit idempotency key (overrides natural composite key). */
             idempotency_key?: string | null;
             mode?: components["schemas"]["ScanRunMode"] | null;
-            /** @description Target `TrackedBranch` name for PR/MR delta comparison (defaults to project default branch). */
-            pr_base_branch?: string | null;
-            /**
-             * Format: int32
-             * @description Pull Request / Merge Request number for isolated PR-delta evaluation.
-             */
-            pr_number?: number | null;
             /** @description Branch name or full `refs/heads/...` / `refs/tags/...` reference. */
             ref_name?: string | null;
         };
@@ -3394,7 +3355,7 @@ export interface components {
             updated_at: string;
         };
         /**
-         * @description Persistent presence state of an `Alert` on a `TrackedBranch` or PR delta.
+         * @description Persistent presence state of an `Alert` on a `TrackedReference`.
          * @enum {string}
          */
         PresenceState: "open" | "suppressed_in_code" | "fixed";
@@ -3636,7 +3597,7 @@ export interface components {
             /** @description Provider quota/cooldown status for the scopes active in this organization. */
             rate_limits?: components["schemas"]["PublicScmQuotaStatus"][];
         };
-        /** @description Current Security Gate evaluation summary for the queried scope (PR delta, branch, or org). */
+        /** @description Current Security Gate evaluation summary for the queried branch or organization. */
         QualityGateOverview: {
             /**
              * Format: int64
@@ -3654,11 +3615,6 @@ export interface components {
             latest_scan_run_id?: string | null;
             /** @description Legacy scalar severity projection retained for API compatibility. */
             min_severity: components["schemas"]["QualityGateSeverity"];
-            /**
-             * Format: int32
-             * @description Pull Request / Merge Request number when viewing a PR delta scope.
-             */
-            pr_number?: number | null;
             /** @description Live Security Gate verdict (`pending`, `pass`, or `fail`). */
             status: components["schemas"]["QualityGateStatus"];
         };
@@ -3901,7 +3857,7 @@ export interface components {
             error_message?: string | null;
             /** @description Ingested report format (`ephor_json`, `sarif`). */
             format: components["schemas"]["ScanFormat"];
-            /** @description Full Git reference for a branch or tag scan; absent on PR/MR scans. */
+            /** @description Full Git reference for a branch or tag scan. */
             git_ref?: string | null;
             /**
              * Format: uuid
@@ -3916,13 +3872,6 @@ export interface components {
             organization_slug: string;
             /** @description Per-pillar engine outcomes recorded from the ingested report. */
             outcomes: unknown;
-            /** @description Target `TrackedBranch` name for PR/MR delta scans. */
-            pr_base_branch?: string | null;
-            /**
-             * Format: int32
-             * @description Optional Pull Request / Merge Request number (`None` for branch scans).
-             */
-            pr_number?: number | null;
             /**
              * Format: uuid
              * @description Owning `Project` identifier.
@@ -3949,7 +3898,7 @@ export interface components {
             summary: unknown;
             /**
              * Format: uuid
-             * @description Associated `TrackedBranch` identifier (scanned branch, or target branch for PR deltas).
+             * @description Associated `TrackedBranch` identifier.
              */
             tracked_branch_id?: string | null;
         };
@@ -4327,8 +4276,6 @@ export interface components {
             oidc_issuer_url?: string | null;
             /** @description Updated offline pinned JWKS JSON (`null` when explicitly cleared via `clear_pinned_jwks`). */
             pinned_jwks_json?: unknown;
-            /** @description Updated default PR comment toggle. */
-            pr_comment_enabled_default?: boolean | null;
             /** @description Optional replacement RSA private key PEM (write-only; omitted preserves existing key). */
             private_key_pem?: string | null;
             /** @description Updated opt-in server-side scanning flag (`contents:read` required when `true`). */
@@ -4344,8 +4291,6 @@ export interface components {
             allowed_refs?: string[] | null;
             /** @description Optional updated OIDC `job_workflow_ref` glob allowlist. */
             allowed_workflow_refs?: string[] | null;
-            /** @description Per-project PR comment override (`Some(Some(true/false))` sets, `Some(None)` inherits default). */
-            pr_comment_enabled?: boolean | null;
         };
         /** @description Request payload for `PUT /api/v1/organizations/{org}/integrations/gitlab/{id}`. */
         UpdateGitLabConnectionRequest: {
@@ -4368,8 +4313,6 @@ export interface components {
             display_name?: string | null;
             /** @description Optional updated private PEM CA bundle. */
             extra_ca_pem?: string | null;
-            /** @description Updated default MR note toggle. */
-            mr_note_enabled_default?: boolean | null;
             /** @description Updated OIDC audience. */
             oidc_audience?: string | null;
             /** @description Updated OIDC issuer URL. */
@@ -5477,12 +5420,10 @@ export interface operations {
             query?: {
                 /** @description Optional project slug or UUID filter. */
                 project?: string | null;
-                /** @description Optional `TrackedBranch` name filter (mutually exclusive with `pr_number`). */
+                /** @description Optional `TrackedBranch` name filter. */
                 branch?: string | null;
-                /** @description Full `refs/heads/...` or `refs/tags/...` reference, mutually exclusive with `branch` and `pr_number`. */
+                /** @description Full `refs/heads/...` or `refs/tags/...` reference, mutually exclusive with `branch`. */
                 ref?: string | null;
-                /** @description Optional Pull Request / Merge Request number filter (isolated PR-delta alerts). */
-                pr_number?: number | null;
                 /** @description Optional pillar filter (`sast`, `sca`, or `secrets`). */
                 pillar?: string | null;
                 /** @description Optional severity filter (`critical`, `high`, `medium`, `low`, or `info`). */
@@ -10667,12 +10608,10 @@ export interface operations {
     list_project_alerts: {
         parameters: {
             query?: {
-                /** @description Optional `TrackedBranch` name filter (mutually exclusive with `pr_number`). */
+                /** @description Optional `TrackedBranch` name filter. */
                 branch?: string | null;
-                /** @description Full `refs/heads/...` or `refs/tags/...` reference, mutually exclusive with `branch` and `pr_number`. */
+                /** @description Full `refs/heads/...` or `refs/tags/...` reference, mutually exclusive with `branch`. */
                 ref?: string | null;
-                /** @description Optional Pull Request / Merge Request number filter (isolated PR-delta alerts). */
-                pr_number?: number | null;
                 /** @description Optional pillar filter (`sast`, `sca`, or `secrets`). */
                 pillar?: string | null;
                 /** @description Optional severity filter (`critical`, `high`, `medium`, `low`, or `info`). */

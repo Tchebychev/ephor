@@ -22,6 +22,16 @@ fn cli_help_exits_zero() {
     assert!(scan_stdout.contains("--upload"));
     assert!(scan_stdout.contains("--allow-upload-failure"));
     assert!(scan_stdout.contains("--ca-cert"));
+
+    let push_help = Command::new(bin)
+        .args(["push", "--help"])
+        .output()
+        .expect("run ephor push --help");
+    assert!(push_help.status.success());
+    let push_stdout = String::from_utf8_lossy(&push_help.stdout);
+    assert!(push_stdout.contains("--mode"));
+    assert!(!push_stdout.contains("--pr-number"));
+    assert!(!push_stdout.contains("--pr-base-branch"));
 }
 
 #[test]

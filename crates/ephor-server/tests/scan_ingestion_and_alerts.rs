@@ -773,12 +773,10 @@ async fn upload_json_scan(
     commit_sha: &str,
     ref_name: &str,
     mode: &str,
-    pr_number: Option<i32>,
-    pr_base_branch: Option<&str>,
     idempotency_key: &str,
     body: &Value,
 ) -> String {
-    let mut req = client
+    let req = client
         .post(format!(
             "{base}/api/v1/projects/default/{project_slug}/scans"
         ))
@@ -788,12 +786,6 @@ async fn upload_json_scan(
         .header("X-Ephor-Ref", ref_name)
         .header("X-Ephor-Mode", mode)
         .header("Idempotency-Key", idempotency_key);
-    if let Some(pr) = pr_number {
-        req = req.header("X-Ephor-Pr-Number", pr.to_string());
-    }
-    if let Some(base_branch) = pr_base_branch {
-        req = req.header("X-Ephor-Pr-Base-Branch", base_branch);
-    }
     let resp = req.json(body).send().await.expect("upload scan");
     assert_eq!(
         resp.status(),
@@ -944,8 +936,6 @@ async fn worker_correlates_tracked_branch_alert_lifecycle_fixed_rules_suppressio
         "commit-001",
         "main",
         "full",
-        None,
-        None,
         "lc-1",
         &serde_json::to_value(&report_1).expect("val"),
     )
@@ -1025,8 +1015,6 @@ async fn worker_correlates_tracked_branch_alert_lifecycle_fixed_rules_suppressio
         "commit-002",
         "main",
         "full",
-        None,
-        None,
         "lc-2",
         &serde_json::to_value(&report_2).expect("val"),
     )
@@ -1086,8 +1074,6 @@ async fn worker_correlates_tracked_branch_alert_lifecycle_fixed_rules_suppressio
         "commit-003",
         "main",
         "full",
-        None,
-        None,
         "lc-3",
         &serde_json::to_value(&report_3).expect("val"),
     )
@@ -1144,8 +1130,6 @@ async fn worker_correlates_tracked_branch_alert_lifecycle_fixed_rules_suppressio
         "commit-004",
         "main",
         "full",
-        None,
-        None,
         "lc-4",
         &serde_json::to_value(&report_4).expect("val"),
     )
@@ -1191,8 +1175,6 @@ async fn worker_correlates_tracked_branch_alert_lifecycle_fixed_rules_suppressio
             commit,
             "main",
             mode,
-            None,
-            None,
             key,
             &serde_json::to_value(&empty_sca_ok).expect("val"),
         )
@@ -1247,8 +1229,6 @@ async fn worker_correlates_tracked_branch_alert_lifecycle_fixed_rules_suppressio
         "commit-007",
         "main",
         "full",
-        None,
-        None,
         "lc-7",
         &serde_json::to_value(&report_7).expect("val"),
     )
@@ -1306,8 +1286,6 @@ async fn worker_correlates_tracked_branch_alert_lifecycle_fixed_rules_suppressio
         "commit-bad",
         "main",
         "full",
-        None,
-        None,
         "lc-bad",
         &json!({ "schema_version": 999, "not_valid": true }),
     )
@@ -1674,8 +1652,6 @@ async fn sarif_2_1_0_ingestion_computes_fingerprints_and_redacts_all_raw_secrets
         "native-secret-commit",
         "main",
         "diff",
-        None,
-        None,
         "native-secret-1",
         &serde_json::to_value(&native_secret_report).expect("val"),
     )
@@ -1833,526 +1809,6 @@ async fn sarif_2_1_0_ingestion_computes_fingerprints_and_redacts_all_raw_secrets
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
-async fn pr_delta_isolation_quality_gate_thresholds_and_triage_decisions() {
-    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
-        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
-        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
-        run_worker: true,
-        ..TestServerOptions::default()
-    })
-    .await
-    else {
-        return;
-    };
-
-    let client = Client::new();
-    let base = server.base_url();
-    let admin = login_as(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
-    let project = create_project(&client, base, &admin, "pr-gate-app", "PR Gate App").await;
-    let project_id: Uuid = project["id"]
-        .as_str()
-        .expect("project id")
-        .parse()
-        .expect("uuid");
-    let token = create_token(&client, base, &admin, "ci-pr-gate", Some("pr-gate-app")).await;
-
-    let fp_main_high = "1000000000000000000000000000000000000000000000000000000000000001";
-    let fp_pr_medium = "2000000000000000000000000000000000000000000000000000000000000002";
-    let fp_pr_high = "3000000000000000000000000000000000000000000000000000000000000003";
-    let fp_pr_supp_high = "4000000000000000000000000000000000000000000000000000000000000004";
-    let fp_triaged_fp = "5000000000000000000000000000000000000000000000000000000000000005";
-    let fp_expired_risk = "6000000000000000000000000000000000000000000000000000000000000006";
-    let fp_override_med = "7000000000000000000000000000000000000000000000000000000000000007";
-    let fp_org_crit_high = "8000000000000000000000000000000000000000000000000000000000000008";
-
-    let sast_ok = vec![EngineOutcome {
-        engine: "opengrep".to_string(),
-        pillar: Pillar::Sast,
-        status: EngineStatus::Succeeded,
-        findings_count: 1,
-        duration_ms: 20,
-    }];
-
-    // 1. Seed baseline `main` with 1 pre-existing High alert.
-    let main_report = ScanReport {
-        schema_version: 1,
-        target: ".".to_string(),
-        findings: vec![make_finding(
-            Pillar::Sast,
-            "sast.main.existing",
-            "src/legacy.rs",
-            10,
-            Severity::High,
-            fp_main_high,
-            "opengrep",
-            None,
-        )],
-        suppressed: Vec::new(),
-        outcomes: sast_ok.clone(),
-        warnings: Vec::new(),
-        dependency_graphs: None,
-        summary: ScanSummary::default(),
-    };
-    let main_scan_id = upload_json_scan(
-        &client,
-        base,
-        "pr-gate-app",
-        &token,
-        "main-sha-1",
-        "main",
-        "full",
-        None,
-        None,
-        "pr-main-seed",
-        &serde_json::to_value(&main_report).expect("val"),
-    )
-    .await;
-    let main_scan = wait_for_scan_terminal(&client, base, &token, &main_scan_id).await;
-    assert_eq!(main_scan["status"], "completed");
-    assert_eq!(main_scan["quality_gate_status"], "fail");
-
-    // 2. PR #101: contains pre-existing main High + new Medium (< default org threshold 'high') -> PASS!
-    let pr101_report = ScanReport {
-        schema_version: 1,
-        target: ".".to_string(),
-        findings: vec![
-            make_finding(
-                Pillar::Sast,
-                "sast.main.existing",
-                "src/legacy.rs",
-                10,
-                Severity::High,
-                fp_main_high,
-                "opengrep",
-                None,
-            ),
-            make_finding(
-                Pillar::Sast,
-                "sast.pr.medium",
-                "src/new_feature.rs",
-                25,
-                Severity::Medium,
-                fp_pr_medium,
-                "opengrep",
-                None,
-            ),
-        ],
-        suppressed: Vec::new(),
-        outcomes: sast_ok.clone(),
-        warnings: Vec::new(),
-        dependency_graphs: None,
-        summary: ScanSummary::default(),
-    };
-    let pr101_id = upload_json_scan(
-        &client,
-        base,
-        "pr-gate-app",
-        &token,
-        "pr101-sha-1",
-        "feat/pr-101",
-        "full",
-        Some(101),
-        Some("main"),
-        "pr-101-run-1",
-        &serde_json::to_value(&pr101_report).expect("val"),
-    )
-    .await;
-    let pr101 = wait_for_scan_terminal(&client, base, &token, &pr101_id).await;
-    assert_eq!(pr101["status"], "completed");
-    assert_eq!(
-        pr101["quality_gate_status"], "pass",
-        "pre-existing main alert and below-threshold medium must pass PR Security Gate"
-    );
-
-    // Verify PR #101 delta contains ONLY fp_pr_medium, and main is untouched!
-    let pr101_fps: Vec<String> = sqlx::query_scalar(
-        "SELECT fingerprint FROM alerts WHERE project_id = $1 AND pr_number = 101 AND tracked_branch_id IS NULL",
-    )
-    .bind(project_id)
-    .fetch_all(server.pool())
-    .await
-    .expect("pr101 fps");
-    assert_eq!(pr101_fps, vec![fp_pr_medium]);
-
-    let main_fps: Vec<String> = sqlx::query_scalar(
-        "SELECT fingerprint FROM alerts WHERE project_id = $1 AND tracked_branch_id IS NOT NULL AND pr_number IS NULL",
-    )
-    .bind(project_id)
-    .fetch_all(server.pool())
-    .await
-    .expect("main fps");
-    assert_eq!(main_fps, vec![fp_main_high]);
-
-    // 3. PR #102 commit 1: introduces a new High finding -> FAIL!
-    let pr102_fail_report = ScanReport {
-        schema_version: 1,
-        target: ".".to_string(),
-        findings: vec![
-            make_finding(
-                Pillar::Sast,
-                "sast.main.existing",
-                "src/legacy.rs",
-                10,
-                Severity::High,
-                fp_main_high,
-                "opengrep",
-                None,
-            ),
-            make_finding(
-                Pillar::Sast,
-                "sast.pr.high",
-                "src/api.rs",
-                88,
-                Severity::High,
-                fp_pr_high,
-                "opengrep",
-                None,
-            ),
-        ],
-        suppressed: Vec::new(),
-        outcomes: sast_ok.clone(),
-        warnings: Vec::new(),
-        dependency_graphs: None,
-        summary: ScanSummary::default(),
-    };
-    let pr102_run1_id = upload_json_scan(
-        &client,
-        base,
-        "pr-gate-app",
-        &token,
-        "pr102-sha-1",
-        "feat/pr-102",
-        "diff",
-        Some(102),
-        Some("main"),
-        "pr-102-run-1",
-        &serde_json::to_value(&pr102_fail_report).expect("val"),
-    )
-    .await;
-    let pr102_run1 = wait_for_scan_terminal(&client, base, &token, &pr102_run1_id).await;
-    assert_eq!(pr102_run1["quality_gate_status"], "fail");
-
-    // 4. PR #102 commit 2: developer fixes fp_pr_high -> PR #102 flips to PASS while main stays untouched!
-    let pr102_fix_report = ScanReport {
-        schema_version: 1,
-        target: ".".to_string(),
-        findings: vec![make_finding(
-            Pillar::Sast,
-            "sast.main.existing",
-            "src/legacy.rs",
-            10,
-            Severity::High,
-            fp_main_high,
-            "opengrep",
-            None,
-        )],
-        suppressed: Vec::new(),
-        outcomes: sast_ok.clone(),
-        warnings: Vec::new(),
-        dependency_graphs: None,
-        summary: ScanSummary::default(),
-    };
-    let pr102_run2_id = upload_json_scan(
-        &client,
-        base,
-        "pr-gate-app",
-        &token,
-        "pr102-sha-2",
-        "feat/pr-102",
-        "diff",
-        Some(102),
-        Some("main"),
-        "pr-102-run-2",
-        &serde_json::to_value(&pr102_fix_report).expect("val"),
-    )
-    .await;
-    let pr102_run2 = wait_for_scan_terminal(&client, base, &token, &pr102_run2_id).await;
-    assert_eq!(pr102_run2["quality_gate_status"], "pass");
-
-    // 5. PR #103: introduces a High finding suppressed in code -> SuppressedInCode is non-blocking (PASS).
-    let pr103_report = ScanReport {
-        schema_version: 1,
-        target: ".".to_string(),
-        findings: Vec::new(),
-        suppressed: vec![SuppressedFinding {
-            finding: make_finding(
-                Pillar::Sast,
-                "sast.pr.suppressed-high",
-                "src/safe.rs",
-                12,
-                Severity::High,
-                fp_pr_supp_high,
-                "opengrep",
-                None,
-            ),
-            source: SuppressionSource::Inline,
-            reason: "validated static constant".to_string(),
-        }],
-        outcomes: sast_ok.clone(),
-        warnings: Vec::new(),
-        dependency_graphs: None,
-        summary: ScanSummary::default(),
-    };
-    let pr103_id = upload_json_scan(
-        &client,
-        base,
-        "pr-gate-app",
-        &token,
-        "pr103-sha-1",
-        "feat/pr-103",
-        "full",
-        Some(103),
-        Some("main"),
-        "pr-103-run-1",
-        &serde_json::to_value(&pr103_report).expect("val"),
-    )
-    .await;
-    let pr103 = wait_for_scan_terminal(&client, base, &token, &pr103_id).await;
-    assert_eq!(pr103["quality_gate_status"], "pass");
-
-    // 6. Active TriageDecision (`false_positive`) suppresses Critical PR-delta alert -> PASS!
-    sqlx::query(
-        "INSERT INTO triage_decisions (project_id, fingerprint, decision, reason, actor_label, is_active)
-         VALUES ($1, $2, 'false_positive', 'confirmed false positive by AppSec', 'admin@ephor.local', TRUE)",
-    )
-    .bind(project_id)
-    .bind(fp_triaged_fp)
-    .execute(server.pool())
-    .await
-    .expect("insert active triage decision");
-
-    let pr104_report = ScanReport {
-        schema_version: 1,
-        target: ".".to_string(),
-        findings: vec![make_finding(
-            Pillar::Sast,
-            "sast.pr.triaged-crit",
-            "src/auth.rs",
-            44,
-            Severity::Critical,
-            fp_triaged_fp,
-            "opengrep",
-            None,
-        )],
-        suppressed: Vec::new(),
-        outcomes: sast_ok.clone(),
-        warnings: Vec::new(),
-        dependency_graphs: None,
-        summary: ScanSummary::default(),
-    };
-    let pr104_id = upload_json_scan(
-        &client,
-        base,
-        "pr-gate-app",
-        &token,
-        "pr104-sha-1",
-        "feat/pr-104",
-        "full",
-        Some(104),
-        Some("main"),
-        "pr-104-run-1",
-        &serde_json::to_value(&pr104_report).expect("val"),
-    )
-    .await;
-    let pr104 = wait_for_scan_terminal(&client, base, &token, &pr104_id).await;
-    assert_eq!(
-        pr104["quality_gate_status"], "pass",
-        "active project triage decision must exclude finding from blocking Security Gate"
-    );
-
-    // 7. EXPIRED AcceptedRisk TriageDecision MUST NOT suppress PR Security Gate -> FAIL!
-    sqlx::query(
-        "INSERT INTO triage_decisions
-            (project_id, fingerprint, decision, reason, expires_at, actor_label, is_active)
-         VALUES ($1, $2, 'accepted_risk', 'temporary waiver expired', now() - INTERVAL '1 hour', 'admin@ephor.local', TRUE)",
-    )
-    .bind(project_id)
-    .bind(fp_expired_risk)
-    .execute(server.pool())
-    .await
-    .expect("insert expired triage decision");
-
-    let pr105_report = ScanReport {
-        schema_version: 1,
-        target: ".".to_string(),
-        findings: vec![make_finding(
-            Pillar::Sast,
-            "sast.pr.expired-risk",
-            "src/billing.rs",
-            91,
-            Severity::High,
-            fp_expired_risk,
-            "opengrep",
-            None,
-        )],
-        suppressed: Vec::new(),
-        outcomes: sast_ok.clone(),
-        warnings: Vec::new(),
-        dependency_graphs: None,
-        summary: ScanSummary::default(),
-    };
-    let pr105_id = upload_json_scan(
-        &client,
-        base,
-        "pr-gate-app",
-        &token,
-        "pr105-sha-1",
-        "feat/pr-105",
-        "full",
-        Some(105),
-        Some("main"),
-        "pr-105-run-1",
-        &serde_json::to_value(&pr105_report).expect("val"),
-    )
-    .await;
-    let pr105 = wait_for_scan_terminal(&client, base, &token, &pr105_id).await;
-    assert_eq!(
-        pr105["quality_gate_status"], "fail",
-        "expired AcceptedRisk must fail Security Gate"
-    );
-
-    // 8. Project-level Security Gate override (`medium`) overrides Org default (`high`) -> Medium FAILS!
-    let patch_proj = client
-        .patch(format!(
-            "{base}/api/v1/organizations/default/projects/pr-gate-app"
-        ))
-        .header(COOKIE, &admin.cookie)
-        .header(ORIGIN, base)
-        .header("X-CSRF-Token", &admin.csrf)
-        .json(&json!({ "quality_gate_min_severity": "medium" }))
-        .send()
-        .await
-        .expect("patch project qg");
-    assert_eq!(patch_proj.status(), StatusCode::OK);
-
-    let pr106_report = ScanReport {
-        schema_version: 1,
-        target: ".".to_string(),
-        findings: vec![make_finding(
-            Pillar::Sast,
-            "sast.pr.override-med",
-            "src/handler.rs",
-            31,
-            Severity::Medium,
-            fp_override_med,
-            "opengrep",
-            None,
-        )],
-        suppressed: Vec::new(),
-        outcomes: sast_ok.clone(),
-        warnings: Vec::new(),
-        dependency_graphs: None,
-        summary: ScanSummary::default(),
-    };
-    let pr106_id = upload_json_scan(
-        &client,
-        base,
-        "pr-gate-app",
-        &token,
-        "pr106-sha-1",
-        "feat/pr-106",
-        "full",
-        Some(106),
-        Some("main"),
-        "pr-106-run-1",
-        &serde_json::to_value(&pr106_report).expect("val"),
-    )
-    .await;
-    let pr106 = wait_for_scan_terminal(&client, base, &token, &pr106_id).await;
-    assert_eq!(
-        pr106["quality_gate_status"], "fail",
-        "project override 'medium' must fail on new Medium PR-delta alert"
-    );
-
-    // 9. Clear project override & raise Org default to 'critical' -> High alert PASSES!
-    let clear_proj = client
-        .patch(format!(
-            "{base}/api/v1/organizations/default/projects/pr-gate-app"
-        ))
-        .header(COOKIE, &admin.cookie)
-        .header(ORIGIN, base)
-        .header("X-CSRF-Token", &admin.csrf)
-        .json(&json!({ "quality_gate_min_severity": null }))
-        .send()
-        .await
-        .expect("clear project qg");
-    assert_eq!(clear_proj.status(), StatusCode::OK);
-
-    let patch_org = client
-        .patch(format!("{base}/api/v1/organizations/default"))
-        .header(COOKIE, &admin.cookie)
-        .header(ORIGIN, base)
-        .header("X-CSRF-Token", &admin.csrf)
-        .json(&json!({ "quality_gate_min_severity": "critical" }))
-        .send()
-        .await
-        .expect("patch org qg");
-    assert_eq!(patch_org.status(), StatusCode::OK);
-
-    let pr107_report = ScanReport {
-        schema_version: 1,
-        target: ".".to_string(),
-        findings: vec![make_finding(
-            Pillar::Sast,
-            "sast.pr.high-under-crit",
-            "src/worker.rs",
-            55,
-            Severity::High,
-            fp_org_crit_high,
-            "opengrep",
-            None,
-        )],
-        suppressed: Vec::new(),
-        outcomes: sast_ok,
-        warnings: Vec::new(),
-        dependency_graphs: None,
-        summary: ScanSummary::default(),
-    };
-    let pr107_id = upload_json_scan(
-        &client,
-        base,
-        "pr-gate-app",
-        &token,
-        "pr107-sha-1",
-        "feat/pr-107",
-        "full",
-        Some(107),
-        Some("main"),
-        "pr-107-run-1",
-        &serde_json::to_value(&pr107_report).expect("val"),
-    )
-    .await;
-    let pr107 = wait_for_scan_terminal(&client, base, &token, &pr107_id).await;
-    assert_eq!(
-        pr107["quality_gate_status"], "pass",
-        "org default 'critical' must pass when PR only introduces High finding"
-    );
-
-    // Final invariant: throughout all 7 PR scans, `main` TrackedBranch remained 100% untouched!
-    let main_after: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT fingerprint, presence, last_seen_commit
-         FROM alerts
-         WHERE project_id = $1 AND tracked_branch_id IS NOT NULL AND pr_number IS NULL",
-    )
-    .bind(project_id)
-    .fetch_all(server.pool())
-    .await
-    .expect("main final check");
-    assert_eq!(
-        main_after,
-        vec![(
-            fp_main_high.to_string(),
-            "open".to_string(),
-            "main-sha-1".to_string()
-        )],
-        "PR scans must NEVER mutate TrackedBranch alerts or metadata"
-    );
-
-    server.shutdown().await;
-}
-
-#[tokio::test]
 async fn post_scan_hook_receives_completion_event_for_downstream_scm_and_webhooks() {
     use std::sync::{Arc, Mutex};
 
@@ -2414,8 +1870,6 @@ async fn post_scan_hook_receives_completion_event_for_downstream_scm_and_webhook
         "hook-sha-1",
         "feat/hook",
         "full",
-        Some(77),
-        Some("main"),
         "hook-run-1",
         &serde_json::to_value(&report).expect("val"),
     )
@@ -2448,7 +1902,6 @@ async fn post_scan_hook_receives_completion_event_for_downstream_scm_and_webhook
     let events = captured.lock().expect("lock").clone();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].scan_run_id.to_string(), scan_id);
-    assert_eq!(events[0].pr_number, Some(77));
     assert_eq!(events[0].quality_gate_status, QualityGateStatus::Fail);
     assert_eq!(events[0].alerts_opened, 1);
 
@@ -2456,12 +1909,11 @@ async fn post_scan_hook_receives_completion_event_for_downstream_scm_and_webhook
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
-async fn non_pr_scan_rejects_explicit_pr_base_branch_and_never_pollutes_main_tracked_branch() {
+async fn pr_delta_scan_metadata_is_rejected_and_does_not_create_scan_runs() {
     let Some(server) = TestServer::spawn_with_options(TestServerOptions {
         bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
         bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
-        run_worker: true,
+        run_worker: false,
         ..TestServerOptions::default()
     })
     .await
@@ -2472,77 +1924,61 @@ async fn non_pr_scan_rejects_explicit_pr_base_branch_and_never_pollutes_main_tra
     let client = Client::new();
     let base = server.base_url();
     let admin = login_as(&client, base, ADMIN_EMAIL, ADMIN_PASS).await;
-    create_project(&client, base, &admin, "branch-iso", "Branch Isolation").await;
-    let token = create_token(&client, base, &admin, "ci-iso", Some("branch-iso")).await;
-
-    let main_fp = "1212121212121212121212121212121212121212121212121212121212121212";
-    let main_report = sample_sast_report("sast.main.vuln", "src/main.rs", Severity::High, main_fp);
-    let main_scan_id = upload_json_scan(
-        &client,
-        base,
-        "branch-iso",
-        &token,
-        "main-sha-1",
-        "main",
-        "full",
-        None,
-        None,
-        "iso-main-1",
-        &serde_json::to_value(&main_report).expect("val"),
-    )
-    .await;
-    assert_eq!(
-        wait_for_scan_terminal(&client, base, &token, &main_scan_id).await["status"],
-        "completed"
+    create_project(&client, base, &admin, "pr-removed", "PR Delta Removed").await;
+    let token = create_token(&client, base, &admin, "ci-pr-removed", Some("pr-removed")).await;
+    let report = sample_sast_report(
+        "sast.pr.removed",
+        "src/feature.rs",
+        Severity::High,
+        "5656565656565656565656565656565656565656565656565656565656565656",
     );
 
-    // 1. Explicit X-Ephor-Pr-Base-Branch header without X-Ephor-Pr-Number -> 400 Bad Request!
-    let feat_fp = "3434343434343434343434343434343434343434343434343434343434343434";
-    let feat_report = sample_sast_report("sast.feat.vuln", "src/feat.rs", Severity::High, feat_fp);
-    let bad_header = client
-        .post(format!("{base}/api/v1/projects/default/branch-iso/scans"))
+    let legacy_header = client
+        .post(format!("{base}/api/v1/projects/default/pr-removed/scans"))
         .header(AUTHORIZATION, format!("Bearer {token}"))
         .header(CONTENT_TYPE, "application/json")
-        .header("X-Ephor-Commit-Sha", "feat-sha-1")
-        .header("X-Ephor-Ref", "feat/work")
-        .header("X-Ephor-Pr-Base-Branch", "main")
-        .header("Idempotency-Key", "iso-bad-header")
-        .json(&feat_report)
+        .header("X-Ephor-Commit-Sha", "pr-sha-header")
+        .header("X-Ephor-Ref", "feature/pr")
+        .header("X-Ephor-Pr-Number", "42")
+        .json(&report)
         .send()
         .await
-        .expect("upload with pr_base_branch header without pr_number");
-    assert_eq!(bad_header.status(), StatusCode::BAD_REQUEST);
+        .expect("legacy PR header upload");
+    assert_eq!(
+        legacy_header.status(),
+        StatusCode::BAD_REQUEST,
+        "PR/MR Delta metadata must not be accepted"
+    );
 
-    // 2. Explicit envelope context.pr_base_branch without pr_number -> 400 Bad Request!
-    let bad_envelope = client
-        .post(format!("{base}/api/v1/projects/default/branch-iso/scans"))
+    let legacy_envelope = client
+        .post(format!("{base}/api/v1/projects/default/pr-removed/scans"))
         .header(AUTHORIZATION, format!("Bearer {token}"))
         .json(&json!({
             "context": {
-                "commit_sha": "feat-sha-2",
-                "ref_name": "feat/work",
+                "commit_sha": "pr-sha-envelope",
+                "ref_name": "feature/pr",
+                "mode": "diff",
+                "pr_number": 42,
                 "pr_base_branch": "main",
-                "mode": "full",
-                "idempotency_key": "iso-bad-env"
             },
-            "report": feat_report
+            "report": report,
         }))
         .send()
         .await
-        .expect("upload with envelope pr_base_branch without pr_number");
-    assert_eq!(bad_envelope.status(), StatusCode::BAD_REQUEST);
+        .expect("legacy PR envelope upload");
+    assert_eq!(
+        legacy_envelope.status(),
+        StatusCode::BAD_REQUEST,
+        "PR/MR Delta metadata in the envelope must not be accepted"
+    );
 
-    // Verify `main` still has ONLY its original open alert (untouched & unclosed).
-    let main_alerts: Vec<(String, String)> = sqlx::query_as(
-        "SELECT a.fingerprint, a.presence
-         FROM alerts a
-         JOIN tracked_branches tb ON tb.id = a.tracked_branch_id
-         WHERE tb.name = 'main'",
+    let scan_runs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM scan_runs WHERE project_id = (SELECT id FROM projects WHERE slug = 'pr-removed')",
     )
-    .fetch_all(server.pool())
+    .fetch_one(server.pool())
     .await
-    .expect("query main alerts");
-    assert_eq!(main_alerts, vec![(main_fp.to_string(), "open".to_string())]);
+    .expect("count scan runs");
+    assert_eq!(scan_runs, 0);
 
     server.shutdown().await;
 }
@@ -2778,7 +2214,7 @@ async fn custom_security_gate_evaluates_per_pillar_thresholds_and_alert_limits()
         },
     ];
 
-    for (pr_number, pillar, severity, fingerprint, engine, expected_gate_status) in [
+    for (case_id, pillar, severity, fingerprint, engine, expected_gate_status) in [
         (
             701,
             Pillar::Sast,
@@ -2823,17 +2259,15 @@ async fn custom_security_gate_evaluates_per_pillar_thresholds_and_alert_limits()
             dependency_graphs: None,
             summary: ScanSummary::default(),
         };
-        let key = format!("custom-gate-pr-{pr_number}");
+        let key = format!("custom-gate-branch-{case_id}");
         let scan_id = upload_json_scan(
             &client,
             base,
             "custom-gate-app",
             &token,
-            &format!("custom-gate-sha-{pr_number}"),
-            &format!("feat/custom-gate-{pr_number}"),
+            &format!("custom-gate-sha-{case_id}"),
+            &format!("feat/custom-gate-{case_id}"),
             "full",
-            Some(pr_number),
-            Some("main"),
             &key,
             &serde_json::to_value(&report).expect("report JSON"),
         )
@@ -2882,9 +2316,7 @@ async fn custom_security_gate_evaluates_per_pillar_thresholds_and_alert_limits()
         "custom-gate-sha-704",
         "feat/custom-gate-704",
         "full",
-        Some(704),
-        Some("main"),
-        "custom-gate-pr-704",
+        "custom-gate-branch-704",
         &serde_json::to_value(&combined_report).expect("combined report JSON"),
     )
     .await;
@@ -2901,7 +2333,7 @@ async fn custom_security_gate_evaluates_per_pillar_thresholds_and_alert_limits()
 
     let live_response = client
         .get(format!(
-            "{base}/api/v1/projects/default/custom-gate-app/alerts?pr_number=701"
+            "{base}/api/v1/projects/default/custom-gate-app/alerts?ref=refs/heads/feat/custom-gate-701"
         ))
         .header(COOKIE, &admin.cookie)
         .send()
@@ -3124,7 +2556,7 @@ async fn mixed_security_gate_expression_evaluates_nested_and_or_groups() {
         ),
     ];
 
-    for (pr_number, findings, expected_gate_status, expected_blocking_alerts) in cases {
+    for (case_id, findings, expected_gate_status, expected_blocking_alerts) in cases {
         let report = ScanReport {
             schema_version: ScanReport::CURRENT_SCHEMA_VERSION,
             target: ".".to_string(),
@@ -3135,17 +2567,15 @@ async fn mixed_security_gate_expression_evaluates_nested_and_or_groups() {
             dependency_graphs: None,
             summary: ScanSummary::default(),
         };
-        let key = format!("mixed-gate-pr-{pr_number}");
+        let key = format!("mixed-gate-branch-{case_id}");
         let scan_id = upload_json_scan(
             &client,
             base,
             "mixed-gate-app",
             &token,
-            &format!("mixed-gate-sha-{pr_number}"),
-            &format!("feat/mixed-gate-{pr_number}"),
+            &format!("mixed-gate-sha-{case_id}"),
+            &format!("feat/mixed-gate-{case_id}"),
             "full",
-            Some(pr_number),
-            Some("main"),
             &key,
             &serde_json::to_value(&report).expect("report JSON"),
         )
@@ -3154,11 +2584,11 @@ async fn mixed_security_gate_expression_evaluates_nested_and_or_groups() {
         assert_eq!(scan["status"], "completed");
         assert_eq!(
             scan["quality_gate_status"], expected_gate_status,
-            "unexpected verdict for PR #{pr_number}"
+            "unexpected verdict for branch case {case_id}"
         );
         assert_eq!(
             scan["summary"]["blocking_alerts"], expected_blocking_alerts,
-            "unexpected blocking alert count for PR #{pr_number}"
+            "unexpected blocking alert count for branch case {case_id}"
         );
         assert_eq!(scan["summary"]["security_gate_expression"], expression);
     }
@@ -3253,55 +2683,29 @@ async fn project_dependencies_keep_the_latest_full_sca_graph_of_each_tracked_bra
 
     // Only the successful full SCA scans of the branch itself replace its graph.
     let uploads = [
-        (
-            "dep-001",
-            "main",
-            "full",
-            None,
-            EngineStatus::Succeeded,
-            "1.0.0",
-        ),
+        ("dep-001", "main", "full", EngineStatus::Succeeded, "1.0.0"),
         (
             "dep-002",
             "feat/x",
             "full",
-            Some(5),
             EngineStatus::Succeeded,
             "2.0.0",
         ),
-        (
-            "dep-003",
-            "main",
-            "diff",
-            None,
-            EngineStatus::Succeeded,
-            "3.0.0",
-        ),
+        ("dep-003", "main", "diff", EngineStatus::Succeeded, "3.0.0"),
         (
             "dep-004",
             "main",
             "full",
-            None,
             EngineStatus::Failed {
                 reason: "OSV unavailable".to_string(),
             },
             "4.0.0",
         ),
     ];
-    for (commit, ref_name, mode, pr_number, status, version) in uploads {
+    for (commit, ref_name, mode, status, version) in uploads {
         let report = serde_json::to_value(dependency_report(version, status)).expect("json");
         let scan_id = upload_json_scan(
-            &client,
-            base,
-            "dep-app",
-            &token,
-            commit,
-            ref_name,
-            mode,
-            pr_number,
-            pr_number.map(|_| "main"),
-            commit,
-            &report,
+            &client, base, "dep-app", &token, commit, ref_name, mode, commit, &report,
         )
         .await;
         let scan = wait_for_scan_terminal(&client, base, &token, &scan_id).await;
@@ -3327,7 +2731,7 @@ async fn project_dependencies_keep_the_latest_full_sca_graph_of_each_tracked_bra
     let report =
         serde_json::to_value(dependency_report("5.0.0", EngineStatus::Succeeded)).expect("json");
     let scan_id = upload_json_scan(
-        &client, base, "dep-app", &token, "dep-005", "main", "full", None, None, "dep-005", &report,
+        &client, base, "dep-app", &token, "dep-005", "main", "full", "dep-005", &report,
     )
     .await;
     wait_for_scan_terminal(&client, base, &token, &scan_id).await;
@@ -3458,7 +2862,7 @@ async fn registry_resolved_alerts_are_only_fixed_when_their_absence_is_proven() 
     for (commit, report, expected) in uploads {
         let report = serde_json::to_value(report).expect("json");
         let scan_id = upload_json_scan(
-            &client, base, "mvn-app", &token, commit, "main", "full", None, None, commit, &report,
+            &client, base, "mvn-app", &token, commit, "main", "full", commit, &report,
         )
         .await;
         wait_for_scan_terminal(&client, base, &token, &scan_id).await;

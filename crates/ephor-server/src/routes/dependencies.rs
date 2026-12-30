@@ -191,7 +191,6 @@ pub async fn get_project_dependencies(
             AND (td.expires_at IS NULL OR td.expires_at > now())
          WHERE a.project_id = $1
            AND a.tracked_branch_id = $2
-           AND a.pr_number IS NULL
            AND a.pillar = 'sca'
            AND a.presence = 'open'
          ORDER BY array_position(

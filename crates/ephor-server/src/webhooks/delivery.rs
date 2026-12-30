@@ -154,7 +154,6 @@ struct ScanContextRow {
     ref_name: String,
     git_ref: Option<String>,
     commit_sha: String,
-    pr_number: Option<i32>,
     mode: String,
     quality_gate_status: String,
 }
@@ -262,18 +261,17 @@ pub async fn enqueue_scan_webhooks(
                 p.name AS project_name,
                 sr.tracked_branch_id,
                 sr.ref_name,
-                CASE WHEN sr.pr_number IS NULL THEN
-                    (CASE tb.ref_kind WHEN 'branch' THEN 'refs/heads/' WHEN 'tag' THEN 'refs/tags/' END)
-                    || tb.name END AS git_ref,
+                (CASE tb.ref_kind WHEN 'branch' THEN 'refs/heads/' WHEN 'tag' THEN 'refs/tags/' END)
+                    || tb.name AS git_ref,
                 sr.commit_sha,
-                sr.pr_number,
                 sr.mode,
                 sr.quality_gate_status
          FROM scan_runs sr
          JOIN projects p ON p.id = sr.project_id
          JOIN organizations o ON o.id = p.organization_id
          LEFT JOIN tracked_branches tb ON tb.id = sr.tracked_branch_id
-         WHERE sr.id = $1",
+         WHERE sr.id = $1
+           AND sr.pr_number IS NULL",
     )
     .bind(event.scan_run_id)
     .fetch_optional(pool)
@@ -287,7 +285,6 @@ pub async fn enqueue_scan_webhooks(
         pool,
         scan_ctx.project_id,
         scan_ctx.tracked_branch_id,
-        scan_ctx.pr_number,
         event.alerts_opened as u64,
         event.alerts_suppressed as u64,
     )
@@ -312,14 +309,12 @@ pub async fn enqueue_scan_webhooks(
         public_base_url,
         &scan_ctx.org_slug,
         &scan_ctx.project_slug,
-        scan_ctx.pr_number,
         scan_ctx.git_ref.as_deref(),
     );
     let scan_ref = WebhookScanRef {
         scan_run_id: event.scan_run_id,
         ref_name: scan_ctx.ref_name,
         commit_sha: scan_ctx.commit_sha,
-        pr_number: scan_ctx.pr_number,
         mode: scan_ctx.mode,
         quality_gate_status: scan_ctx.quality_gate_status,
         deep_link: scan_deep_link,
@@ -342,13 +337,9 @@ pub async fn enqueue_scan_webhooks(
 
     let qg_alerts = if event.quality_gate_status == QualityGateStatus::Fail {
         if opened_summaries.is_empty() {
-            let fallback = load_scope_top_open_alerts(
-                pool,
-                scan_ctx.project_id,
-                scan_ctx.tracked_branch_id,
-                scan_ctx.pr_number,
-            )
-            .await?;
+            let fallback =
+                load_scope_top_open_alerts(pool, scan_ctx.project_id, scan_ctx.tracked_branch_id)
+                    .await?;
             to_compact_summaries(
                 &fallback,
                 public_base_url,
@@ -1136,31 +1127,15 @@ async fn load_scope_open_counts(
     pool: &PgPool,
     project_id: Uuid,
     tracked_branch_id: Option<Uuid>,
-    pr_number: Option<i32>,
     opened: u64,
     suppressed: u64,
 ) -> Result<WebhookAlertCounts, String> {
-    let rows: Vec<ScopeCountRow> = if let Some(pr) = pr_number {
-        sqlx::query_as(
-            "SELECT pillar, severity, COUNT(*) AS cnt
-             FROM alerts
-             WHERE project_id = $1
-               AND pr_number = $2
-               AND tracked_branch_id IS NULL
-               AND presence = 'open'
-             GROUP BY pillar, severity",
-        )
-        .bind(project_id)
-        .bind(pr)
-        .fetch_all(pool)
-        .await
-    } else if let Some(branch_id) = tracked_branch_id {
+    let rows: Vec<ScopeCountRow> = if let Some(branch_id) = tracked_branch_id {
         sqlx::query_as(
             "SELECT pillar, severity, COUNT(*) AS cnt
              FROM alerts
              WHERE project_id = $1
                AND tracked_branch_id = $2
-               AND pr_number IS NULL
                AND presence = 'open'
              GROUP BY pillar, severity",
         )
@@ -1210,6 +1185,7 @@ async fn load_scan_event_alerts(
          FROM alert_events ae
          JOIN alerts a ON a.id = ae.alert_id
          WHERE ae.scan_run_id = $1
+           AND a.tracked_branch_id IS NOT NULL
            AND ae.event_type = ANY($2)
          ORDER BY a.id, ae.created_at DESC",
     )
@@ -1227,31 +1203,13 @@ async fn load_scope_top_open_alerts(
     pool: &PgPool,
     project_id: Uuid,
     tracked_branch_id: Option<Uuid>,
-    pr_number: Option<i32>,
 ) -> Result<Vec<AlertEventAlertRow>, String> {
-    let mut rows: Vec<AlertEventAlertRow> = if let Some(pr) = pr_number {
-        sqlx::query_as(
-            "SELECT id, rule_id, title, pillar, severity, file_path, start_line, suppression_source
-             FROM alerts
-             WHERE project_id = $1
-               AND pr_number = $2
-               AND tracked_branch_id IS NULL
-               AND presence = 'open'
-             ORDER BY created_at DESC, id DESC
-             LIMIT $3",
-        )
-        .bind(project_id)
-        .bind(pr)
-        .bind(MAX_FALLBACK_BLOCKING_ALERTS)
-        .fetch_all(pool)
-        .await
-    } else if let Some(branch_id) = tracked_branch_id {
+    let mut rows: Vec<AlertEventAlertRow> = if let Some(branch_id) = tracked_branch_id {
         sqlx::query_as(
             "SELECT id, rule_id, title, pillar, severity, file_path, start_line, suppression_source
              FROM alerts
              WHERE project_id = $1
                AND tracked_branch_id = $2
-               AND pr_number IS NULL
                AND presence = 'open'
              ORDER BY created_at DESC, id DESC
              LIMIT $3",
@@ -1300,16 +1258,13 @@ fn build_scan_deep_link(
     public_base_url: Option<&str>,
     org_slug: &str,
     project_slug: &str,
-    pr_number: Option<i32>,
     git_ref: Option<&str>,
 ) -> String {
     let mut query = url::form_urlencoded::Serializer::new(String::new());
     query
         .append_pair("org", org_slug)
         .append_pair("project", project_slug);
-    if let Some(pr) = pr_number {
-        query.append_pair("pr", &pr.to_string());
-    } else if let Some(git_ref) = git_ref {
+    if let Some(git_ref) = git_ref {
         query.append_pair("ref", git_ref);
     }
     let path = format!("/?{}", query.finish());

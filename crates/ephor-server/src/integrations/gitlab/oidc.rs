@@ -310,7 +310,7 @@ pub struct GitLabOidcClaims {
     /// Optional Git commit SHA.
     #[serde(default)]
     pub sha: Option<String>,
-    /// Optional GitLab pipeline ID (reused for Commit Status `pipeline_id`).
+    /// Optional GitLab pipeline ID used as the scan's CI run identifier.
     #[serde(default, deserialize_with = "deserialize_opt_string_or_i64")]
     pub pipeline_id: Option<String>,
     /// Optional GitLab job ID.
@@ -318,17 +318,15 @@ pub struct GitLabOidcClaims {
     pub job_id: Option<String>,
 }
 
-/// Verified and authorized GitLab CI OIDC upload context returned to `POST /api/v1/projects/{org}/{project}/scans`.
-#[derive(Debug, Clone)]
-pub struct VerifiedGitLabOidcUpload {
-    /// Target `ephor` project (existing or newly auto-provisioned).
-    pub project: ProjectRow,
+/// Cryptographically verified GitLab CI OIDC identity, before project auto-provisioning.
+#[derive(Debug)]
+pub struct VerifiedGitLabOidcToken {
     /// Cryptographically verified GitLab OIDC claims.
     pub claims: GitLabOidcClaims,
-    /// Matching `gitlab_connections` UUID.
-    pub connection_id: Uuid,
-    /// `true` when this upload auto-provisioned the `Project` and `gitlab_project_links` row.
-    pub auto_provisioned: bool,
+    connection: GitLabConnectionRow,
+    existing_project: Option<ProjectRow>,
+    jti: String,
+    normalized_iss: String,
 }
 
 /// Returns `true` when a raw Bearer token looks like a compact JWS (`header.payload.signature`)
@@ -346,17 +344,17 @@ pub fn looks_like_jwt(raw_token: &str) -> bool {
 }
 
 /// Verifies a GitLab CI `id_tokens` OIDC JWT, enforces cryptographic `RS256` signature, `iss`,
-/// dedicated `aud`, `exp`/`nbf`, immutable `project_id`/`namespace_id`, `source_project_id` fork
-/// protection, `ref_protected`, PostgreSQL `jti` anti-replay, and optional auto-provisioning.
+/// dedicated `aud`, `exp`/`nbf`, immutable project identity, and `jti` anti-replay. Project creation
+/// is deferred until the request payload has passed scan-scope validation.
 #[allow(clippy::too_many_lines)]
-pub async fn verify_and_authorize_gitlab_oidc(
+pub async fn verify_gitlab_oidc_token(
     pool: &PgPool,
     jwks_cache: &JwksCache,
     outbound_base: &OutboundHttpConfig,
     org: &Organization,
     project_ref: &str,
     raw_jwt: &str,
-) -> ApiResult<VerifiedGitLabOidcUpload> {
+) -> ApiResult<VerifiedGitLabOidcToken> {
     let (signing_input, header, claims, signature_bytes) = parse_unverified_jwt(raw_jwt)?;
 
     if !header.alg.eq_ignore_ascii_case("RS256") {
@@ -366,7 +364,7 @@ pub async fn verify_and_authorize_gitlab_oidc(
         )));
     }
 
-    let jti = claims.jti.trim();
+    let jti = claims.jti.trim().to_string();
     if jti.is_empty() || jti.len() > 256 {
         return Err(ApiError::unauthorized(
             "OIDC JWT is missing a valid non-empty jti claim",
@@ -393,7 +391,7 @@ pub async fn verify_and_authorize_gitlab_oidc(
                 token_secret_id, webhook_secret_id, extra_ca_pem,
                 oidc_issuer_url, oidc_audience, pinned_jwks_json,
                 auto_provision_enabled, allowed_namespace_ids_json,
-                mr_note_enabled_default, server_scan_enabled, created_at, updated_at
+                server_scan_enabled, created_at, updated_at
          FROM gitlab_connections
          WHERE organization_id = $1
            AND rtrim(oidc_issuer_url, '/') = $2
@@ -492,7 +490,7 @@ pub async fn verify_and_authorize_gitlab_oidc(
             WHERE jti = $1 AND expires_at >= now()
          )",
     )
-    .bind(jti)
+    .bind(&jti)
     .fetch_one(pool)
     .await?;
     if already_replayed {
@@ -501,32 +499,48 @@ pub async fn verify_and_authorize_gitlab_oidc(
         ));
     }
 
-    // Authorize existing linked project or auto-provision when opt-in is enabled.
-    let (project, auto_provisioned) = if let Some(project) = existing_project {
-        authorize_existing_project_link(pool, connection, &project, &claims).await?;
-        (project, false)
+    if let Some(project) = existing_project.as_ref() {
+        authorize_existing_project_link(pool, connection, project, &claims).await?;
     } else {
         if !connection.auto_provision_enabled {
             return Err(ApiError::not_found(format!(
                 "project '{project_ref}' not found and GitLab auto-provisioning is disabled"
             )));
         }
-        let provisioned =
-            auto_provision_gitlab_project(pool, org, connection, project_ref, &claims).await?;
-        (provisioned, true)
-    };
+        validate_auto_provision_gitlab_project(pool, connection, project_ref, &claims).await?;
+    }
 
-    // Atomically record `jti` in `oidc_jti_replay` (prevents concurrent replay races!).
-    let expires_at = DateTime::<Utc>::from_timestamp(claims.exp, 0)
-        .unwrap_or_else(|| Utc::now() + chrono::Duration::minutes(10));
-    consume_jti_once(pool, jti, &normalized_iss, expires_at).await?;
-
-    Ok(VerifiedGitLabOidcUpload {
-        project,
+    Ok(VerifiedGitLabOidcToken {
         claims,
-        connection_id: connection.id,
-        auto_provisioned,
+        connection: connection.clone(),
+        existing_project,
+        jti,
+        normalized_iss,
     })
+}
+
+/// Marks a verified token as used when its scan payload is rejected before project provisioning.
+pub async fn consume_gitlab_oidc_jti(
+    pool: &PgPool,
+    oidc: &VerifiedGitLabOidcToken,
+) -> ApiResult<()> {
+    let expires_at = DateTime::<Utc>::from_timestamp(oidc.claims.exp, 0)
+        .unwrap_or_else(|| Utc::now() + chrono::Duration::minutes(10));
+    consume_jti_once(pool, &oidc.jti, &oidc.normalized_iss, expires_at).await
+}
+
+/// Authorizes or provisions the target project after the verified token is consumed.
+pub async fn authorize_or_auto_provision_gitlab_project(
+    pool: &PgPool,
+    org: &Organization,
+    project_ref: &str,
+    oidc: VerifiedGitLabOidcToken,
+) -> ApiResult<ProjectRow> {
+    if let Some(project) = oidc.existing_project {
+        Ok(project)
+    } else {
+        auto_provision_gitlab_project(pool, org, &oidc.connection, project_ref, &oidc.claims).await
+    }
 }
 
 async fn authorize_existing_project_link(
@@ -537,7 +551,7 @@ async fn authorize_existing_project_link(
 ) -> ApiResult<()> {
     let link: Option<GitLabProjectLinkRow> = sqlx::query_as(
         "SELECT project_id, connection_id, gitlab_project_id, path_with_namespace,
-                mr_note_enabled, require_protected_ref, allowed_source_project_ids_json, created_at
+                require_protected_ref, allowed_source_project_ids_json, created_at
          FROM gitlab_project_links
          WHERE project_id = $1",
     )
@@ -601,52 +615,9 @@ async fn auto_provision_gitlab_project(
     project_ref: &str,
     claims: &GitLabOidcClaims,
 ) -> ApiResult<ProjectRow> {
-    // Never allow a fork MR to auto-provision an upstream project.
-    if let Some(source_pid) = claims.source_project_id {
-        if source_pid != claims.project_id {
-            return Err(ApiError::forbidden(
-                "fork MR (source_project_id != project_id) cannot auto-provision a project",
-            ));
-        }
-    }
-    if let Some(job_pid) = claims.job_project_id {
-        if job_pid != claims.project_id {
-            return Err(ApiError::forbidden(
-                "OIDC job_project_id must match project_id for auto-provisioning",
-            ));
-        }
-    }
+    let slug =
+        validate_auto_provision_gitlab_project(pool, connection, project_ref, claims).await?;
 
-    let allowed_namespaces = connection.allowed_namespace_ids();
-    if !allowed_namespaces.is_empty() && !allowed_namespaces.contains(&claims.namespace_id) {
-        return Err(ApiError::forbidden(format!(
-            "OIDC namespace_id ({}) is not in connection allowed_namespace_ids for auto-provisioning",
-            claims.namespace_id
-        )));
-    }
-
-    // Prevent stealing or duplicating an already-linked root `gitlab_project_id` on this connection.
-    let existing_link_project: Option<Uuid> = sqlx::query_scalar(
-        "SELECT gpl.project_id
-         FROM gitlab_project_links gpl
-         JOIN projects p ON p.id = gpl.project_id
-         WHERE gpl.connection_id = $1
-           AND gpl.gitlab_project_id = $2
-           AND p.subpath IS NULL
-         LIMIT 1",
-    )
-    .bind(connection.id)
-    .bind(claims.project_id)
-    .fetch_optional(pool)
-    .await?;
-    if existing_link_project.is_some() {
-        return Err(ApiError::conflict(format!(
-            "gitlab_project_id {} is already linked to another root project on this connection",
-            claims.project_id
-        )));
-    }
-
-    let slug = db::normalize_slug(project_ref, "project slug")?;
     let path_with_namespace = claims
         .project_path
         .as_deref()
@@ -701,9 +672,9 @@ async fn auto_provision_gitlab_project(
     sqlx::query(
         "INSERT INTO gitlab_project_links (
             project_id, connection_id, gitlab_project_id, path_with_namespace,
-            mr_note_enabled, require_protected_ref, allowed_source_project_ids_json
+            require_protected_ref, allowed_source_project_ids_json
          )
-         VALUES ($1, $2, $3, $4, NULL, FALSE, '[]'::jsonb)",
+         VALUES ($1, $2, $3, $4, FALSE, '[]'::jsonb)",
     )
     .bind(project.id)
     .bind(connection.id)
@@ -737,6 +708,60 @@ async fn auto_provision_gitlab_project(
     .await;
 
     Ok(project)
+}
+
+async fn validate_auto_provision_gitlab_project(
+    pool: &PgPool,
+    connection: &GitLabConnectionRow,
+    project_ref: &str,
+    claims: &GitLabOidcClaims,
+) -> ApiResult<String> {
+    // Never allow a fork MR to auto-provision an upstream project.
+    if let Some(source_pid) = claims.source_project_id {
+        if source_pid != claims.project_id {
+            return Err(ApiError::forbidden(
+                "fork MR (source_project_id != project_id) cannot auto-provision a project",
+            ));
+        }
+    }
+    if let Some(job_pid) = claims.job_project_id {
+        if job_pid != claims.project_id {
+            return Err(ApiError::forbidden(
+                "OIDC job_project_id must match project_id for auto-provisioning",
+            ));
+        }
+    }
+
+    let allowed_namespaces = connection.allowed_namespace_ids();
+    if !allowed_namespaces.is_empty() && !allowed_namespaces.contains(&claims.namespace_id) {
+        return Err(ApiError::forbidden(format!(
+            "OIDC namespace_id ({}) is not in connection allowed_namespace_ids for auto-provisioning",
+            claims.namespace_id
+        )));
+    }
+
+    // Prevent stealing or duplicating an already-linked root `gitlab_project_id` on this connection.
+    let existing_link_project: Option<Uuid> = sqlx::query_scalar(
+        "SELECT gpl.project_id
+         FROM gitlab_project_links gpl
+         JOIN projects p ON p.id = gpl.project_id
+         WHERE gpl.connection_id = $1
+           AND gpl.gitlab_project_id = $2
+           AND p.subpath IS NULL
+         LIMIT 1",
+    )
+    .bind(connection.id)
+    .bind(claims.project_id)
+    .fetch_optional(pool)
+    .await?;
+    if existing_link_project.is_some() {
+        return Err(ApiError::conflict(format!(
+            "gitlab_project_id {} is already linked to another root project on this connection",
+            claims.project_id
+        )));
+    }
+
+    db::normalize_slug(project_ref, "project slug")
 }
 
 async fn consume_jti_once(

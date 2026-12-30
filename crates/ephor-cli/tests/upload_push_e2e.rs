@@ -98,9 +98,7 @@ fn clean_ci_env(cmd: &mut Command) {
         "CI_COMMIT_SHA",
         "CI_COMMIT_REF_NAME",
         "CI_COMMIT_TAG",
-        "CI_MERGE_REQUEST_IID",
         "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME",
-        "CI_MERGE_REQUEST_TARGET_BRANCH_NAME",
         "CI_JOB_ID",
         "CI_JOB_JWT_V2",
     ] {
@@ -889,8 +887,8 @@ async fn push_uploads_native_json_and_sarif_reports_idempotently_to_real_ephor_s
     assert_eq!(scan_sarif["format"], "sarif");
     assert_eq!(scan_sarif["raw_payload_purged"], true);
 
-    // 4. Push SARIF with explicit --format, --mode diff, --commit, --ref, --pr-number, --pr-base-branch, --idempotency-key.
-    let push_pr = run_push(
+    // 4. Generic diff-mode SARIF upload remains branch-scoped.
+    let push_diff = run_push(
         sarif_report_path.clone(),
         vec![
             "--format".to_string(),
@@ -900,36 +898,34 @@ async fn push_uploads_native_json_and_sarif_reports_idempotently_to_real_ephor_s
             "--commit".to_string(),
             "deadbeef12345678".to_string(),
             "--ref".to_string(),
-            "feat/pr-push".to_string(),
-            "--pr-number".to_string(),
-            "42".to_string(),
-            "--pr-base-branch".to_string(),
-            "main".to_string(),
+            "feat/diff-push".to_string(),
             "--idempotency-key".to_string(),
-            "custom-pr-key-42".to_string(),
+            "custom-diff-key".to_string(),
         ],
         repo.path().to_path_buf(),
         base.clone(),
         token.clone(),
     )
     .await
-    .expect("join push pr");
-    let stderr_4 = String::from_utf8_lossy(&push_pr.stderr);
+    .expect("join diff push");
+    let stderr_4 = String::from_utf8_lossy(&push_diff.stderr);
     assert_eq!(
-        push_pr.status.code(),
+        push_diff.status.code(),
         Some(0),
-        "push PR SARIF failed:\nstderr={stderr_4}"
+        "push diff SARIF failed:\nstderr={stderr_4}"
     );
-    let pr_scan_id = extract_scan_run_id(&stderr_4);
-    let scan_pr = wait_for_scan_terminal(&client, &base, &token, &pr_scan_id).await;
-    assert_eq!(scan_pr["status"], "completed");
-    assert_eq!(scan_pr["format"], "sarif");
-    assert_eq!(scan_pr["mode"], "diff");
-    assert_eq!(scan_pr["commit_sha"], "deadbeef12345678");
-    assert_eq!(scan_pr["ref_name"], "feat/pr-push");
-    assert_eq!(scan_pr["pr_number"], 42);
-    assert_eq!(scan_pr["pr_base_branch"], "main");
-    assert_eq!(scan_pr["idempotency_key"], "key:custom-pr-key-42");
+    let diff_scan_id = extract_scan_run_id(&stderr_4);
+    let scan_diff = wait_for_scan_terminal(&client, &base, &token, &diff_scan_id).await;
+    assert_eq!(scan_diff["status"], "completed");
+    assert_eq!(scan_diff["format"], "sarif");
+    assert_eq!(scan_diff["mode"], "diff");
+    assert_eq!(scan_diff["commit_sha"], "deadbeef12345678");
+    assert_eq!(scan_diff["ref_name"], "feat/diff-push");
+    assert_eq!(scan_diff["git_ref"], "refs/heads/feat/diff-push");
+    assert!(scan_diff["tracked_branch_id"].is_string());
+    assert_eq!(scan_diff["idempotency_key"], "key:custom-diff-key");
+    assert!(scan_diff.get("pr_number").is_none());
+    assert!(scan_diff.get("pr_base_branch").is_none());
 
     // Verify persisted alerts in PostgreSQL and zero raw secret leakage.
     let alert_count: i64 = sqlx::query_scalar(
@@ -1014,7 +1010,7 @@ fn github_actions_oidc_and_gitlab_ci_auto_detect_tokens_and_ci_headers() {
     let server_url = format!("http://{ingest_addr}");
     let bin = env!("CARGO_BIN_EXE_ephor");
 
-    // Case A: GitHub Actions OIDC auto-fetch + PR/Run header auto-detection.
+    // Case A: GitHub Actions OIDC auto-fetch + branch/run header auto-detection.
     let mut cmd = Command::new(bin);
     clean_ci_env(&mut cmd);
     let gh_out = cmd
@@ -1036,9 +1032,7 @@ fn github_actions_oidc_and_gitlab_ci_auto_detect_tokens_and_ci_headers() {
             format!("http://{oidc_addr}/oidc?api-version=2.0"),
         )
         .env("ACTIONS_ID_TOKEN_REQUEST_TOKEN", &gh_req_token)
-        .env("GITHUB_REF", "refs/pull/42/merge")
-        .env("GITHUB_HEAD_REF", "feat/oidc-branch")
-        .env("GITHUB_BASE_REF", "main")
+        .env("GITHUB_REF", "refs/heads/feat/oidc-branch")
         .env("GITHUB_RUN_ID", "99887766")
         .output()
         .expect("run github oidc upload");
@@ -1054,7 +1048,7 @@ fn github_actions_oidc_and_gitlab_ci_auto_detect_tokens_and_ci_headers() {
     let report_path = repo.path().join("clean-report.json");
     fs::write(&report_path, &gh_out.stdout).expect("save clean json report");
 
-    // Case B: GitLab CI with EPHOR_OIDC_TOKEN + MR headers (CI_PIPELINE_ID takes precedence over CI_JOB_ID).
+    // Case B: GitLab CI uses the source branch ref and pipeline ID (which takes precedence over job ID).
     let gitlab_oidc_token = format!("{}.{}.{}", "gl_hdr", "gl_id_token", "gl_sig");
     let mut cmd = Command::new(bin);
     clean_ci_env(&mut cmd);
@@ -1064,9 +1058,7 @@ fn github_actions_oidc_and_gitlab_ci_auto_detect_tokens_and_ci_headers() {
         .arg(&report_path)
         .args(["--server", &server_url, "--project", "acme/web-api"])
         .env("EPHOR_OIDC_TOKEN", &gitlab_oidc_token)
-        .env("CI_MERGE_REQUEST_IID", "77")
         .env("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME", "feat/gitlab-mr")
-        .env("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "develop")
         .env("CI_PIPELINE_ID", "88888")
         .env("CI_JOB_ID", "55555")
         .output()
@@ -1149,17 +1141,8 @@ fn github_actions_oidc_and_gitlab_ci_auto_detect_tokens_and_ci_headers() {
         gh_req.headers.get("x-ephor-ref").map(String::as_str),
         Some("feat/oidc-branch")
     );
-    assert_eq!(
-        gh_req.headers.get("x-ephor-pr-number").map(String::as_str),
-        Some("42")
-    );
-    assert_eq!(
-        gh_req
-            .headers
-            .get("x-ephor-pr-base-branch")
-            .map(String::as_str),
-        Some("main")
-    );
+    assert!(!gh_req.headers.contains_key("x-ephor-pr-number"));
+    assert!(!gh_req.headers.contains_key("x-ephor-pr-base-branch"));
     assert_eq!(
         gh_req.headers.get("x-ephor-ci-run-id").map(String::as_str),
         Some("99887766")
@@ -1186,20 +1169,8 @@ fn github_actions_oidc_and_gitlab_ci_auto_detect_tokens_and_ci_headers() {
         gitlab_req.headers.get("authorization").map(String::as_str),
         Some(format!("Bearer {gitlab_oidc_token}").as_str())
     );
-    assert_eq!(
-        gitlab_req
-            .headers
-            .get("x-ephor-pr-number")
-            .map(String::as_str),
-        Some("77")
-    );
-    assert_eq!(
-        gitlab_req
-            .headers
-            .get("x-ephor-pr-base-branch")
-            .map(String::as_str),
-        Some("develop")
-    );
+    assert!(!gitlab_req.headers.contains_key("x-ephor-pr-number"));
+    assert!(!gitlab_req.headers.contains_key("x-ephor-pr-base-branch"));
     assert_eq!(
         gitlab_req.headers.get("x-ephor-ref").map(String::as_str),
         Some("feat/gitlab-mr")

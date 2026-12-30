@@ -15,9 +15,6 @@ export interface ProjectsOverviewPageProps {
   onSelectOrg: (slug: string) => void;
   projects: ProjectResponse[];
   projectRisks: Record<string, ProjectRiskSummary>;
-  scopeMode: "global" | "pr";
-  prNumber: number | null;
-  onChangeScope: (mode: "global" | "pr", prNumber: number | null) => void;
   onOpenProject: (slug: string) => void;
   onNavigate: (view: AppView) => void;
   theme: "dark" | "light";
@@ -46,9 +43,6 @@ export function ProjectsOverviewPage({
   onSelectOrg,
   projects,
   projectRisks,
-  scopeMode,
-  prNumber,
-  onChangeScope,
   onOpenProject,
   onNavigate,
   theme,
@@ -131,10 +125,6 @@ export function ProjectsOverviewPage({
         onSelectProject={(slug) => {
           if (slug) onOpenProject(slug);
         }}
-        scopeMode={scopeMode}
-        prNumber={prNumber}
-        onChangeScope={onChangeScope}
-        qualityGate={null}
         activeView={{ kind: "projects" }}
         onNavigate={onNavigate}
         theme={theme}

@@ -430,14 +430,6 @@
   overflow-wrap: anywhere;
 }
 
-.scm-workspace__note-select {
-  max-width: 180px;
-  font-size: 11px;
-}
-
-.scm-workspace__not-applicable {
-  color: var(--text-dim);
-}
 
 .scm-workspace__message {
   margin: 0;

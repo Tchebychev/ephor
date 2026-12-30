@@ -328,23 +328,9 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await page.getByTestId(`header-jump-project-${server.projectSlug}`).click();
   await expect(page.getByTestId("bucket-count-triaged")).toHaveText("3");
 
-  // 8. Verify PR/MR Delta scope toggle isolates PR #184 alerts and logout revokes session
-  await page.getByTestId("scope-global-btn").click();
-  await page.getByTestId("scope-pr-btn").click();
-  await page.getByTestId("pr-number-input").fill(String(server.prNumber));
-  await page.getByTestId("pr-number-input").press("Enter");
-  await expect(page.getByTestId("bucket-count-open")).toHaveText("1");
-  await expect(
-    page.getByTestId("quality-gate-bar").getByTestId("quality-gate-badge"),
-  ).toContainText("FAIL (1 bloquant)");
-  await expect(page.getByTestId("scope-pr-btn").getByTestId("quality-gate-badge")).toHaveText(
-    "FAIL",
-  );
-  await page.getByTestId("alerts-table-body").getByRole("row").click();
-  await expect(page.getByTestId("inspector-title")).toContainText("PR #184");
-  await expect(page.getByText("~ À modifier", { exact: true })).toBeVisible();
-  await expect(page.locator('[data-diff-kind="modify"]')).toHaveCount(1);
-  await expect(page.locator('[data-diff-kind="removed"]')).toHaveCount(0);
+  // 8. PR/MR Delta scope has been removed; logout still revokes the session.
+  await expect(page.getByTestId("scope-pr-btn")).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText("Delta PR / MR");
 
   // Logout clears HttpOnly session cleanly
   await page.getByTestId("logout-button").click();
@@ -359,22 +345,19 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await expect(page.getByTestId("admin-nav-organizations")).toHaveCount(0);
   await expect(page.getByTestId("admin-nav-audit")).toHaveCount(0);
 
-  await page.getByTestId("scope-pr-btn").click();
-  await page.getByTestId("pr-number-input").fill(String(server.prNumber));
-  await page.getByTestId("pr-number-input").press("Enter");
-  await page.getByTestId("alerts-table-body").getByRole("row").click();
+  await page.getByTestId("bucket-nav-triaged").click();
+  await page.getByTestId("alerts-table-body").getByRole("row").first().click();
   await expect(page.getByTestId("triage-btn-accepted_risk")).toBeDisabled();
   await expect(page.getByTestId("triage-btn-false_positive")).toBeEnabled();
 
-  // 9b. Deep-link query parsing (?org=...&project=...&pr=... and ?org=...&project=...&alert=...)
+  // 9b. Deep-link query parsing (?org=...&project=... and ?org=...&project=...&alert=...)
   await page.goto(
-    `${server.baseUrl}/?org=${server.orgSlug}&project=${server.projectSlug}&pr=${server.prNumber}`,
+    `${server.baseUrl}/?org=${server.orgSlug}&project=${server.projectSlug}`,
     { waitUntil: "networkidle" },
   );
   await expect(page.getByTestId("command-center-workbench")).toBeVisible();
-  await expect(page.getByRole("heading", { name: `Delta PR #${server.prNumber}` })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Payments API" })).toBeVisible();
   await expect(inspector).toHaveCount(0);
-  expect(new URL(page.url()).searchParams.get("pr")).toBe(String(server.prNumber));
   expect(new URL(page.url()).searchParams.get("project")).toBe(server.projectSlug);
 
   // Fetch the SCA alert UUID from the live API and open it directly via ?org=&project=&alert=

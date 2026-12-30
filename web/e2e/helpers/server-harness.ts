@@ -14,7 +14,6 @@ export interface E2eServerContext {
   baseUrl: string;
   orgSlug: string;
   projectSlug: string;
-  prNumber: number;
   adminEmail: string;
   adminPassword: string;
   devEmail: string;
@@ -159,7 +158,6 @@ async function seedProjectAndScan(
   baseUrl: string,
   orgSlug: string,
   projectSlug: string,
-  prNumber: number,
   devEmail: string,
   devPassword: string,
   auth: AuthedClient,
@@ -419,87 +417,6 @@ async function seedProjectAndScan(
   const tagAccepted = (await tagIngest.json()) as { scan_run_id: string };
   await waitForScanCompleted(baseUrl, tagAccepted.scan_run_id, auth);
 
-  // 5. Also ingest an isolated PR/MR delta scan (pr_number = 184) to verify PR scope toggle
-  const prScanReport = {
-    schema_version: 1,
-    target: ".",
-    findings: [
-      {
-        pillar: "sast",
-        rule_id: "sast.py.subprocess-shell-true",
-        title: "Subprocess call with shell=True introduced in PR #184",
-        message: "Avoid shell=True with dynamic arguments.",
-        severity: "high",
-        location: {
-          file: "src/billing/export.py",
-          start_line: 22,
-          end_line: 22,
-          start_column: 5,
-          end_column: 48,
-        },
-        fingerprint: "5555555555555555555555555555555555555555555555555555555555555555",
-        engine: "opengrep",
-        snippet: 'subprocess.run(f"tar -czf {out} .", shell=True)',
-        remediation: {
-          summary: "Pass argument list with shell=False.",
-          fixed_version: null,
-          reference_url: null,
-        },
-        metadata: { cwe: "CWE-78" },
-      },
-    ],
-    suppressed: [],
-    outcomes: [
-      {
-        engine: "opengrep",
-        pillar: "sast",
-        status: { state: "succeeded" },
-        findings_count: 1,
-        duration_ms: 40,
-      },
-    ],
-    warnings: [],
-    summary: {
-      total_active: 1,
-      total_suppressed: 0,
-      by_severity: { high: 1 },
-      by_pillar: { sast: 1 },
-      engines_succeeded: 1,
-      engines_failed: 0,
-      engines_skipped: 0,
-    },
-  };
-
-  const prIngestRes = await fetch(
-    `${baseUrl}/api/v1/projects/${orgSlug}/${projectSlug}/scans`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Cookie: auth.cookie,
-        Origin: baseUrl,
-        "X-CSRF-Token": auth.csrf,
-      },
-      body: JSON.stringify({
-        context: {
-          commit_sha: "abcdef1234567890abcdef1234567890abcdef12",
-          ref_name: "feat/invoice-export",
-          mode: "diff",
-          pr_number: prNumber,
-          pr_base_branch: "main",
-          format: "ephor_json",
-        },
-        report: prScanReport,
-      }),
-    },
-  );
-  if (prIngestRes.status !== 202) {
-    throw new Error(
-      `Seed PR scan ingest failed: HTTP ${prIngestRes.status} ${await prIngestRes.text()}`,
-    );
-  }
-  const prAccepted = (await prIngestRes.json()) as { scan_run_id: string };
-  await waitForScanCompleted(baseUrl, prAccepted.scan_run_id, auth);
 }
 
 async function waitForScanCompleted(
@@ -537,7 +454,6 @@ export async function startE2eServer(): Promise<E2eServerContext> {
 
   const orgSlug = "acme";
   const projectSlug = "payments-api";
-  const prNumber = 184;
   const adminEmail = "admin@acme.local";
   const devEmail = "dev@acme.local";
   // Assembled dynamically at runtime so no static credentials exist in source files.
@@ -607,7 +523,6 @@ export async function startE2eServer(): Promise<E2eServerContext> {
       baseUrl,
       orgSlug,
       projectSlug,
-      prNumber,
       devEmail,
       devPassword,
       auth,
@@ -639,7 +554,6 @@ export async function startE2eServer(): Promise<E2eServerContext> {
     baseUrl,
     orgSlug,
     projectSlug,
-    prNumber,
     adminEmail,
     adminPassword,
     devEmail,

@@ -257,7 +257,7 @@ pub struct AlertBucketCounts {
     pub all: i64,
 }
 
-/// Current Security Gate evaluation summary for the queried scope (PR delta, branch, or org).
+/// Current Security Gate evaluation summary for the queried branch or organization.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct QualityGateOverview {
     /// Live Security Gate verdict (`pending`, `pass`, or `fail`).
@@ -268,8 +268,6 @@ pub struct QualityGateOverview {
     pub min_severity: QualityGateSeverity,
     /// Number of alerts violating the effective conditions; maximum-count rules count only the excess.
     pub blocking_alerts: i64,
-    /// Pull Request / Merge Request number when viewing a PR delta scope.
-    pub pr_number: Option<i32>,
     /// Most recent `ScanRun` identifier in scope, if any.
     pub latest_scan_run_id: Option<Uuid>,
     /// Commit SHA of the most recent `ScanRun` in scope, if any.
@@ -289,14 +287,12 @@ pub struct AlertSummary {
     pub project_slug: String,
     /// Owning project display name.
     pub project_name: String,
-    /// Associated `TrackedBranch` identifier (`null` for PR-delta alerts).
+    /// Associated `TrackedBranch` identifier.
     pub tracked_branch_id: Option<Uuid>,
-    /// Associated `TrackedBranch` name (`null` for PR-delta alerts).
+    /// Associated `TrackedBranch` name.
     pub tracked_branch_name: Option<String>,
-    /// Full Git reference for a branch or tag alert; absent on PR/MR deltas.
+    /// Full Git reference for a branch or tag alert.
     pub git_ref: Option<String>,
-    /// Pull Request / Merge Request number (`null` for `TrackedBranch` alerts).
-    pub pr_number: Option<i32>,
     /// Deterministic SHA-256 `Fingerprint`.
     pub fingerprint: String,
     /// Security analysis pillar (`sast`, `sca`, or `secrets`).
@@ -371,14 +367,12 @@ pub struct AlertDetailResponse {
     pub project_slug: String,
     /// Owning project display name.
     pub project_name: String,
-    /// Associated `TrackedBranch` identifier (`null` for PR-delta alerts).
+    /// Associated `TrackedBranch` identifier.
     pub tracked_branch_id: Option<Uuid>,
-    /// Associated `TrackedBranch` name (`null` for PR-delta alerts).
+    /// Associated `TrackedBranch` name.
     pub tracked_branch_name: Option<String>,
-    /// Full Git reference for a branch or tag alert; absent on PR/MR deltas.
+    /// Full Git reference for a branch or tag alert.
     pub git_ref: Option<String>,
-    /// Pull Request / Merge Request number (`null` for `TrackedBranch` alerts).
-    pub pr_number: Option<i32>,
     /// Deterministic SHA-256 `Fingerprint`.
     pub fingerprint: String,
     /// Security analysis pillar (`sast`, `sca`, or `secrets`).
@@ -452,12 +446,10 @@ pub struct AlertDetailResponse {
 pub struct AlertQueryOptions {
     /// Optional project slug or UUID filter.
     pub project: Option<String>,
-    /// Optional `TrackedBranch` name filter (mutually exclusive with `pr_number`).
+    /// Optional `TrackedBranch` name filter.
     pub branch: Option<String>,
-    /// Optional full branch or tag reference (mutually exclusive with `branch` and `pr_number`).
+    /// Optional full branch or tag reference (mutually exclusive with `branch`).
     pub git_ref: Option<String>,
-    /// Optional Pull Request / Merge Request number filter (isolated PR-delta view).
-    pub pr_number: Option<i32>,
     /// Optional security pillar filter (`sast`, `sca`, `secrets`).
     pub pillar: Option<AlertPillar>,
     /// Optional exact severity filter (`critical`, `high`, `medium`, `low`, `info`).
@@ -496,7 +488,6 @@ struct ResolvedAlertScope<'a> {
     project_id: Option<Uuid>,
     project_qg_override: Option<String>,
     git_ref: Option<GitReference<'a>>,
-    pr_number: Option<i32>,
     pillar: Option<AlertPillar>,
     severity: Option<QualityGateSeverity>,
     search_pattern: Option<String>,
@@ -513,7 +504,6 @@ struct AlertJoinedRow {
     tracked_branch_id: Option<Uuid>,
     tracked_branch_name: Option<String>,
     ref_kind: Option<GitRefKind>,
-    pr_number: Option<i32>,
     fingerprint: String,
     pillar: String,
     rule_id: String,
@@ -691,19 +681,10 @@ pub async fn query_alerts_for_caller(
     caller: AlertCaller,
     options: AlertQueryOptions,
 ) -> ApiResult<AlertListResponse> {
-    if (options.branch.is_some() && options.pr_number.is_some())
-        || (options.git_ref.is_some() && (options.branch.is_some() || options.pr_number.is_some()))
-    {
+    if options.branch.is_some() && options.git_ref.is_some() {
         return Err(ApiError::bad_request(
-            "choose at most one of 'ref', 'branch' and 'pr_number'",
+            "choose at most one of 'ref' and 'branch'",
         ));
-    }
-    if let Some(pr) = options.pr_number {
-        if pr <= 0 {
-            return Err(ApiError::bad_request(
-                "pr_number must be a positive integer",
-            ));
-        }
     }
 
     let (visibility, project_id, project_qg_override) =
@@ -736,7 +717,6 @@ pub async fn query_alerts_for_caller(
         project_id,
         project_qg_override,
         git_ref,
-        pr_number: options.pr_number,
         pillar: options.pillar,
         severity: options.severity,
         search_pattern,
@@ -1095,7 +1075,6 @@ async fn fetch_alert_joined_by_id(
                 a.tracked_branch_id,
                 tb.name AS tracked_branch_name,
                 tb.ref_kind,
-                a.pr_number,
                 a.fingerprint,
                 a.pillar,
                 a.rule_id,
@@ -1142,7 +1121,8 @@ async fn fetch_alert_joined_by_id(
             AND td.fingerprint = a.fingerprint
             AND td.is_active = TRUE
             AND (td.expires_at IS NULL OR td.expires_at > now())
-         WHERE a.id = $1",
+         WHERE a.id = $1
+           AND a.tracked_branch_id IS NOT NULL",
     )
     .bind(alert_id)
     .fetch_optional(pool)
@@ -1230,7 +1210,6 @@ async fn fetch_alert_page(
                 a.tracked_branch_id,
                 tb.name AS tracked_branch_name,
                 tb.ref_kind,
-                a.pr_number,
                 a.fingerprint,
                 a.pillar,
                 a.rule_id,
@@ -1439,7 +1418,6 @@ async fn compute_quality_gate_overview(
         gate_name,
         min_severity,
         blocking_alerts,
-        pr_number: scope.pr_number,
         latest_scan_run_id: latest_scan.as_ref().map(|s| s.id),
         latest_commit_sha: latest_scan.map(|s| s.commit_sha),
     }))
@@ -1478,13 +1456,8 @@ async fn fetch_latest_scan_in_scope(
         scan_qb.push_bind(user_id);
         scan_qb.push("   ))");
     }
-    if let Some(pr_number) = scope.pr_number {
-        scan_qb.push(" AND sr.pr_number = ");
-        scan_qb.push_bind(pr_number);
-    } else {
-        scan_qb.push(" AND sr.pr_number IS NULL");
-        push_git_ref_filter(&mut scan_qb, scope.git_ref.as_ref());
-    }
+    scan_qb.push(" AND sr.pr_number IS NULL");
+    push_git_ref_filter(&mut scan_qb, scope.git_ref.as_ref());
     scan_qb.push(" ORDER BY sr.created_at DESC, sr.id DESC LIMIT 1");
 
     let row: Option<LatestScanRow> = scan_qb.build_query_as().fetch_optional(pool).await?;
@@ -1517,13 +1490,8 @@ fn push_project_and_reference_scope(
         qb.push("   ))");
     }
 
-    if let Some(pr_number) = scope.pr_number {
-        qb.push(" AND a.tracked_branch_id IS NULL AND a.pr_number = ");
-        qb.push_bind(pr_number);
-    } else {
-        qb.push(" AND a.tracked_branch_id IS NOT NULL AND a.pr_number IS NULL");
-        push_git_ref_filter(qb, scope.git_ref.as_ref());
-    }
+    qb.push(" AND a.tracked_branch_id IS NOT NULL");
+    push_git_ref_filter(qb, scope.git_ref.as_ref());
 }
 
 fn push_git_ref_filter(qb: &mut QueryBuilder<Postgres>, git_ref: Option<&GitReference<'_>>) {
@@ -1634,7 +1602,6 @@ impl AlertJoinedRow {
                 self.tracked_branch_name
             },
             git_ref,
-            pr_number: self.pr_number,
             fingerprint: self.fingerprint,
             pillar: meta.pillar,
             rule_id: self.rule_id,
@@ -1703,7 +1670,6 @@ impl AlertJoinedRow {
                 self.tracked_branch_name
             },
             git_ref,
-            pr_number: self.pr_number,
             fingerprint: self.fingerprint,
             pillar: meta.pillar,
             rule_id: self.rule_id,
@@ -1826,7 +1792,6 @@ impl AlertTargetContext {
 struct AffectedAlertScopeRow {
     id: Uuid,
     tracked_branch_id: Option<Uuid>,
-    pr_number: Option<i32>,
 }
 
 async fn load_alert_target_context(pool: &PgPool, alert_id: Uuid) -> ApiResult<AlertTargetContext> {
@@ -1847,7 +1812,8 @@ async fn load_alert_target_context(pool: &PgPool, alert_id: Uuid) -> ApiResult<A
          FROM alerts a
          JOIN projects p ON p.id = a.project_id
          JOIN organizations o ON o.id = p.organization_id
-         WHERE a.id = $1",
+         WHERE a.id = $1
+           AND a.tracked_branch_id IS NOT NULL",
     )
     .bind(alert_id)
     .fetch_optional(pool)
@@ -1868,7 +1834,7 @@ fn triage_advisory_lock_key(project_id: Uuid, fingerprint: &str) -> i64 {
 }
 
 /// Records or replaces the active `(Project, Fingerprint)` `TriageDecision` for `alert_id`,
-/// propagating immediately to every branch and PR delta sharing `(project_id, fingerprint)`,
+/// propagating immediately to every tracked branch or tag sharing `(project_id, fingerprint)`,
 /// recalculating affected Security Gates, and writing immutable `AlertEvent` + `AuditLog` entries.
 #[allow(clippy::too_many_lines)]
 pub async fn triage_alert(
@@ -1978,12 +1944,13 @@ pub async fn triage_alert_with_webhook_options(
     .fetch_one(&mut *tx)
     .await?;
 
-    // Propagate `triaged` AlertEvent across every branch & PR delta sharing (project_id, fingerprint).
+    // Propagate the triage event across tracked branches sharing (project_id, fingerprint).
     // Never modifies `alerts.presence` so Git suppression (`suppressed_in_code`) coexists intact.
     let affected_alerts: Vec<AffectedAlertScopeRow> = sqlx::query_as(
-        "SELECT id, tracked_branch_id, pr_number
+        "SELECT id, tracked_branch_id
          FROM alerts
          WHERE project_id = $1 AND fingerprint = $2
+           AND tracked_branch_id IS NOT NULL
          ORDER BY created_at ASC, id ASC",
     )
     .bind(ctx.project_id)
@@ -1992,14 +1959,10 @@ pub async fn triage_alert_with_webhook_options(
     .await?;
 
     let mut affected_branches: BTreeSet<Uuid> = BTreeSet::new();
-    let mut affected_prs: BTreeSet<i32> = BTreeSet::new();
 
     for affected in &affected_alerts {
         if let Some(branch_id) = affected.tracked_branch_id {
             affected_branches.insert(branch_id);
-        }
-        if let Some(pr) = affected.pr_number {
-            affected_prs.insert(pr);
         }
 
         sqlx::query(
@@ -2029,13 +1992,11 @@ pub async fn triage_alert_with_webhook_options(
         ctx.project_id,
         threshold,
         &affected_branches,
-        &affected_prs,
         now,
     )
     .await?;
 
     let target_id = ctx.alert_id.to_string();
-    let pr_list: Vec<i32> = affected_prs.into_iter().collect();
     audit::record_event_tx(
         &mut tx,
         AuditEvent {
@@ -2055,7 +2016,6 @@ pub async fn triage_alert_with_webhook_options(
                 "expires_at": input.expires_at,
                 "previous_decision": previous_decision,
                 "affected_alerts": affected_alerts.len(),
-                "affected_pr_numbers": pr_list,
             }),
         },
     )
@@ -2162,9 +2122,10 @@ pub async fn reopen_alert(
     };
 
     let affected_alerts: Vec<AffectedAlertScopeRow> = sqlx::query_as(
-        "SELECT id, tracked_branch_id, pr_number
+        "SELECT id, tracked_branch_id
          FROM alerts
          WHERE project_id = $1 AND fingerprint = $2
+           AND tracked_branch_id IS NOT NULL
          ORDER BY created_at ASC, id ASC",
     )
     .bind(ctx.project_id)
@@ -2173,14 +2134,10 @@ pub async fn reopen_alert(
     .await?;
 
     let mut affected_branches: BTreeSet<Uuid> = BTreeSet::new();
-    let mut affected_prs: BTreeSet<i32> = BTreeSet::new();
 
     for affected in &affected_alerts {
         if let Some(branch_id) = affected.tracked_branch_id {
             affected_branches.insert(branch_id);
-        }
-        if let Some(pr) = affected.pr_number {
-            affected_prs.insert(pr);
         }
 
         sqlx::query(
@@ -2208,13 +2165,11 @@ pub async fn reopen_alert(
         ctx.project_id,
         threshold,
         &affected_branches,
-        &affected_prs,
         now,
     )
     .await?;
 
     let target_id = ctx.alert_id.to_string();
-    let pr_list: Vec<i32> = affected_prs.into_iter().collect();
     audit::record_event_tx(
         &mut tx,
         AuditEvent {
@@ -2232,7 +2187,6 @@ pub async fn reopen_alert(
                 "previous_decision": previous_decision,
                 "reason": cleaned_reason,
                 "affected_alerts": affected_alerts.len(),
-                "affected_pr_numbers": pr_list,
             }),
         },
     )
@@ -2319,52 +2273,13 @@ pub(crate) async fn recalculate_quality_gates_for_project_scopes(
     project_id: Uuid,
     threshold: QualityGateSeverity,
     affected_branches: &BTreeSet<Uuid>,
-    affected_prs: &BTreeSet<i32>,
     now: DateTime<Utc>,
 ) -> Result<usize, sqlx::Error> {
     let mut updated = 0usize;
 
-    for &pr_number in affected_prs {
-        let blocking =
-            count_blocking_alerts_in_scope(tx, project_id, None, Some(pr_number), threshold)
-                .await?;
-        let blocking_i64 = i64::try_from(blocking).unwrap_or(i64::MAX);
-        let qg_status = if blocking > 0 {
-            QualityGateStatus::Fail
-        } else {
-            QualityGateStatus::Pass
-        };
-
-        let result = sqlx::query(
-            "UPDATE scan_runs
-             SET quality_gate_status = $3,
-                 summary_json = jsonb_set(summary_json, '{blocking_alerts}', to_jsonb($4::bigint), true),
-                 updated_at = $5
-             WHERE id = (
-                 SELECT id
-                 FROM scan_runs
-                 WHERE project_id = $1
-                   AND pr_number = $2
-                   AND status = 'completed'
-                 ORDER BY created_at DESC, id DESC
-                 LIMIT 1
-             )",
-        )
-        .bind(project_id)
-        .bind(pr_number)
-        .bind(qg_status.as_str())
-        .bind(blocking_i64)
-        .bind(now)
-        .execute(&mut **tx)
-        .await?;
-
-        updated += usize::try_from(result.rows_affected()).unwrap_or(0);
-    }
-
     for &branch_id in affected_branches {
         let blocking =
-            count_blocking_alerts_in_scope(tx, project_id, Some(branch_id), None, threshold)
-                .await?;
+            count_blocking_alerts_in_scope(tx, project_id, Some(branch_id), threshold).await?;
         let blocking_i64 = i64::try_from(blocking).unwrap_or(i64::MAX);
         let qg_status = if blocking > 0 {
             QualityGateStatus::Fail
@@ -2417,7 +2332,7 @@ pub struct ExpirationSummary {
     pub expired_decisions: usize,
     /// Number of `Alert` rows that received a `triage_expired` `AlertEvent`.
     pub affected_alerts: usize,
-    /// Number of `ScanRun` Security Gates recalculated across affected PRs and branches.
+    /// Number of branch `ScanRun` Security Gates recalculated.
     pub recalculated_scan_runs: usize,
 }
 
@@ -2480,8 +2395,7 @@ pub async fn expire_accepted_risk_decisions(pool: &PgPool) -> ServerResult<Expir
 
     let now = Utc::now();
     let mut summary = ExpirationSummary::default();
-    let mut project_scopes: BTreeMap<Uuid, (QualityGateSeverity, BTreeSet<Uuid>, BTreeSet<i32>)> =
-        BTreeMap::new();
+    let mut project_scopes: BTreeMap<Uuid, (QualityGateSeverity, BTreeSet<Uuid>)> = BTreeMap::new();
 
     for row in expired_rows {
         let fp_lock = triage_advisory_lock_key(row.project_id, &row.fingerprint);
@@ -2514,12 +2428,13 @@ pub async fn expire_accepted_risk_decisions(pool: &PgPool) -> ServerResult<Expir
 
         let entry = project_scopes
             .entry(row.project_id)
-            .or_insert_with(|| (threshold, BTreeSet::new(), BTreeSet::new()));
+            .or_insert_with(|| (threshold, BTreeSet::new()));
 
         let affected_alerts: Vec<AffectedAlertScopeRow> = sqlx::query_as(
-            "SELECT id, tracked_branch_id, pr_number
+            "SELECT id, tracked_branch_id
              FROM alerts
              WHERE project_id = $1 AND fingerprint = $2
+               AND tracked_branch_id IS NOT NULL
              ORDER BY created_at ASC, id ASC",
         )
         .bind(row.project_id)
@@ -2530,9 +2445,6 @@ pub async fn expire_accepted_risk_decisions(pool: &PgPool) -> ServerResult<Expir
         for affected in &affected_alerts {
             if let Some(branch_id) = affected.tracked_branch_id {
                 entry.1.insert(branch_id);
-            }
-            if let Some(pr) = affected.pr_number {
-                entry.2.insert(pr);
             }
 
             sqlx::query(
@@ -2579,9 +2491,9 @@ pub async fn expire_accepted_risk_decisions(pool: &PgPool) -> ServerResult<Expir
         .await?;
     }
 
-    for (project_id, (threshold, branches, prs)) in project_scopes {
+    for (project_id, (threshold, branches)) in project_scopes {
         let recalculated = recalculate_quality_gates_for_project_scopes(
-            &mut tx, project_id, threshold, &branches, &prs, now,
+            &mut tx, project_id, threshold, &branches, now,
         )
         .await?;
         summary.recalculated_scan_runs += recalculated;

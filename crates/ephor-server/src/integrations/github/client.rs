@@ -29,12 +29,6 @@ pub const DEFAULT_GITHUB_OIDC_ISSUER_URL: &str = "https://token.actions.githubus
 /// GitHub REST API version header sent on all requests (`github.com` and GHES).
 pub const GITHUB_API_VERSION: &str = "2022-11-28";
 
-/// Hard GitHub Check Runs API limit of annotations accepted per `POST`/`PATCH` call.
-pub const GITHUB_MAX_ANNOTATIONS_PER_REQUEST: usize = 50;
-
-/// Default maximum inline Check Run annotations published per PR scan.
-pub const DEFAULT_MAX_PR_ANNOTATIONS: usize = 100;
-
 /// Seconds backdated on App JWT `iat` per GitHub recommendation to absorb clock drift.
 pub const APP_JWT_IAT_BACKDATE_SECS: i64 = 60;
 
@@ -229,96 +223,6 @@ fn default_branch_name() -> String {
     "main".to_string()
 }
 
-/// Single inline annotation attached to a GitHub Check Run (`max 50` per API call).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CheckRunAnnotation {
-    /// Repository-relative file path.
-    pub path: String,
-    /// 1-based start line.
-    pub start_line: i32,
-    /// 1-based end line (`>= start_line`).
-    pub end_line: i32,
-    /// Optional 1-based start column (ONLY valid when `start_line == end_line`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub start_column: Option<i32>,
-    /// Optional 1-based end column (ONLY valid when `start_line == end_line`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub end_column: Option<i32>,
-    /// Annotation level (`notice`, `warning`, or `failure`).
-    pub annotation_level: String,
-    /// Human-readable message (scrubbed, max 64 KB).
-    pub message: String,
-    /// Optional concise title (scrubbed, max 255 chars).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-}
-
-/// Check Run `output` object carrying summary markdown and up to 50 annotations.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CheckRunOutput {
-    /// Concise output heading.
-    pub title: String,
-    /// Markdown summary (max 65,535 chars).
-    pub summary: String,
-    /// Optional extended markdown details (max 65,535 chars).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    /// Batch of up to 50 inline annotations.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub annotations: Vec<CheckRunAnnotation>,
-}
-
-/// Request payload for `POST /repos/{owner}/{repo}/check-runs`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct CreateCheckRunRequest {
-    /// Check Run display name (e.g. `"ephor Security"`).
-    pub name: String,
-    /// Commit SHA on which the Check Run is published.
-    pub head_sha: String,
-    /// Execution status (`"completed"`).
-    pub status: String,
-    /// Security Gate conclusion (`"success"`, `"failure"`, or `"neutral"`).
-    pub conclusion: String,
-    /// Optional deep link to `ephor Server` UI.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub details_url: Option<String>,
-    /// External identifier linking back to the `ScanRun` UUID.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub external_id: Option<String>,
-    /// Output summary and first batch (<= 50) of inline annotations.
-    pub output: CheckRunOutput,
-}
-
-/// Request payload for `PATCH /repos/{owner}/{repo}/check-runs/{check_run_id}` (annotation pagination).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct UpdateCheckRunRequest {
-    /// Output carrying the next batch (<= 50) of inline annotations to append.
-    pub output: CheckRunOutput,
-}
-
-/// Minimal response returned by GitHub Check Run creation/update.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct CheckRunResponse {
-    /// Numeric GitHub Check Run ID.
-    pub id: i64,
-    /// Optional browser URL to the Check Run.
-    #[serde(default)]
-    pub html_url: Option<String>,
-}
-
-/// Minimal response returned by GitHub Issue/PR Comment endpoints.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct GitHubIssueComment {
-    /// Numeric GitHub comment ID.
-    pub id: i64,
-    /// Markdown comment body.
-    #[serde(default)]
-    pub body: Option<String>,
-    /// Optional browser URL to the comment.
-    #[serde(default)]
-    pub html_url: Option<String>,
-}
-
 #[derive(Debug, Deserialize)]
 struct AccessTokenApiResponse {
     token: String,
@@ -397,11 +301,6 @@ struct GitHubPageInfo {
     end_cursor: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
-struct IssueCommentPayload<'a> {
-    body: &'a str,
-}
-
 const GITHUB_REFS_PER_PAGE: usize = 100;
 const GITHUB_REFS_QUERY: &str = r"
 query($owner: String!, $name: String!, $refPrefix: String!, $first: Int!, $after: String) {
@@ -444,8 +343,7 @@ impl GitHubApiClient {
         }
     }
 
-    /// Verifies live connectivity, RS256 App JWT exchange, required GitHub App permissions
-    /// (`checks:write`, `pull_requests:write`), and repository listing access.
+    /// Verifies live connectivity, RS256 App JWT exchange, and repository listing access.
     pub async fn verify_installation(
         &self,
         issuer: &str,
@@ -456,9 +354,8 @@ impl GitHubApiClient {
             .await
     }
 
-    /// Verifies live connectivity, RS256 App JWT exchange, required GitHub App permissions
-    /// (`checks:write`, `pull_requests:write`, plus `contents:read` when `require_server_scan`
-    /// is enabled), and repository listing access.
+    /// Verifies live connectivity, RS256 App JWT exchange, and repository listing access.
+    /// When `require_server_scan` is enabled, `contents:read` is also required.
     pub async fn verify_installation_with_options(
         &self,
         issuer: &str,
@@ -498,23 +395,11 @@ impl GitHubApiClient {
 
         let mut contents_read_confirmed = false;
         if let Some(perms) = parsed.permissions.as_ref() {
-            let has_checks = perms
-                .get("checks")
-                .is_some_and(|v| v.eq_ignore_ascii_case("write"));
-            let has_prs = perms
-                .get("pull_requests")
-                .is_some_and(|v| v.eq_ignore_ascii_case("write"));
             let has_contents = perms
                 .get("contents")
                 .is_some_and(|v| v.eq_ignore_ascii_case("read") || v.eq_ignore_ascii_case("write"));
 
             let mut missing = Vec::new();
-            if !has_checks {
-                missing.push("checks:write");
-            }
-            if !has_prs {
-                missing.push("pull_requests:write");
-            }
             if require_server_scan {
                 if has_contents {
                     contents_read_confirmed = true;
@@ -759,121 +644,6 @@ impl GitHubApiClient {
         endpoint.set_query(None);
         endpoint.set_fragment(None);
         Ok(endpoint.to_string())
-    }
-
-    /// Creates a new GitHub Check Run (`POST /repos/{owner}/{repo}/check-runs`).
-    pub async fn create_check_run(
-        &self,
-        iat: &str,
-        owner: &str,
-        repo: &str,
-        payload: &CreateCheckRunRequest,
-    ) -> Result<CheckRunResponse, GitHubClientError> {
-        let url = format!("{}/repos/{owner}/{repo}/check-runs", self.api_base_url);
-        let builder = self
-            .http
-            .request(Method::POST, &url)?
-            .header(ACCEPT, "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-            .header(AUTHORIZATION, format!("Bearer {iat}"))
-            .json(payload);
-
-        self.send_json(builder).await
-    }
-
-    /// Updates an existing GitHub Check Run (`PATCH /repos/{owner}/{repo}/check-runs/{id}`),
-    /// appending an additional batch of up to 50 inline annotations.
-    pub async fn update_check_run(
-        &self,
-        iat: &str,
-        owner: &str,
-        repo: &str,
-        check_run_id: i64,
-        payload: &UpdateCheckRunRequest,
-    ) -> Result<CheckRunResponse, GitHubClientError> {
-        let url = format!(
-            "{}/repos/{owner}/{repo}/check-runs/{check_run_id}",
-            self.api_base_url
-        );
-        let builder = self
-            .http
-            .request(Method::PATCH, &url)?
-            .header(ACCEPT, "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-            .header(AUTHORIZATION, format!("Bearer {iat}"))
-            .json(payload);
-
-        self.send_json(builder).await
-    }
-
-    /// Lists comments on a PR (`GET /repos/{owner}/{repo}/issues/{pr_number}/comments`).
-    pub async fn list_issue_comments(
-        &self,
-        iat: &str,
-        owner: &str,
-        repo: &str,
-        pr_number: i32,
-    ) -> Result<Vec<GitHubIssueComment>, GitHubClientError> {
-        let url = format!(
-            "{}/repos/{owner}/{repo}/issues/{pr_number}/comments?per_page=100",
-            self.api_base_url
-        );
-        let builder = self
-            .http
-            .request(Method::GET, &url)?
-            .header(ACCEPT, "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-            .header(AUTHORIZATION, format!("Bearer {iat}"));
-
-        self.send_json(builder).await
-    }
-
-    /// Creates a new PR summary comment (`POST /repos/{owner}/{repo}/issues/{pr_number}/comments`).
-    pub async fn create_issue_comment(
-        &self,
-        iat: &str,
-        owner: &str,
-        repo: &str,
-        pr_number: i32,
-        body: &str,
-    ) -> Result<GitHubIssueComment, GitHubClientError> {
-        let url = format!(
-            "{}/repos/{owner}/{repo}/issues/{pr_number}/comments",
-            self.api_base_url
-        );
-        let builder = self
-            .http
-            .request(Method::POST, &url)?
-            .header(ACCEPT, "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-            .header(AUTHORIZATION, format!("Bearer {iat}"))
-            .json(&IssueCommentPayload { body });
-
-        self.send_json(builder).await
-    }
-
-    /// Updates an existing PR comment idempotently (`PATCH /repos/{owner}/{repo}/issues/comments/{id}`).
-    pub async fn update_issue_comment(
-        &self,
-        iat: &str,
-        owner: &str,
-        repo: &str,
-        comment_id: i64,
-        body: &str,
-    ) -> Result<GitHubIssueComment, GitHubClientError> {
-        let url = format!(
-            "{}/repos/{owner}/{repo}/issues/comments/{comment_id}",
-            self.api_base_url
-        );
-        let builder = self
-            .http
-            .request(Method::PATCH, &url)?
-            .header(ACCEPT, "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-            .header(AUTHORIZATION, format!("Bearer {iat}"))
-            .json(&IssueCommentPayload { body });
-
-        self.send_json(builder).await
     }
 
     async fn send_json<T: serde::de::DeserializeOwned>(

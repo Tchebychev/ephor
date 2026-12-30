@@ -16,7 +16,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::dependencies::{sanitize_graphs, store_snapshot};
-use crate::git_refs::{ensure_tracked_reference, find_tracked_branch_or_default, GitRefKind};
+use crate::git_refs::{ensure_tracked_reference, GitRefKind};
 use crate::ingestion::redaction::{
     sanitize_finding_for_persistence, sanitize_suppressed_for_persistence,
 };
@@ -59,14 +59,12 @@ struct ScanRunRow {
     tracked_branch_id: Option<Uuid>,
     ref_name: String,
     commit_sha: String,
-    pr_number: Option<i32>,
-    pr_base_branch: Option<String>,
+    legacy_pr_number: Option<i32>,
     mode: String,
     format: String,
     status: String,
     source: String,
     raw_payload: Option<Vec<u8>>,
-    project_default_branch: String,
     project_qg_min_severity: Option<String>,
     org_qg_min_severity: String,
     created_at: DateTime<Utc>,
@@ -92,8 +90,6 @@ struct CorrelationCounters {
     alerts_fixed: usize,
     alerts_suppressed: usize,
     severity_changes: usize,
-    pr_new_active: usize,
-    pr_new_suppressed: usize,
     blocking_alerts: usize,
 }
 
@@ -164,6 +160,11 @@ async fn correlate_scan_run(
     if scan_run.status == "completed" {
         return Ok(None);
     }
+    if scan_run.legacy_pr_number.is_some() {
+        return Err(CorrelateError::Permanent(
+            "legacy PR/MR Delta scan runs are no longer supported".to_string(),
+        ));
+    }
 
     sqlx::query(
         "UPDATE scan_runs
@@ -203,7 +204,6 @@ async fn correlate_scan_run(
     // Only a full scan of a reference may replace its stored graphs.
     let dependency_graphs = full_graphs
         .as_ref()
-        .filter(|_| scan_run.pr_number.is_none())
         .map(|graphs| sanitize_graphs(graphs.clone()));
     if let Some((_, warnings)) = &dependency_graphs {
         report.warnings.extend_from_slice(warnings);
@@ -213,63 +213,39 @@ async fn correlate_scan_run(
     let now = Utc::now();
     let security_gate = load_effective_security_gate(&mut tx, scan_run.project_id).await?;
 
-    let (counters, gate_evaluation) = if let Some(pr_number) = scan_run.pr_number {
-        let lock_key = scope_advisory_lock_key(scan_run.project_id, &format!("pr:{pr_number}"));
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(lock_key)
-            .execute(&mut *tx)
-            .await?;
+    let branch_id = resolve_tracked_branch_id(&mut tx, &scan_run).await?;
+    let lock_key = scope_advisory_lock_key(scan_run.project_id, &format!("branch:{branch_id}"));
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(lock_key)
+        .execute(&mut *tx)
+        .await?;
 
-        let target_branch_id = resolve_pr_target_branch_id(&mut tx, &scan_run).await?;
-        correlate_pr_delta(
+    if let Some((graphs, _)) = &dependency_graphs {
+        store_snapshot(
             &mut tx,
-            &scan_run,
-            pr_number,
-            target_branch_id,
-            mode,
-            &active_findings,
-            &suppressed_findings,
-            &closable_pillars,
-            full_graphs.as_deref(),
-            &security_gate,
-            now,
-        )
-        .await?
-    } else {
-        let branch_id = resolve_tracked_branch_id(&mut tx, &scan_run).await?;
-        let lock_key = scope_advisory_lock_key(scan_run.project_id, &format!("branch:{branch_id}"));
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(lock_key)
-            .execute(&mut *tx)
-            .await?;
-
-        if let Some((graphs, _)) = &dependency_graphs {
-            store_snapshot(
-                &mut tx,
-                scan_run.project_id,
-                branch_id,
-                scan_run.id,
-                &scan_run.commit_sha,
-                scan_run.created_at,
-                graphs,
-            )
-            .await?;
-        }
-
-        correlate_tracked_branch(
-            &mut tx,
-            &scan_run,
+            scan_run.project_id,
             branch_id,
-            mode,
-            &active_findings,
-            &suppressed_findings,
-            &closable_pillars,
-            full_graphs.as_deref(),
-            &security_gate,
-            now,
+            scan_run.id,
+            &scan_run.commit_sha,
+            scan_run.created_at,
+            graphs,
         )
-        .await?
-    };
+        .await?;
+    }
+
+    let (counters, gate_evaluation) = correlate_tracked_branch(
+        &mut tx,
+        &scan_run,
+        branch_id,
+        mode,
+        &active_findings,
+        &suppressed_findings,
+        &closable_pillars,
+        full_graphs.as_deref(),
+        &security_gate,
+        now,
+    )
+    .await?;
     let quality_gate_status = if gate_evaluation.passed {
         QualityGateStatus::Pass
     } else {
@@ -318,7 +294,6 @@ async fn correlate_scan_run(
         scan_run_id: scan_run.id,
         organization_id: scan_run.organization_id,
         project_id: scan_run.project_id,
-        pr_number: scan_run.pr_number,
         is_server_scan: scan_run.source == "server_scanner",
         quality_gate_status,
         alerts_opened: counters.alerts_opened,
@@ -337,14 +312,12 @@ async fn load_scan_run(
                 sr.tracked_branch_id,
                 sr.ref_name,
                 sr.commit_sha,
-                sr.pr_number,
-                sr.pr_base_branch,
+                sr.pr_number AS legacy_pr_number,
                 sr.mode,
                 sr.format,
                 sr.status,
                 sr.source,
                 sr.raw_payload,
-                p.default_branch AS project_default_branch,
                 p.quality_gate_min_severity AS project_qg_min_severity,
                 o.quality_gate_min_severity AS org_qg_min_severity,
                 sr.created_at
@@ -526,20 +499,6 @@ async fn resolve_tracked_branch_id(
     Ok(id)
 }
 
-async fn resolve_pr_target_branch_id(
-    tx: &mut Transaction<'_, Postgres>,
-    scan_run: &ScanRunRow,
-) -> Result<Option<Uuid>, sqlx::Error> {
-    if let Some(id) = scan_run.tracked_branch_id {
-        return Ok(Some(id));
-    }
-    let base_name = scan_run
-        .pr_base_branch
-        .as_deref()
-        .unwrap_or(&scan_run.project_default_branch);
-    find_tracked_branch_or_default(tx, scan_run.project_id, base_name).await
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn correlate_tracked_branch(
     tx: &mut Transaction<'_, Postgres>,
@@ -558,8 +517,7 @@ async fn correlate_tracked_branch(
                 metadata_json
          FROM alerts
          WHERE project_id = $1
-           AND tracked_branch_id = $2
-           AND pr_number IS NULL",
+           AND tracked_branch_id = $2",
     )
     .bind(scan_run.project_id)
     .bind(tracked_branch_id)
@@ -579,8 +537,7 @@ async fn correlate_tracked_branch(
         upsert_active_alert(
             tx,
             scan_run,
-            Some(tracked_branch_id),
-            None,
+            tracked_branch_id,
             finding,
             existing_by_fp.get(&finding.fingerprint),
             now,
@@ -594,8 +551,7 @@ async fn correlate_tracked_branch(
         upsert_suppressed_alert(
             tx,
             scan_run,
-            Some(tracked_branch_id),
-            None,
+            tracked_branch_id,
             suppressed,
             existing_by_fp.get(&suppressed.finding.fingerprint),
             now,
@@ -630,145 +586,6 @@ async fn correlate_tracked_branch(
         tx,
         scan_run.project_id,
         Some(tracked_branch_id),
-        None,
-        security_gate,
-    )
-    .await?;
-    counters.blocking_alerts = usize::try_from(gate_evaluation.blocking_alerts)
-        .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
-
-    Ok((counters, gate_evaluation))
-}
-
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-async fn correlate_pr_delta(
-    tx: &mut Transaction<'_, Postgres>,
-    scan_run: &ScanRunRow,
-    pr_number: i32,
-    target_branch_id: Option<Uuid>,
-    mode: ScanRunMode,
-    active_findings: &[Finding],
-    suppressed_findings: &[SuppressedFinding],
-    closable_pillars: &BTreeSet<Pillar>,
-    full_graphs: Option<&[DependencyGraph]>,
-    security_gate: &SecurityGate,
-    now: DateTime<Utc>,
-) -> Result<(CorrelationCounters, SecurityGateEvaluation), CorrelateError> {
-    // Read-only lookup of target TrackedBranch baseline fingerprints (NEVER mutates TrackedBranch).
-    let mut baseline_open_fps: HashSet<String> = HashSet::new();
-    let mut baseline_suppressed_fps: HashSet<String> = HashSet::new();
-    if let Some(branch_id) = target_branch_id {
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT fingerprint, presence
-             FROM alerts
-             WHERE project_id = $1
-               AND tracked_branch_id = $2
-               AND pr_number IS NULL
-               AND presence IN ('open', 'suppressed_in_code')",
-        )
-        .bind(scan_run.project_id)
-        .bind(branch_id)
-        .fetch_all(&mut **tx)
-        .await?;
-        for (fp, presence) in rows {
-            if presence == PresenceState::Open.as_str() {
-                baseline_open_fps.insert(fp);
-            } else if presence == PresenceState::SuppressedInCode.as_str() {
-                baseline_suppressed_fps.insert(fp);
-            }
-        }
-    }
-
-    let delta_active: Vec<&Finding> = active_findings
-        .iter()
-        .filter(|f| !baseline_open_fps.contains(&f.fingerprint))
-        .collect();
-    let delta_suppressed: Vec<&SuppressedFinding> = suppressed_findings
-        .iter()
-        .filter(|sf| !baseline_suppressed_fps.contains(&sf.finding.fingerprint))
-        .collect();
-
-    let existing_pr_rows: Vec<ExistingAlertRow> = sqlx::query_as(
-        "SELECT id, fingerprint, pillar, severity, presence, reopened_count, file_path,
-                metadata_json
-         FROM alerts
-         WHERE project_id = $1
-           AND tracked_branch_id IS NULL
-           AND pr_number = $2",
-    )
-    .bind(scan_run.project_id)
-    .bind(pr_number)
-    .fetch_all(&mut **tx)
-    .await?;
-
-    let existing_by_fp: HashMap<String, ExistingAlertRow> = existing_pr_rows
-        .into_iter()
-        .map(|row| (row.fingerprint.clone(), row))
-        .collect();
-
-    let mut counters = CorrelationCounters {
-        pr_new_active: delta_active.len(),
-        pr_new_suppressed: delta_suppressed.len(),
-        ..CorrelationCounters::default()
-    };
-    let mut seen_pr_fps: HashSet<&str> = HashSet::new();
-
-    for finding in delta_active {
-        seen_pr_fps.insert(finding.fingerprint.as_str());
-        upsert_active_alert(
-            tx,
-            scan_run,
-            None,
-            Some(pr_number),
-            finding,
-            existing_by_fp.get(&finding.fingerprint),
-            now,
-            &mut counters,
-        )
-        .await?;
-    }
-
-    for suppressed in delta_suppressed {
-        seen_pr_fps.insert(suppressed.finding.fingerprint.as_str());
-        upsert_suppressed_alert(
-            tx,
-            scan_run,
-            None,
-            Some(pr_number),
-            suppressed,
-            existing_by_fp.get(&suppressed.finding.fingerprint),
-            now,
-            &mut counters,
-        )
-        .await?;
-    }
-
-    // When a subsequent commit on the same PR fixes an alert previously introduced by that PR
-    // (on a full or PR-diff scan where the pillar succeeded), mark the PR-scoped alert fixed.
-    if matches!(mode, ScanRunMode::Full | ScanRunMode::Diff) && !closable_pillars.is_empty() {
-        for existing in existing_by_fp.values() {
-            if existing.presence == PresenceState::Fixed.as_str() {
-                continue;
-            }
-            if seen_pr_fps.contains(existing.fingerprint.as_str()) {
-                continue;
-            }
-            let Ok(pillar) = Pillar::from_str(&existing.pillar) else {
-                continue;
-            };
-            if !closable_pillars.contains(&pillar) || !absence_is_proven(existing, full_graphs) {
-                continue;
-            }
-            close_alert_as_fixed(tx, scan_run, existing, now).await?;
-            counters.alerts_fixed += 1;
-        }
-    }
-
-    let gate_evaluation = evaluate_security_gate_in_scope(
-        tx,
-        scan_run.project_id,
-        None,
-        Some(pr_number),
         security_gate,
     )
     .await?;
@@ -782,8 +599,7 @@ async fn correlate_pr_delta(
 async fn upsert_active_alert(
     tx: &mut Transaction<'_, Postgres>,
     scan_run: &ScanRunRow,
-    tracked_branch_id: Option<Uuid>,
-    pr_number: Option<i32>,
+    tracked_branch_id: Uuid,
     finding: &Finding,
     existing: Option<&ExistingAlertRow>,
     now: DateTime<Utc>,
@@ -906,24 +722,23 @@ async fn upsert_active_alert(
     } else {
         let alert_id: Uuid = sqlx::query_scalar(
             "INSERT INTO alerts (
-                project_id, tracked_branch_id, pr_number, fingerprint, pillar, rule_id,
+                project_id, tracked_branch_id, fingerprint, pillar, rule_id,
                 title, message, severity, file_path, start_line, end_line, start_column,
                 end_column, engine, snippet, remediation_summary, fixed_version, reference_url,
                 metadata_json, presence, first_seen_at, first_seen_commit, last_seen_at,
                 last_seen_commit, reopened_count, created_at, updated_at
              )
              VALUES (
-                $1, $2, $3, $4, $5, $6,
-                $7, $8, $9, $10, $11, $12, $13,
-                $14, $15, $16, $17, $18, $19,
-                $20, 'open', $21, $22, $21,
-                $22, 0, $21, $21
+                $1, $2, $3, $4, $5,
+                $6, $7, $8, $9, $10, $11, $12,
+                $13, $14, $15, $16, $17, $18,
+                $19, 'open', $20, $21, $20,
+                $21, 0, $20, $20
              )
              RETURNING id",
         )
         .bind(scan_run.project_id)
         .bind(tracked_branch_id)
-        .bind(pr_number)
         .bind(&finding.fingerprint)
         .bind(finding.pillar.as_str())
         .bind(&finding.rule_id)
@@ -972,8 +787,7 @@ async fn upsert_active_alert(
 async fn upsert_suppressed_alert(
     tx: &mut Transaction<'_, Postgres>,
     scan_run: &ScanRunRow,
-    tracked_branch_id: Option<Uuid>,
-    pr_number: Option<i32>,
+    tracked_branch_id: Uuid,
     suppressed: &SuppressedFinding,
     existing: Option<&ExistingAlertRow>,
     now: DateTime<Utc>,
@@ -1092,7 +906,7 @@ async fn upsert_suppressed_alert(
     } else {
         let alert_id: Uuid = sqlx::query_scalar(
             "INSERT INTO alerts (
-                project_id, tracked_branch_id, pr_number, fingerprint, pillar, rule_id,
+                project_id, tracked_branch_id, fingerprint, pillar, rule_id,
                 title, message, severity, file_path, start_line, end_line, start_column,
                 end_column, engine, snippet, remediation_summary, fixed_version, reference_url,
                 metadata_json, presence, suppression_source, suppression_reason, first_seen_at,
@@ -1100,18 +914,17 @@ async fn upsert_suppressed_alert(
                 updated_at
              )
              VALUES (
-                $1, $2, $3, $4, $5, $6,
-                $7, $8, $9, $10, $11, $12, $13,
-                $14, $15, $16, $17, $18, $19,
-                $20, 'suppressed_in_code', $21, $22, $23,
-                $24, $23, $24, 0, $23,
-                $23
+                $1, $2, $3, $4, $5,
+                $6, $7, $8, $9, $10, $11, $12,
+                $13, $14, $15, $16, $17, $18,
+                $19, 'suppressed_in_code', $20, $21, $22,
+                $23, $22, $23, 0, $22,
+                $22
              )
              RETURNING id",
         )
         .bind(scan_run.project_id)
         .bind(tracked_branch_id)
-        .bind(pr_number)
         .bind(&finding.fingerprint)
         .bind(finding.pillar.as_str())
         .bind(&finding.rule_id)
@@ -1246,13 +1059,11 @@ pub(crate) async fn count_blocking_alerts_in_scope(
     tx: &mut Transaction<'_, Postgres>,
     project_id: Uuid,
     tracked_branch_id: Option<Uuid>,
-    pr_number: Option<i32>,
     _legacy_threshold: QualityGateSeverity,
 ) -> Result<usize, sqlx::Error> {
     let gate = load_effective_security_gate(tx, project_id).await?;
     let evaluation =
-        evaluate_security_gate_in_scope(tx, project_id, tracked_branch_id, pr_number, &gate)
-            .await?;
+        evaluate_security_gate_in_scope(tx, project_id, tracked_branch_id, &gate).await?;
 
     usize::try_from(evaluation.blocking_alerts)
         .map_err(|error| sqlx::Error::Decode(Box::new(error)))
@@ -1313,8 +1124,6 @@ fn build_summary_json(
         "alerts_fixed": counters.alerts_fixed,
         "alerts_suppressed": counters.alerts_suppressed,
         "severity_changes": counters.severity_changes,
-        "pr_new_active": counters.pr_new_active,
-        "pr_new_suppressed": counters.pr_new_suppressed,
         "blocking_alerts": counters.blocking_alerts,
         "quality_gate_min_severity": threshold.as_str(),
         "security_gate_id": gate_summary.gate.id,

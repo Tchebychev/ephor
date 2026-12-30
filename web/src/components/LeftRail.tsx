@@ -1,7 +1,5 @@
-import { useState } from "react";
 import {
   FolderKanban,
-  GitPullRequest,
   LogOut,
   Moon,
   ShieldAlert,
@@ -14,10 +12,8 @@ import type {
   AuthMeResponse,
   Organization,
   ProjectResponse,
-  QualityGateOverview,
 } from "../types/domain";
 import { highestRoleInOrg, roleLabel } from "../types/domain";
-import { QualityGateBadge } from "./Badges";
 
 export type AppView =
   | { kind: "workbench" }
@@ -38,10 +34,6 @@ export interface LeftRailProps {
   projectRisks: Record<string, ProjectRiskSummary>;
   selectedProject: string | null;
   onSelectProject: (slug: string | null) => void;
-  scopeMode: "global" | "pr";
-  prNumber: number | null;
-  onChangeScope: (mode: "global" | "pr", prNumber: number | null) => void;
-  qualityGate: QualityGateOverview | null | undefined;
   activeView: AppView;
   onNavigate: (view: AppView) => void;
   theme: "dark" | "light";
@@ -58,17 +50,12 @@ export function LeftRail({
   projectRisks,
   selectedProject,
   onSelectProject,
-  scopeMode,
-  prNumber,
-  onChangeScope,
-  qualityGate,
   activeView,
   onNavigate,
   theme,
   onToggleTheme,
   onLogout,
 }: LeftRailProps) {
-  const [prDraft, setPrDraft] = useState<string>(prNumber ? String(prNumber) : "");
   const userRole = highestRoleInOrg(me, selectedOrg);
   const visibleAdminTabs = getVisibleAdminTabs(me, selectedOrg);
 
@@ -76,15 +63,6 @@ export function LeftRail({
     (sum, item) => sum + item.openCount,
     0,
   );
-
-  function handleApplyPr(e: React.FormEvent) {
-    e.preventDefault();
-    const parsed = Number.parseInt(prDraft.trim(), 10);
-    if (Number.isInteger(parsed) && parsed > 0) {
-      onChangeScope("pr", parsed);
-      onNavigate({ kind: "workbench" });
-    }
-  }
 
   return (
     <aside
@@ -238,21 +216,18 @@ export function LeftRail({
         </div>
       </div>
 
-      {/* Scope: Toutes les alertes vs Annuaire Projets vs Delta PR/MR */}
+      {/* Scope: Toutes les alertes vs Annuaire Projets */}
       <SectionLabel>Périmètre</SectionLabel>
       <button
         type="button"
         data-testid="scope-projects-btn"
         className={`cc-nav-btn ${
           activeView.kind === "projects" ||
-          (activeView.kind === "workbench" && selectedProject !== null && scopeMode === "global")
+          (activeView.kind === "workbench" && selectedProject !== null)
             ? "cc-nav-btn-active"
             : ""
         }`}
-        onClick={() => {
-          onChangeScope("global", null);
-          onNavigate({ kind: "projects" });
-        }}
+        onClick={() => onNavigate({ kind: "projects" })}
       >
         <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
           <FolderKanban size={13} />
@@ -265,13 +240,12 @@ export function LeftRail({
         type="button"
         data-testid="scope-global-btn"
         className={`cc-nav-btn ${
-          activeView.kind === "workbench" && selectedProject === null && scopeMode === "global"
+          activeView.kind === "workbench" && selectedProject === null
             ? "cc-nav-btn-active"
             : ""
         }`}
         onClick={() => {
           onSelectProject(null);
-          onChangeScope("global", null);
           onNavigate({ kind: "workbench" });
         }}
       >
@@ -281,49 +255,6 @@ export function LeftRail({
         </span>
         <CountPill value={totalOpenAcrossProjects} />
       </button>
-
-      <button
-        type="button"
-        data-testid="scope-pr-btn"
-        className={`cc-nav-btn ${
-          activeView.kind === "workbench" && scopeMode === "pr" ? "cc-nav-btn-active" : ""
-        }`}
-        onClick={() => {
-          const nextPr = prNumber ?? (Number.parseInt(prDraft, 10) || 1);
-          setPrDraft(String(nextPr));
-          onChangeScope("pr", nextPr);
-          onNavigate({ kind: "workbench" });
-        }}
-      >
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-          <GitPullRequest size={13} />
-          Delta PR / MR {scopeMode === "pr" && prNumber ? `#${prNumber}` : ""}
-        </span>
-        {scopeMode === "pr" && qualityGate ? (
-          <QualityGateBadge status={qualityGate.status} compact />
-        ) : null}
-      </button>
-
-      {scopeMode === "pr" && (
-        <form
-          onSubmit={handleApplyPr}
-          style={{ display: "flex", gap: 4, padding: "2px 4px 6px" }}
-        >
-          <input
-            type="number"
-            min={1}
-            className="cc-input font-mono"
-            data-testid="pr-number-input"
-            placeholder="PR #"
-            value={prDraft}
-            onChange={(e) => setPrDraft(e.target.value)}
-            style={{ width: "100%", padding: "4px 7px", fontSize: 12 }}
-          />
-          <button type="submit" className="cc-btn cc-btn-primary" style={{ padding: "4px 8px" }}>
-            OK
-          </button>
-        </form>
-      )}
 
       {/* Admin Navigation (role-gated & categorized under Administration) */}
       {visibleAdminTabs.length > 0 && (

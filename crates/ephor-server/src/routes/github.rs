@@ -70,8 +70,6 @@ pub struct GitHubInstallationResponse {
     pub oidc_allowed_owner_id: Option<i64>,
     /// Whether opt-in CI auto-provisioning of new projects is enabled.
     pub auto_provision_enabled: bool,
-    /// Default PR comment toggle inherited by linked projects.
-    pub pr_comment_enabled_default: bool,
     /// Whether opt-in server-side scanning (`ScanJob`) is enabled on this installation.
     pub server_scan_enabled: bool,
     /// Incoming webhook endpoint path (or full URL when `public_base_url` is set).
@@ -123,9 +121,6 @@ pub struct CreateGitHubInstallationRequest {
     /// Enable opt-in CI auto-provisioning of new `Project`s on first OIDC push (default `false`).
     #[serde(default)]
     pub auto_provision_enabled: Option<bool>,
-    /// Enable 1 idempotent PR summary comment by default on linked projects (default `true`).
-    #[serde(default)]
-    pub pr_comment_enabled_default: Option<bool>,
     /// Enable opt-in server-side scanning (`ScanJob`) on linked projects (default `false`; requires `contents:read`).
     #[serde(default)]
     pub server_scan_enabled: Option<bool>,
@@ -153,10 +148,6 @@ impl std::fmt::Debug for CreateGitHubInstallationRequest {
             .field("has_pinned_jwks", &self.pinned_jwks_json.is_some())
             .field("oidc_allowed_owner_id", &self.oidc_allowed_owner_id)
             .field("auto_provision_enabled", &self.auto_provision_enabled)
-            .field(
-                "pr_comment_enabled_default",
-                &self.pr_comment_enabled_default,
-            )
             .field("server_scan_enabled", &self.server_scan_enabled)
             .field("verify_connection", &self.verify_connection)
             .finish()
@@ -211,9 +202,6 @@ pub struct UpdateGitHubInstallationRequest {
     /// Updated opt-in CI auto-provisioning flag.
     #[serde(default)]
     pub auto_provision_enabled: Option<bool>,
-    /// Updated default PR comment toggle.
-    #[serde(default)]
-    pub pr_comment_enabled_default: Option<bool>,
     /// Updated opt-in server-side scanning flag (`contents:read` required when `true`).
     #[serde(default)]
     pub server_scan_enabled: Option<bool>,
@@ -288,9 +276,6 @@ pub struct ImportGitHubRepoItem {
     /// Optional monorepo subpath.
     #[serde(default)]
     pub subpath: Option<String>,
-    /// Optional per-project PR comment override (`null` inherits installation default).
-    #[serde(default)]
-    pub pr_comment_enabled: Option<bool>,
     /// Optional OIDC `ref` glob allowlist (empty permits any ref).
     #[serde(default)]
     pub allowed_refs: Vec<String>,
@@ -310,7 +295,7 @@ pub struct ImportGitHubRepositoriesRequest {
     pub trigger_initial_scan: bool,
 }
 
-/// API representation of a project's immutable GitHub link & PR/OIDC settings.
+/// API representation of a project's immutable GitHub link and OIDC settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct GitHubProjectLinkResponse {
     /// Linked `ephor` project UUID.
@@ -329,10 +314,6 @@ pub struct GitHubProjectLinkResponse {
     pub repository_owner_id: Option<i64>,
     /// Current GitHub `owner/repo` full name.
     pub repo_full_name: String,
-    /// Optional per-project PR comment override (`null` inherits installation default).
-    pub pr_comment_enabled: Option<bool>,
-    /// Effective PR comment setting after applying installation default.
-    pub effective_pr_comment_enabled: bool,
     /// Configured OIDC `ref` glob allowlist.
     pub allowed_refs: Vec<String>,
     /// Configured OIDC `job_workflow_ref` glob allowlist.
@@ -354,10 +335,6 @@ pub struct ImportGitHubRepositoriesResponse {
 /// Request payload for `PUT /api/v1/organizations/{org}/projects/{project}/integrations/github`.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct UpdateGitHubProjectLinkRequest {
-    /// Per-project PR comment override (`Some(Some(true/false))` sets, `Some(None)` inherits default).
-    #[serde(default, deserialize_with = "deserialize_double_option")]
-    #[schema(value_type = Option<bool>)]
-    pub pr_comment_enabled: Option<Option<bool>>,
     /// Optional updated OIDC `ref` glob allowlist.
     #[serde(default)]
     pub allowed_refs: Option<Vec<String>>,
@@ -377,15 +354,6 @@ pub struct GitHubWebhookAckResponse {
     pub delivery_id: Option<String>,
 }
 
-#[allow(clippy::option_option)]
-fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: serde::Deserializer<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(Some)
-}
-
 #[derive(Debug, sqlx::FromRow)]
 struct LinkedProjectDetailRow {
     project_id: Uuid,
@@ -396,8 +364,6 @@ struct LinkedProjectDetailRow {
     repository_id: i64,
     repository_owner_id: Option<i64>,
     repo_full_name: String,
-    pr_comment_enabled: Option<bool>,
-    pr_comment_enabled_default: bool,
     allowed_refs_json: Value,
     allowed_workflow_refs_json: Value,
     created_at: DateTime<Utc>,
@@ -405,9 +371,6 @@ struct LinkedProjectDetailRow {
 
 impl From<LinkedProjectDetailRow> for GitHubProjectLinkResponse {
     fn from(row: LinkedProjectDetailRow) -> Self {
-        let effective = row
-            .pr_comment_enabled
-            .unwrap_or(row.pr_comment_enabled_default);
         let allowed_refs: Vec<String> =
             serde_json::from_value(row.allowed_refs_json).unwrap_or_default();
         let allowed_workflow_refs: Vec<String> =
@@ -421,8 +384,6 @@ impl From<LinkedProjectDetailRow> for GitHubProjectLinkResponse {
             repository_id: row.repository_id,
             repository_owner_id: row.repository_owner_id,
             repo_full_name: row.repo_full_name,
-            pr_comment_enabled: row.pr_comment_enabled,
-            effective_pr_comment_enabled: effective,
             allowed_refs,
             allowed_workflow_refs,
             created_at: row.created_at,
@@ -453,7 +414,7 @@ pub async fn list_github_installations(
         "SELECT id, organization_id, name, app_id, client_id, installation_id, api_base_url,
                 private_key_secret_id, webhook_secret_id, custom_ca_pem,
                 oidc_issuer_url, oidc_audience, pinned_jwks_json, oidc_allowed_owner_id,
-                auto_provision_enabled, pr_comment_enabled_default, server_scan_enabled, created_at, updated_at
+                auto_provision_enabled, server_scan_enabled, created_at, updated_at
          FROM github_installations
          WHERE organization_id = $1
          ORDER BY created_at DESC",
@@ -642,20 +603,19 @@ pub async fn create_github_installation(
     };
 
     let auto_provision_enabled = payload.auto_provision_enabled.unwrap_or(false);
-    let pr_comment_enabled_default = payload.pr_comment_enabled_default.unwrap_or(true);
 
     let insert_res: Result<GitHubInstallationRow, sqlx::Error> = sqlx::query_as(
         "INSERT INTO github_installations (
             organization_id, name, app_id, client_id, installation_id, api_base_url,
             private_key_secret_id, webhook_secret_id, custom_ca_pem,
             oidc_issuer_url, oidc_audience, pinned_jwks_json, oidc_allowed_owner_id,
-            auto_provision_enabled, pr_comment_enabled_default, server_scan_enabled
+            auto_provision_enabled, server_scan_enabled
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
          RETURNING id, organization_id, name, app_id, client_id, installation_id, api_base_url,
                    private_key_secret_id, webhook_secret_id, custom_ca_pem,
                    oidc_issuer_url, oidc_audience, pinned_jwks_json, oidc_allowed_owner_id,
-                   auto_provision_enabled, pr_comment_enabled_default, server_scan_enabled, created_at, updated_at",
+                   auto_provision_enabled, server_scan_enabled, created_at, updated_at",
     )
     .bind(org.id)
     .bind(name)
@@ -671,7 +631,6 @@ pub async fn create_github_installation(
     .bind(&payload.pinned_jwks_json)
     .bind(payload.oidc_allowed_owner_id)
     .bind(auto_provision_enabled)
-    .bind(pr_comment_enabled_default)
     .bind(server_scan_enabled)
     .fetch_one(&state.pool)
     .await;
@@ -716,7 +675,6 @@ pub async fn create_github_installation(
                 "api_base_url": row.api_base_url,
                 "oidc_issuer_url": row.oidc_issuer_url,
                 "auto_provision_enabled": row.auto_provision_enabled,
-                "pr_comment_enabled_default": row.pr_comment_enabled_default,
                 "server_scan_enabled": row.server_scan_enabled,
             }),
         },
@@ -963,10 +921,6 @@ pub async fn update_github_installation(
     let auto_provision_enabled = payload
         .auto_provision_enabled
         .unwrap_or(existing.auto_provision_enabled);
-    let pr_comment_enabled_default = payload
-        .pr_comment_enabled_default
-        .unwrap_or(existing.pr_comment_enabled_default);
-
     let updated: GitHubInstallationRow = sqlx::query_as(
         "UPDATE github_installations
          SET name = $3,
@@ -981,14 +935,13 @@ pub async fn update_github_installation(
              pinned_jwks_json = $12,
              oidc_allowed_owner_id = $13,
              auto_provision_enabled = $14,
-             pr_comment_enabled_default = $15,
-             server_scan_enabled = $16,
+             server_scan_enabled = $15,
              updated_at = now()
          WHERE id = $1 AND organization_id = $2
          RETURNING id, organization_id, name, app_id, client_id, installation_id, api_base_url,
                    private_key_secret_id, webhook_secret_id, custom_ca_pem,
                    oidc_issuer_url, oidc_audience, pinned_jwks_json, oidc_allowed_owner_id,
-                   auto_provision_enabled, pr_comment_enabled_default, server_scan_enabled, created_at, updated_at",
+                   auto_provision_enabled, server_scan_enabled, created_at, updated_at",
     )
     .bind(existing.id)
     .bind(org.id)
@@ -1004,7 +957,6 @@ pub async fn update_github_installation(
     .bind(&pinned_jwks_json)
     .bind(oidc_allowed_owner_id)
     .bind(auto_provision_enabled)
-    .bind(pr_comment_enabled_default)
     .bind(server_scan_enabled)
     .fetch_one(&state.pool)
     .await?;
@@ -1042,7 +994,6 @@ pub async fn update_github_installation(
                 "installation_id": updated.installation_id,
                 "api_base_url": updated.api_base_url,
                 "auto_provision_enabled": updated.auto_provision_enabled,
-                "pr_comment_enabled_default": updated.pr_comment_enabled_default,
                 "server_scan_enabled": updated.server_scan_enabled,
                 "previous_server_scan_enabled": existing.server_scan_enabled,
             }),
@@ -1459,9 +1410,9 @@ pub async fn import_github_repositories(
         let link_created_at: DateTime<Utc> = sqlx::query_scalar(
             "INSERT INTO github_project_links (
                 project_id, installation_id, repository_id, repository_owner_id,
-                repo_full_name, pr_comment_enabled, allowed_refs_json, allowed_workflow_refs_json
+                repo_full_name, allowed_refs_json, allowed_workflow_refs_json
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
              RETURNING created_at",
         )
         .bind(project.id)
@@ -1469,7 +1420,6 @@ pub async fn import_github_repositories(
         .bind(item.repository_id)
         .bind(item.repository_owner_id)
         .bind(repo_full_name)
-        .bind(item.pr_comment_enabled)
         .bind(json!(&allowed_refs))
         .bind(json!(&allowed_workflow_refs))
         .fetch_one(&mut *tx)
@@ -1484,10 +1434,6 @@ pub async fn import_github_repositories(
             repository_id: item.repository_id,
             repository_owner_id: item.repository_owner_id,
             repo_full_name: repo_full_name.to_string(),
-            pr_comment_enabled: item.pr_comment_enabled,
-            effective_pr_comment_enabled: item
-                .pr_comment_enabled
-                .unwrap_or(inst.pr_comment_enabled_default),
             allowed_refs,
             allowed_workflow_refs,
             created_at: link_created_at,
@@ -1572,8 +1518,6 @@ pub async fn list_github_installation_links(
                 gpl.repository_id,
                 gpl.repository_owner_id,
                 gpl.repo_full_name,
-                gpl.pr_comment_enabled,
-                gi.pr_comment_enabled_default,
                 gpl.allowed_refs_json,
                 gpl.allowed_workflow_refs_json,
                 gpl.created_at
@@ -1592,7 +1536,7 @@ pub async fn list_github_installation_links(
     Ok(Json(rows.into_iter().map(Into::into).collect()))
 }
 
-/// Updates per-project GitHub feedback and OIDC allowlist settings (`Admin` or `SecurityLead`).
+/// Updates per-project GitHub OIDC allowlist settings (`Admin` or `SecurityLead`).
 #[utoipa::path(
     put,
     path = "/api/v1/organizations/{org}/projects/{project}/integrations/github",
@@ -1618,8 +1562,8 @@ pub async fn update_github_project_link(
     require_org_role(&state.pool, session.user.id, org.id, RbacRole::SecurityLead).await?;
     let project = find_project(&state.pool, org.id, &project_ref).await?;
 
-    let existing: Option<(Option<bool>, Value, Value)> = sqlx::query_as(
-        "SELECT pr_comment_enabled, allowed_refs_json, allowed_workflow_refs_json
+    let existing: Option<(Value, Value)> = sqlx::query_as(
+        "SELECT allowed_refs_json, allowed_workflow_refs_json
          FROM github_project_links
          WHERE project_id = $1",
     )
@@ -1627,13 +1571,9 @@ pub async fn update_github_project_link(
     .fetch_optional(&state.pool)
     .await?;
 
-    let (curr_comment, curr_refs, curr_workflows) = existing
+    let (curr_refs, curr_workflows) = existing
         .ok_or_else(|| ApiError::not_found("project is not linked to a GitHub repository"))?;
 
-    let next_comment = match payload.pr_comment_enabled {
-        Some(v) => v,
-        None => curr_comment,
-    };
     let next_refs = match payload.allowed_refs {
         Some(ref list) => json!(normalize_string_list(list)),
         None => curr_refs,
@@ -1645,14 +1585,12 @@ pub async fn update_github_project_link(
 
     sqlx::query(
         "UPDATE github_project_links
-         SET pr_comment_enabled = $2,
-             allowed_refs_json = $3,
-             allowed_workflow_refs_json = $4,
+         SET allowed_refs_json = $2,
+             allowed_workflow_refs_json = $3,
              updated_at = now()
          WHERE project_id = $1",
     )
     .bind(project.id)
-    .bind(next_comment)
     .bind(&next_refs)
     .bind(&next_workflows)
     .execute(&state.pool)
@@ -1667,8 +1605,6 @@ pub async fn update_github_project_link(
                 gpl.repository_id,
                 gpl.repository_owner_id,
                 gpl.repo_full_name,
-                gpl.pr_comment_enabled,
-                gi.pr_comment_enabled_default,
                 gpl.allowed_refs_json,
                 gpl.allowed_workflow_refs_json,
                 gpl.created_at
@@ -1693,7 +1629,6 @@ pub async fn update_github_project_link(
             target_id: Some(&target_id),
             metadata: json!({
                 "project_slug": project.slug,
-                "pr_comment_enabled": next_comment,
                 "allowed_refs": next_refs,
                 "allowed_workflow_refs": next_workflows,
             }),
@@ -1729,7 +1664,7 @@ pub async fn receive_github_webhook(
         "SELECT id, organization_id, name, app_id, client_id, installation_id, api_base_url,
                 private_key_secret_id, webhook_secret_id, custom_ca_pem,
                 oidc_issuer_url, oidc_audience, pinned_jwks_json, oidc_allowed_owner_id,
-                auto_provision_enabled, pr_comment_enabled_default, server_scan_enabled, created_at, updated_at
+                auto_provision_enabled, server_scan_enabled, created_at, updated_at
          FROM github_installations
          WHERE id = $1",
     )
@@ -1860,7 +1795,7 @@ pub(crate) async fn find_installation(
         "SELECT id, organization_id, name, app_id, client_id, installation_id, api_base_url,
                 private_key_secret_id, webhook_secret_id, custom_ca_pem,
                 oidc_issuer_url, oidc_audience, pinned_jwks_json, oidc_allowed_owner_id,
-                auto_provision_enabled, pr_comment_enabled_default, server_scan_enabled, created_at, updated_at
+                auto_provision_enabled, server_scan_enabled, created_at, updated_at
          FROM github_installations
          WHERE id = $1 AND organization_id = $2",
     )
@@ -1908,7 +1843,6 @@ async fn hydrate_installation(
         has_pinned_jwks: row.pinned_jwks_json.is_some(),
         oidc_allowed_owner_id: row.oidc_allowed_owner_id,
         auto_provision_enabled: row.auto_provision_enabled,
-        pr_comment_enabled_default: row.pr_comment_enabled_default,
         server_scan_enabled: row.server_scan_enabled,
         webhook_url,
         linked_projects_count,

@@ -1,29 +1,23 @@
 //! Real-PostgreSQL integration tests for GitLab & Self-Managed CE/EE integration (#62):
-//! - Commit Status (`pipeline_id` + automatic `409 Conflict` retry)
-//! - Idempotent MR Note upsert (`POST` then `PUT`) + strict anti-quick-actions sanitization
 //! - GitLab CI `id_tokens` RS256 OIDC (live JWKS + offline pinned JWKS, immutable `project_id`,
 //!   `source_project_id` fork guard, `ref_protected`, PostgreSQL `jti` anti-replay, auto-provisioning)
 //! - Incoming webhooks (Standard Webhooks `HMAC-SHA256` + constant-time `X-Gitlab-Token`)
 //! - Admin CRUD, RBAC (`Admin` vs `SecurityLead` vs `Developer`), guided project import, and
 //!   Self-Managed HTTPS with custom private PEM CA through `OutboundHttpClient`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{get, post, put};
+use axum::routing::get;
 use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::Utc;
-use ephor_core::model::{
-    EngineOutcome, EngineStatus, Finding, Location, Pillar, ScanReport, ScanSummary, Severity,
-    SuppressedFinding, SuppressionSource,
-};
+use ephor_core::model::{ScanReport, ScanSummary};
 use ephor_server::crypto::KeyRing;
 use ephor_server::integrations::gitlab::webhook::sign_standard_webhook_v1;
 use ephor_server::net::SsrfPolicy;
@@ -99,20 +93,17 @@ fn sign_rs256_jwt(key: &RsaPrivateKey, kid: &str, claims: &Value) -> String {
     format!("{signing_input}.{sig_b64}")
 }
 
-#[derive(Debug, Clone)]
-struct RecordedCommitStatus {
-    project_id: i64,
-    sha: String,
-    body: Value,
-}
-
-#[derive(Debug, Clone)]
-struct RecordedNoteOp {
-    method: String,
-    project_id: i64,
-    mr_iid: i32,
-    note_id: i64,
-    body: String,
+fn build_scan_report() -> ScanReport {
+    ScanReport {
+        schema_version: ScanReport::CURRENT_SCHEMA_VERSION,
+        target: ".".to_string(),
+        findings: Vec::new(),
+        suppressed: Vec::new(),
+        outcomes: Vec::new(),
+        warnings: Vec::new(),
+        dependency_graphs: None,
+        summary: ScanSummary::default(),
+    }
 }
 
 #[derive(Debug)]
@@ -121,15 +112,11 @@ struct StubGitLabState {
     issuer_url: String,
     jwks: Value,
     projects: Mutex<HashMap<i64, Value>>,
-    status_conflicts_remaining: Mutex<usize>,
-    commit_statuses: Mutex<Vec<RecordedCommitStatus>>,
-    note_ops: Mutex<Vec<RecordedNoteOp>>,
-    next_note_id: AtomicUsize,
     jwks_fetches: AtomicUsize,
 }
 
 impl StubGitLabState {
-    fn new(expected_token: String, issuer_url: String, jwks: Value, conflicts: usize) -> Arc<Self> {
+    fn new(expected_token: String, issuer_url: String, jwks: Value) -> Arc<Self> {
         let mut projects = HashMap::new();
         projects.insert(
             4242,
@@ -163,10 +150,6 @@ impl StubGitLabState {
             issuer_url,
             jwks,
             projects: Mutex::new(projects),
-            status_conflicts_remaining: Mutex::new(conflicts),
-            commit_statuses: Mutex::new(Vec::new()),
-            note_ops: Mutex::new(Vec::new()),
-            next_note_id: AtomicUsize::new(777),
             jwks_fetches: AtomicUsize::new(0),
         })
     }
@@ -175,12 +158,11 @@ impl StubGitLabState {
 async fn spawn_stub_gitlab(
     expected_token: String,
     jwks: Value,
-    conflicts: usize,
 ) -> (String, Arc<StubGitLabState>, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
-    let state = StubGitLabState::new(expected_token, base_url.clone(), jwks, conflicts);
+    let state = StubGitLabState::new(expected_token, base_url.clone(), jwks);
 
     let router = Router::new()
         .route(
@@ -197,18 +179,6 @@ async fn spawn_stub_gitlab(
         .route(
             "/api/v4/projects/{id}/repository/tags",
             get(stub_list_repository_tags),
-        )
-        .route(
-            "/api/v4/projects/{id}/statuses/{sha}",
-            post(stub_post_commit_status),
-        )
-        .route(
-            "/api/v4/projects/{id}/merge_requests/{iid}/notes",
-            post(stub_create_mr_note),
-        )
-        .route(
-            "/api/v4/projects/{id}/merge_requests/{iid}/notes/{note_id}",
-            put(stub_update_mr_note),
         )
         .with_state(Arc::clone(&state));
 
@@ -308,92 +278,6 @@ async fn stub_list_repository_tags(
     Ok(Json(json!([{ "name": "v2.4.0" }])))
 }
 
-async fn stub_post_commit_status(
-    State(state): State<Arc<StubGitLabState>>,
-    headers: HeaderMap,
-    Path((project_id, sha)): Path<(i64, String)>,
-    Json(body): Json<Value>,
-) -> Result<(StatusCode, Json<Value>), StatusCode> {
-    verify_stub_token(&state, &headers)?;
-    state
-        .commit_statuses
-        .lock()
-        .unwrap()
-        .push(RecordedCommitStatus {
-            project_id,
-            sha,
-            body: body.clone(),
-        });
-
-    {
-        let mut remaining = state.status_conflicts_remaining.lock().unwrap();
-        if *remaining > 0 {
-            *remaining -= 1;
-            return Err(StatusCode::CONFLICT);
-        }
-    }
-
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({
-            "id": 9001,
-            "status": body.get("state").and_then(Value::as_str).unwrap_or("success"),
-            "pipeline_id": body.get("pipeline_id")
-        })),
-    ))
-}
-
-async fn stub_create_mr_note(
-    State(state): State<Arc<StubGitLabState>>,
-    headers: HeaderMap,
-    Path((project_id, mr_iid)): Path<(i64, i32)>,
-    Json(body): Json<Value>,
-) -> Result<(StatusCode, Json<Value>), StatusCode> {
-    verify_stub_token(&state, &headers)?;
-    let note_id = i64::try_from(state.next_note_id.fetch_add(1, Ordering::SeqCst)).unwrap();
-    let note_body = body
-        .get("body")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    state.note_ops.lock().unwrap().push(RecordedNoteOp {
-        method: "POST".to_string(),
-        project_id,
-        mr_iid,
-        note_id,
-        body: note_body.clone(),
-    });
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({ "id": note_id, "body": note_body })),
-    ))
-}
-
-async fn stub_update_mr_note(
-    State(state): State<Arc<StubGitLabState>>,
-    headers: HeaderMap,
-    Path((project_id, mr_iid, note_id)): Path<(i64, i32, i64)>,
-    Json(body): Json<Value>,
-) -> Result<(StatusCode, Json<Value>), StatusCode> {
-    verify_stub_token(&state, &headers)?;
-    let note_body = body
-        .get("body")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    state.note_ops.lock().unwrap().push(RecordedNoteOp {
-        method: "PUT".to_string(),
-        project_id,
-        mr_iid,
-        note_id,
-        body: note_body.clone(),
-    });
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "id": note_id, "body": note_body })),
-    ))
-}
-
 async fn login_session(
     http: &reqwest::Client,
     base_url: &str,
@@ -426,474 +310,6 @@ async fn login_session(
     (cookie, csrf)
 }
 
-async fn wait_for_completed_jobs(pool: &sqlx::PgPool, job_type: &str, expected_count: i64) {
-    for _ in 0..200 {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM jobs WHERE job_type = $1 AND status = 'completed'",
-        )
-        .bind(job_type)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        if count >= expected_count {
-            return;
-        }
-        let failed: Option<String> = sqlx::query_scalar(
-            "SELECT last_error FROM jobs WHERE job_type = $1 AND status = 'dead_letter' LIMIT 1",
-        )
-        .bind(job_type)
-        .fetch_optional(pool)
-        .await
-        .unwrap();
-        assert!(
-            failed.is_none(),
-            "job {job_type} unexpectedly dead-lettered: {failed:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("timed out waiting for {expected_count} completed '{job_type}' job(s)");
-}
-
-#[allow(clippy::too_many_lines)]
-fn build_hostile_mr_scan_report(synthetic_raw_secret: &str) -> ScanReport {
-    let findings = vec![
-        Finding {
-            pillar: Pillar::Sast,
-            rule_id: "sast.sql-injection".to_string(),
-            title: "SQL Injection\n/merge\n/approve\r\n  /assign @attacker".to_string(),
-            message: "Unsanitized query string\n/close".to_string(),
-            severity: Severity::High,
-            location: Location {
-                file: "/close\nsrc/billing/query.rs".to_string(),
-                start_line: 42,
-                end_line: Some(42),
-                start_column: None,
-                end_column: None,
-            },
-            engine: "opengrep".to_string(),
-            snippet: Some("db.execute(query)".to_string()),
-            remediation: None,
-            fingerprint: "fp-sast-quickaction-1".to_string(),
-            metadata: BTreeMap::new(),
-        },
-        Finding {
-            pillar: Pillar::Sca,
-            rule_id: "CVE-2026-0001".to_string(),
-            title: "Vulnerable dependency openssl-sys".to_string(),
-            message: "Upgrade dependency".to_string(),
-            severity: Severity::Medium,
-            location: Location {
-                file: "Cargo.lock".to_string(),
-                start_line: 12,
-                end_line: Some(12),
-                start_column: None,
-                end_column: None,
-            },
-            engine: "osv-scanner".to_string(),
-            snippet: None,
-            remediation: None,
-            fingerprint: "fp-sca-1".to_string(),
-            metadata: BTreeMap::new(),
-        },
-        Finding {
-            pillar: Pillar::Secrets,
-            rule_id: "secrets.generic-token".to_string(),
-            title: format!("Exposed token {synthetic_raw_secret}"),
-            message: format!("token={synthetic_raw_secret}"),
-            severity: Severity::Critical,
-            location: Location {
-                file: "deploy/env.sh".to_string(),
-                start_line: 5,
-                end_line: Some(5),
-                start_column: None,
-                end_column: None,
-            },
-            engine: "ephor-secrets".to_string(),
-            snippet: Some(format!("export API_TOKEN={synthetic_raw_secret}")),
-            remediation: None,
-            fingerprint: "fp-sec-1".to_string(),
-            metadata: BTreeMap::new(),
-        },
-    ];
-
-    let suppressed = vec![SuppressedFinding {
-        finding: Finding {
-            pillar: Pillar::Sast,
-            rule_id: "sast.xss-inline".to_string(),
-            title: "Suppressed XSS check".to_string(),
-            message: "Ignored inline".to_string(),
-            severity: Severity::Medium,
-            location: Location {
-                file: "web/render.ts".to_string(),
-                start_line: 88,
-                end_line: Some(88),
-                start_column: None,
-                end_column: None,
-            },
-            engine: "opengrep".to_string(),
-            snippet: None,
-            remediation: None,
-            fingerprint: "fp-supp-1".to_string(),
-            metadata: BTreeMap::new(),
-        },
-        source: SuppressionSource::Inline,
-        reason: "/label ~approved\n/reopen\nReviewed by AppSec".to_string(),
-    }];
-
-    let by_severity = BTreeMap::from([
-        (Severity::Critical, 1),
-        (Severity::High, 1),
-        (Severity::Medium, 1),
-    ]);
-    let by_pillar = BTreeMap::from([(Pillar::Sast, 1), (Pillar::Sca, 1), (Pillar::Secrets, 1)]);
-
-    ScanReport {
-        schema_version: ScanReport::CURRENT_SCHEMA_VERSION,
-        target: "/repo".to_string(),
-        outcomes: vec![
-            EngineOutcome {
-                pillar: Pillar::Sast,
-                engine: "opengrep".to_string(),
-                status: EngineStatus::Succeeded,
-                duration_ms: 40,
-                findings_count: 1,
-            },
-            EngineOutcome {
-                pillar: Pillar::Sca,
-                engine: "osv-scanner".to_string(),
-                status: EngineStatus::Succeeded,
-                duration_ms: 40,
-                findings_count: 1,
-            },
-            EngineOutcome {
-                pillar: Pillar::Secrets,
-                engine: "ephor-secrets".to_string(),
-                status: EngineStatus::Succeeded,
-                duration_ms: 40,
-                findings_count: 1,
-            },
-        ],
-        findings,
-        suppressed,
-        warnings: Vec::new(),
-        dependency_graphs: None,
-        summary: ScanSummary {
-            total_active: 3,
-            total_suppressed: 1,
-            by_severity,
-            by_pillar,
-            engines_succeeded: 3,
-            engines_failed: 0,
-            engines_skipped: 0,
-        },
-    }
-}
-
-fn build_clean_mr_scan_report() -> ScanReport {
-    ScanReport {
-        schema_version: ScanReport::CURRENT_SCHEMA_VERSION,
-        target: "/repo".to_string(),
-        outcomes: vec![
-            EngineOutcome {
-                pillar: Pillar::Sast,
-                engine: "opengrep".to_string(),
-                status: EngineStatus::Succeeded,
-                duration_ms: 20,
-                findings_count: 0,
-            },
-            EngineOutcome {
-                pillar: Pillar::Sca,
-                engine: "osv-scanner".to_string(),
-                status: EngineStatus::Succeeded,
-                duration_ms: 15,
-                findings_count: 0,
-            },
-            EngineOutcome {
-                pillar: Pillar::Secrets,
-                engine: "ephor-secrets".to_string(),
-                status: EngineStatus::Succeeded,
-                duration_ms: 15,
-                findings_count: 0,
-            },
-        ],
-        findings: Vec::new(),
-        suppressed: Vec::new(),
-        warnings: Vec::new(),
-        dependency_graphs: None,
-        summary: ScanSummary {
-            total_active: 0,
-            total_suppressed: 0,
-            by_severity: BTreeMap::new(),
-            by_pillar: BTreeMap::new(),
-            engines_succeeded: 3,
-            engines_failed: 0,
-            engines_skipped: 0,
-        },
-    }
-}
-
-#[tokio::test]
-#[allow(clippy::too_many_lines)]
-async fn gitlab_commit_status_409_retry_and_idempotent_sanitized_mr_note_e2e() {
-    let Some(server) = TestServer::spawn_with_options(TestServerOptions {
-        bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
-        bootstrap_admin_password: Some(ADMIN_PASS.to_string()),
-        keyring: Some(test_keyring()),
-        ssrf_policy: Some(loopback_test_ssrf_policy()),
-        run_worker: true,
-        ..TestServerOptions::default()
-    })
-    .await
-    else {
-        return;
-    };
-
-    let bot_token = format!("{}-{}-{}", "stub", "gitlab-bot", "token-998877");
-    let jwks = build_jwks_json(ephemeral_rsa_key(), "kid-mr-1");
-    // Simulate 2x HTTP 409 Conflict responses before Commit Status succeeds on the 3rd attempt.
-    let (gitlab_url, stub, stub_handle) = spawn_stub_gitlab(bot_token.clone(), jwks, 2).await;
-
-    let http = reqwest::Client::builder().no_proxy().build().unwrap();
-    let (cookie, csrf) = login_session(&http, server.base_url(), ADMIN_EMAIL, ADMIN_PASS).await;
-
-    // 1. Admin creates a GitLab Service Account connection.
-    let create_conn = http
-        .post(format!(
-            "{}/api/v1/organizations/default/integrations/gitlab",
-            server.base_url()
-        ))
-        .header("Cookie", &cookie)
-        .header("Origin", server.base_url())
-        .header("X-CSRF-Token", &csrf)
-        .json(&json!({
-            "display_name": "GitLab Stub Primary",
-            "base_url": gitlab_url.clone(),
-            "auth_kind": "service_account",
-            "access_token": bot_token,
-            "oidc_audience": "https://ephor.test.local",
-            "mr_note_enabled_default": true
-        }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(create_conn.status(), StatusCode::CREATED);
-    let conn_json: Value = create_conn.json().await.unwrap();
-    let conn_id = conn_json["id"].as_str().unwrap().to_string();
-
-    // 2. Guided import of GitLab project 4242.
-    let import_resp = http
-        .post(format!(
-            "{}/api/v1/organizations/default/integrations/gitlab/{conn_id}/import",
-            server.base_url()
-        ))
-        .header("Cookie", &cookie)
-        .header("Origin", server.base_url())
-        .header("X-CSRF-Token", &csrf)
-        .json(&json!({
-            "projects": [{ "gitlab_project_id": 4242, "slug": "billing-api" }]
-        }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(import_resp.status(), StatusCode::CREATED);
-    let import_body: Value = import_resp.json().await.unwrap();
-    let project_id = Uuid::parse_str(
-        import_body["imported"][0]["project"]["id"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
-
-    let links_response = http
-        .get(format!(
-            "{}/api/v1/organizations/default/integrations/gitlab/{conn_id}/links",
-            server.base_url()
-        ))
-        .header("Cookie", &cookie)
-        .send()
-        .await
-        .unwrap();
-    let links_status = links_response.status();
-    let links_body = links_response.text().await.unwrap_or_default();
-    assert_eq!(
-        links_status,
-        StatusCode::OK,
-        "project links response: {links_body}"
-    );
-    let links: Value = serde_json::from_str(&links_body).unwrap();
-    assert_eq!(links.as_array().map(Vec::len), Some(1));
-    assert_eq!(links[0]["project_id"], project_id.to_string());
-    assert_eq!(links[0]["project_name"], "Billing API");
-    assert_eq!(links[0]["project_slug"], "billing-api");
-    assert_eq!(links[0]["path_with_namespace"], "platform/billing-api");
-    assert_eq!(
-        links[0]["web_url"],
-        format!("{}/platform/billing-api", gitlab_url.trim_end_matches('/'))
-    );
-
-    let inventory_resp = http
-        .get(format!(
-            "{}/api/v1/organizations/default/projects/billing-api/refs/inventory",
-            server.base_url()
-        ))
-        .header("Cookie", &cookie)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        inventory_resp.status(),
-        StatusCode::OK,
-        "reference inventory response: {}",
-        inventory_resp.text().await.unwrap_or_default()
-    );
-    let inventory: Value = inventory_resp.json().await.unwrap();
-    assert_eq!(inventory["total"], 3);
-    assert_eq!(inventory["default_ref"], "refs/heads/main");
-    let items = inventory["items"].as_array().expect("reference items");
-    let main = items
-        .iter()
-        .find(|item| item["name"] == "main")
-        .expect("main branch");
-    assert_eq!(main["last_activity_at"], "2026-12-24T00:14:00Z");
-    assert_eq!(main["scan_status"], "never");
-    let tag = items
-        .iter()
-        .find(|item| item["name"] == "v2.4.0")
-        .expect("release tag");
-    assert!(tag["last_activity_at"].is_null());
-
-    // 3. Ingest MR Scan #1 with hostile quick-actions payload, pipeline_id, SuppressedInCode & synthetic secret.
-    let synthetic_raw_secret = format!("{}{}{}", "AKIA", "99887766", "55443322");
-    let hostile_report = build_hostile_mr_scan_report(&synthetic_raw_secret);
-
-    let scan1 = http
-        .post(format!(
-            "{}/api/v1/projects/default/billing-api/scans",
-            server.base_url()
-        ))
-        .header("Cookie", &cookie)
-        .header("Origin", server.base_url())
-        .header("X-CSRF-Token", &csrf)
-        .header("X-Ephor-Commit-Sha", "abc123def456")
-        .header("X-Ephor-Ref", "feat/mr-17")
-        .header("X-Ephor-Pr-Number", "17")
-        .header("X-Ephor-Ci-Run-Id", "987654")
-        .json(&hostile_report)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(scan1.status(), StatusCode::ACCEPTED);
-
-    // Wait for `ingest_scan` -> `PostScanHook` -> `gitlab_mr_feedback` to finish!
-    wait_for_completed_jobs(server.pool(), "gitlab_mr_feedback", 1).await;
-
-    // Verify 2x 409 Conflict retries succeeded on attempt 3 with exact `pipeline_id` and `state: failed`.
-    {
-        let statuses = stub.commit_statuses.lock().unwrap();
-        assert_eq!(
-            statuses.len(),
-            3,
-            "expected 3 Commit Status calls (2x 409 Conflict + 1x 201 Created), got {}",
-            statuses.len()
-        );
-        for rec in statuses.iter() {
-            assert_eq!(rec.project_id, 4242);
-            assert_eq!(rec.sha, "abc123def456");
-            assert_eq!(rec.body["state"], "failed");
-            assert_eq!(rec.body["name"], "ephor");
-            assert_eq!(rec.body["pipeline_id"], 987_654);
-        }
-    }
-
-    // Verify 1 MR Note created via POST, persisted in `gitlab_mr_notes`, strictly sanitized, zero raw secret!
-    let persisted_note_id: i64 = sqlx::query_scalar(
-        "SELECT note_id FROM gitlab_mr_notes WHERE project_id = $1 AND mr_iid = 17",
-    )
-    .bind(project_id)
-    .fetch_one(server.pool())
-    .await
-    .unwrap();
-    assert_eq!(persisted_note_id, 777);
-
-    {
-        let notes = stub.note_ops.lock().unwrap();
-        assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].method, "POST");
-        assert_eq!(notes[0].project_id, 4242);
-        assert_eq!(notes[0].mr_iid, 17);
-        let body = &notes[0].body;
-        assert!(body.contains("<!-- ephor:mr-summary:v1 -->"));
-        assert!(body.contains("FAILED"));
-        assert!(body.contains("SAST"));
-        assert!(body.contains("SCA"));
-        assert!(body.contains("Secrets"));
-        assert!(body.contains("SuppressedInCode"));
-        assert!(body.contains(server.base_url()));
-        assert!(
-            !body.contains(&synthetic_raw_secret),
-            "MR note MUST NEVER leak raw secret values"
-        );
-        // Anti-quick-actions invariant: NO line may start with '/' (even after trimming whitespace)!
-        for line in body.lines() {
-            assert!(
-                !line.trim_start().starts_with('/'),
-                "MR note contains unsanitized slash command line: {line:?}"
-            );
-        }
-        assert!(!body.contains("\n/merge"));
-        assert!(!body.contains("\n/approve"));
-        assert!(!body.contains("\n/assign"));
-        assert!(!body.contains("\n/close"));
-        assert!(!body.contains("\n/label"));
-        assert!(!body.contains("\n/reopen"));
-        assert!(body.contains("&#47;merge"));
-        assert!(body.contains("&#47;approve"));
-        assert!(body.contains("&#47;label"));
-        assert!(body.contains("&#47;reopen"));
-    }
-
-    // 4. Ingest MR Scan #2 (clean scan on same MR #17) -> must UPDATE existing note via PUT (no duplicate POST)!
-    let scan2 = http
-        .post(format!(
-            "{}/api/v1/projects/default/billing-api/scans",
-            server.base_url()
-        ))
-        .header("Cookie", &cookie)
-        .header("Origin", server.base_url())
-        .header("X-CSRF-Token", &csrf)
-        .header("X-Ephor-Commit-Sha", "fed987cba654")
-        .header("X-Ephor-Ref", "feat/mr-17")
-        .header("X-Ephor-Pr-Number", "17")
-        .header("X-Ephor-Ci-Run-Id", "987655")
-        .json(&build_clean_mr_scan_report())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(scan2.status(), StatusCode::ACCEPTED);
-
-    wait_for_completed_jobs(server.pool(), "gitlab_mr_feedback", 2).await;
-
-    {
-        let statuses = stub.commit_statuses.lock().unwrap();
-        let last = statuses.last().unwrap();
-        assert_eq!(last.sha, "fed987cba654");
-        assert_eq!(last.body["state"], "success");
-        assert_eq!(last.body["pipeline_id"], 987_655);
-    }
-
-    {
-        let notes = stub.note_ops.lock().unwrap();
-        assert_eq!(notes.len(), 2, "expected exactly 1 POST + 1 PUT");
-        assert_eq!(notes[0].method, "POST");
-        assert_eq!(notes[1].method, "PUT");
-        assert_eq!(notes[1].note_id, 777);
-        assert!(notes[1].body.contains("PASSED"));
-    }
-
-    stub_handle.abort();
-    server.shutdown().await;
-}
-
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn gitlab_ci_oidc_immutable_project_fork_guard_jti_replay_and_auto_provision() {
@@ -913,8 +329,7 @@ async fn gitlab_ci_oidc_immutable_project_fork_guard_jti_replay_and_auto_provisi
     let rsa_key = ephemeral_rsa_key();
     let jwks = build_jwks_json(rsa_key, "kid-oidc-1");
     let bot_token = format!("{}-{}", "oidc-bot", "token-123456");
-    let (gitlab_url, stub, stub_handle) =
-        spawn_stub_gitlab(bot_token.clone(), jwks.clone(), 0).await;
+    let (gitlab_url, stub, stub_handle) = spawn_stub_gitlab(bot_token.clone(), jwks.clone()).await;
 
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
     let (cookie, csrf) = login_session(&http, server.base_url(), ADMIN_EMAIL, ADMIN_PASS).await;
@@ -971,7 +386,7 @@ async fn gitlab_ci_oidc_immutable_project_fork_guard_jti_replay_and_auto_provisi
     assert_eq!(import_resp.status(), StatusCode::CREATED);
 
     let now = Utc::now().timestamp();
-    let report = build_clean_mr_scan_report();
+    let report = build_scan_report();
 
     // 1. Valid GitLab CI OIDC token -> 202 Accepted!
     let valid_jwt = sign_rs256_jwt(
@@ -1300,6 +715,101 @@ async fn gitlab_ci_oidc_immutable_project_fork_guard_jti_replay_and_auto_provisi
         .await
         .unwrap();
     assert_eq!(pinned_conn.status(), StatusCode::CREATED);
+
+    let pr_envelope_jwt = sign_rs256_jwt(
+        rsa_key,
+        "kid-oidc-1",
+        &json!({
+            "iss": offline_issuer,
+            "sub": "project_path:sec/legacy-pr-envelope-service:ref_type:branch:ref:main",
+            "aud": dedicated_aud,
+            "exp": now + 300,
+            "jti": "jti-autoprov-pr-envelope",
+            "project_id": "6003",
+            "namespace_id": "700",
+            "project_path": "sec/legacy-pr-envelope-service",
+            "source_project_id": "6003",
+            "ref": "main",
+            "sha": "cccc3333dddd"
+        }),
+    );
+    let pr_envelope_resp = http
+        .post(format!(
+            "{}/api/v1/projects/default/legacy-pr-envelope-service/scans",
+            server.base_url()
+        ))
+        .header("Authorization", format!("Bearer {pr_envelope_jwt}"))
+        .json(&json!({
+            "context": {
+                "commit_sha": "cccc3333dddd",
+                "ref_name": "refs/heads/main",
+                "mode": "diff",
+                "pr_number": 43,
+                "pr_base_branch": "main"
+            },
+            "report": report.clone()
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pr_envelope_resp.status(), StatusCode::BAD_REQUEST);
+    let pr_envelope_project_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM projects WHERE slug = 'legacy-pr-envelope-service'",
+    )
+    .fetch_one(server.pool())
+    .await
+    .unwrap();
+    assert_eq!(pr_envelope_project_count, 0);
+    assert_eq!(
+        http.post(format!(
+            "{}/api/v1/projects/default/legacy-pr-envelope-service/scans",
+            server.base_url()
+        ))
+        .header("Authorization", format!("Bearer {pr_envelope_jwt}"))
+        .json(&report)
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let mr_ref_jwt = sign_rs256_jwt(
+        rsa_key,
+        "kid-oidc-1",
+        &json!({
+            "iss": offline_issuer,
+            "sub": "project_path:sec/legacy-mr-ref-service:ref_type:branch:ref:main",
+            "aud": dedicated_aud,
+            "exp": now + 300,
+            "jti": "jti-autoprov-mr-ref",
+            "project_id": "6004",
+            "namespace_id": "700",
+            "project_path": "sec/legacy-mr-ref-service",
+            "source_project_id": "6004",
+            "ref": "main",
+            "ref_type": "branch",
+            "ref_path": "refs/merge-requests/44/head",
+            "sha": "cccc4444dddd"
+        }),
+    );
+    let mr_ref_resp = http
+        .post(format!(
+            "{}/api/v1/projects/default/legacy-mr-ref-service/scans",
+            server.base_url()
+        ))
+        .header("Authorization", format!("Bearer {mr_ref_jwt}"))
+        .json(&report)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mr_ref_resp.status(), StatusCode::BAD_REQUEST);
+    let mr_ref_project_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE slug = 'legacy-mr-ref-service'")
+            .fetch_one(server.pool())
+            .await
+            .unwrap();
+    assert_eq!(mr_ref_project_count, 0);
 
     // Unapproved namespace_id (701) rejected with 403.
     let bad_ns_jwt = sign_rs256_jwt(
@@ -2144,9 +1654,9 @@ async fn gitlab_oidc_pipeline_id_precedence_get_scan_rejection_jwk_validation_an
     let bot_token = format!("{}-{}", "glpat", "test_multi_inst_62");
 
     let (primary_url, primary_state, primary_handle) =
-        spawn_stub_gitlab(bot_token.clone(), jwks_a.clone(), 0).await;
+        spawn_stub_gitlab(bot_token.clone(), jwks_a.clone()).await;
     let (secondary_url, secondary_state, secondary_handle) =
-        spawn_stub_gitlab(bot_token.clone(), jwks_b.clone(), 0).await;
+        spawn_stub_gitlab(bot_token.clone(), jwks_b.clone()).await;
 
     primary_state.projects.lock().unwrap().insert(
         42,
@@ -2306,7 +1816,7 @@ async fn gitlab_oidc_pipeline_id_precedence_get_scan_rejection_jwk_validation_an
     // 3. Finding #2 (server): Verified GitLab OIDC `pipeline_id` MUST take precedence over untrusted
     //    `X-Ephor-Ci-Run-Id` header (e.g. a job ID)!
     let now = Utc::now().timestamp();
-    let report = build_hostile_mr_scan_report("safe_placeholder");
+    let report = build_scan_report();
     let jwt_a = sign_rs256_jwt(
         oidc_key_a,
         "gl-a-kid",
