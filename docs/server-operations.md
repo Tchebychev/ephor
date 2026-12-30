@@ -72,7 +72,7 @@ Public repository import is available by default and separate from private GitHu
 
 ### Dependency graphs and private registries
 
-A project's **Dépendances** view shows the dependency tree of the selected reference, with vulnerable packages linked to their Alerts (`Viewer+`, API: `GET /api/v1/organizations/{org}/projects/{project}/dependencies?ref=refs/heads/main`). The graphs come from the latest `full` scan whose SCA engine succeeded: upload with `ephor scan . --upload` or run a **ScanJob**. Migrations `0027` and `0028` add the storage.
+A project's **Dépendances** view shows the dependency tree of the selected reference, with vulnerable packages linked to their Alerts (`Viewer+`, API: `GET /api/v1/organizations/{org}/projects/{project}/dependencies?ref=refs/heads/main`). The graphs come from the latest `full` scan whose SCA engine succeeded: upload with `ephor scan . --upload` or run a **ScanJob**. Dependency snapshots are persisted in `dependency_snapshots` and private registries in `package_registries`.
 
 `ScanJob`s always resolve Maven, Gradle and Go dependency graphs during SCA. Maven Central and `proxy.golang.org` are used by default; an **Organization** `Admin` can add private registries in **Administration → Registres de paquets** (Maven repository URL with its `settings.xml` id, or a `GOPROXY` URL) and test their connection. There is no enable/disable flag, and no build tool is executed. Registry requests follow the scanner's SSRF policy.
 
@@ -84,7 +84,7 @@ A project's **Dépendances** view shows the dependency tree of the selected refe
 
 API tokens support three scopes in the current organization: **Organisation** (`ephor_org_`, Admin only), **Projet** (`ephor_proj_`, single project selected through a searchable virtualized list), and **Personnel** (`ephor_user_`, created for oneself by any organization member). Each token carries an explicit non-empty subset of `scans:write`, `scans:read`, and `alerts:read`.
 
-Personal tokens evaluate the owner's live RBAC roles and account status on every request: role downgrades, membership removals, or account deactivation take effect immediately. API tokens never grant alert write actions (triage, reopen, comments) or access to other endpoints. Migration `0014_api_token_scopes_and_personal_tokens.sql` preserves existing tokens with `["scans:write", "scans:read"]` and does not grant `alerts:read` retroactively.
+Personal tokens evaluate the owner's live RBAC roles and account status on every request: role downgrades, membership removals, or account deactivation take effect immediately. API tokens never grant alert write actions (triage, reopen, comments) or access to other endpoints. New unconfigured rows in `api_tokens` default to `["scans:write", "scans:read"]` and never grant `alerts:read` implicitly.
 
 ### Alerts by Git reference
 
@@ -102,7 +102,7 @@ ephor push report.json --project acme/payments-api --ref refs/tags/1.0.0
 
 For API clients, list scanned references with `GET /api/v1/organizations/{org}/projects/{project}/refs` (`limit`, `offset`). Filter alerts with `ref=refs/tags/1.0.0` or `ref=refs/heads/main`; the legacy `branch=main` filter still matches branches only. Choose one of `ref` or `branch`. PR/MR Delta filters and scan metadata are no longer supported; requests using them return `400 Bad Request`.
 
-When upgrading an existing deployment, back up PostgreSQL before migration 0013. Stop the old API and workers before migrating, then start the matching new API and workers: the old binaries still use the previous uniqueness constraint. Existing branch-scoped scans and alerts keep their IDs and remain branches. Historical PR/MR-scoped rows keep their stored IDs and scopes but are excluded from current scan and alert APIs. To recover to the old release after accepting tag scans, restore the pre-upgrade backup rather than collapsing tags into branches.
+Embedded SQL migrations are consolidated into a sequential baseline (`0001`–`0007`). Upgrading from a pre-consolidation database that recorded earlier `_sqlx_migrations` entries (`0001`–`0040`) requires provisioning a fresh PostgreSQL database or resetting the schema before running `ephor-server migrate`. Historical PR/MR-scoped rows remain excluded from current scan and alert APIs.
 
 ### Kubernetes HA Production (Default Helm Chart Mode)
 
