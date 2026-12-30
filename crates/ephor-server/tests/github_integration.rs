@@ -700,6 +700,7 @@ async fn github_actions_oidc_keyless_upload_jti_replay_filters_and_auto_provisio
             "repository_id": "900200",
             "repository_owner_id": "555",
             "ref": "refs/heads/main",
+            "base_ref": "",
             "sha": "cccccccccccccccccccccccccccccccccccccccc",
         }),
     );

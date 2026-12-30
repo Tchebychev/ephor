@@ -355,7 +355,11 @@ pub async fn ingest_scan(
                     raw_jwt,
                 )
                 .await?;
-                if verified.claims.base_ref.is_some()
+                if verified
+                    .claims
+                    .base_ref
+                    .as_deref()
+                    .is_some_and(|base_ref| !base_ref.trim().is_empty())
                     || verified
                         .claims
                         .git_ref
@@ -374,7 +378,10 @@ pub async fn ingest_scan(
                     sha: verified.claims.sha,
                     ref_name: verified.claims.git_ref,
                     ref_type: verified.claims.ref_type,
-                    base_ref: verified.claims.base_ref,
+                    base_ref: verified
+                        .claims
+                        .base_ref
+                        .filter(|base_ref| !base_ref.trim().is_empty()),
                     ci_run_id: verified.claims.run_id,
                     prefer_oidc_ci_run_id: false,
                 };
