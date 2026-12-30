@@ -716,6 +716,101 @@ async fn gitlab_ci_oidc_immutable_project_fork_guard_jti_replay_and_auto_provisi
         .unwrap();
     assert_eq!(pinned_conn.status(), StatusCode::CREATED);
 
+    let pr_envelope_jwt = sign_rs256_jwt(
+        rsa_key,
+        "kid-oidc-1",
+        &json!({
+            "iss": offline_issuer,
+            "sub": "project_path:sec/legacy-pr-envelope-service:ref_type:branch:ref:main",
+            "aud": dedicated_aud,
+            "exp": now + 300,
+            "jti": "jti-autoprov-pr-envelope",
+            "project_id": "6003",
+            "namespace_id": "700",
+            "project_path": "sec/legacy-pr-envelope-service",
+            "source_project_id": "6003",
+            "ref": "main",
+            "sha": "cccc3333dddd"
+        }),
+    );
+    let pr_envelope_resp = http
+        .post(format!(
+            "{}/api/v1/projects/default/legacy-pr-envelope-service/scans",
+            server.base_url()
+        ))
+        .header("Authorization", format!("Bearer {pr_envelope_jwt}"))
+        .json(&json!({
+            "context": {
+                "commit_sha": "cccc3333dddd",
+                "ref_name": "refs/heads/main",
+                "mode": "diff",
+                "pr_number": 43,
+                "pr_base_branch": "main"
+            },
+            "report": report.clone()
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pr_envelope_resp.status(), StatusCode::BAD_REQUEST);
+    let pr_envelope_project_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM projects WHERE slug = 'legacy-pr-envelope-service'",
+    )
+    .fetch_one(server.pool())
+    .await
+    .unwrap();
+    assert_eq!(pr_envelope_project_count, 0);
+    assert_eq!(
+        http.post(format!(
+            "{}/api/v1/projects/default/legacy-pr-envelope-service/scans",
+            server.base_url()
+        ))
+        .header("Authorization", format!("Bearer {pr_envelope_jwt}"))
+        .json(&report)
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let mr_ref_jwt = sign_rs256_jwt(
+        rsa_key,
+        "kid-oidc-1",
+        &json!({
+            "iss": offline_issuer,
+            "sub": "project_path:sec/legacy-mr-ref-service:ref_type:branch:ref:main",
+            "aud": dedicated_aud,
+            "exp": now + 300,
+            "jti": "jti-autoprov-mr-ref",
+            "project_id": "6004",
+            "namespace_id": "700",
+            "project_path": "sec/legacy-mr-ref-service",
+            "source_project_id": "6004",
+            "ref": "main",
+            "ref_type": "branch",
+            "ref_path": "refs/merge-requests/44/head",
+            "sha": "cccc4444dddd"
+        }),
+    );
+    let mr_ref_resp = http
+        .post(format!(
+            "{}/api/v1/projects/default/legacy-mr-ref-service/scans",
+            server.base_url()
+        ))
+        .header("Authorization", format!("Bearer {mr_ref_jwt}"))
+        .json(&report)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mr_ref_resp.status(), StatusCode::BAD_REQUEST);
+    let mr_ref_project_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE slug = 'legacy-mr-ref-service'")
+            .fetch_one(server.pool())
+            .await
+            .unwrap();
+    assert_eq!(mr_ref_project_count, 0);
+
     // Unapproved namespace_id (701) rejected with 403.
     let bad_ns_jwt = sign_rs256_jwt(
         rsa_key,

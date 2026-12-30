@@ -759,6 +759,50 @@ async fn github_actions_oidc_keyless_upload_jti_replay_filters_and_auto_provisio
             .expect("count projects after rejected PR scan");
     assert_eq!(pr_project_count, 0);
 
+    let envelope_auto_jwt = oidc_key.sign_rs256(
+        Some("live-kid-1"),
+        &json!({
+            "iss": stub_url,
+            "aud": "https://ephor.corp.example",
+            "jti": "jti-auto-pr-envelope",
+            "iat": now - 10,
+            "nbf": now - 10,
+            "exp": now + 300,
+            "repository": "octo-corp/auto-envelope-pr-svc",
+            "repository_id": "900203",
+            "repository_owner_id": "555",
+            "ref": "refs/heads/main",
+            "base_ref": "",
+            "event_name": "push",
+            "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        }),
+    );
+    let envelope_auto_resp = client
+        .post(format!(
+            "{base}/api/v1/projects/default/auto-envelope-pr-svc/scans"
+        ))
+        .header(AUTHORIZATION, format!("Bearer {envelope_auto_jwt}"))
+        .json(&json!({
+            "context": {
+                "commit_sha": "pr-envelope-sha",
+                "ref_name": "refs/heads/main",
+                "mode": "diff",
+                "pr_number": 43,
+                "pr_base_branch": "main",
+            },
+            "report": minimal_report.clone(),
+        }))
+        .send()
+        .await
+        .expect("PR envelope auto-provision rejection");
+    assert_eq!(envelope_auto_resp.status(), StatusCode::BAD_REQUEST);
+    let envelope_project_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE slug = 'auto-envelope-pr-svc'")
+            .fetch_one(server.pool())
+            .await
+            .expect("count projects after rejected PR envelope");
+    assert_eq!(envelope_project_count, 0);
+
     // 2. Air-gapped offline `pinned_jwks_json` verification (zero outbound HTTP calls!).
     let offline_issuer = "https://airgap.ghes.internal/_services/token";
     let create_offline = client

@@ -36,7 +36,9 @@ use crate::integrations::github::oidc::{
     authorize_or_auto_provision_project, looks_like_jwt, normalize_url_base,
     peek_unverified_issuer, verify_github_oidc_token_for_project,
 };
-use crate::integrations::gitlab::oidc::verify_and_authorize_gitlab_oidc;
+use crate::integrations::gitlab::oidc::{
+    authorize_or_auto_provision_gitlab_project, consume_gitlab_oidc_jti, verify_gitlab_oidc_token,
+};
 use crate::rbac::{require_project_role, RbacRole};
 use crate::routes::projects::find_project;
 use crate::state::AppState;
@@ -205,6 +207,22 @@ pub struct IngestScanContext {
     pub format: Option<ScanFormat>,
 }
 
+fn has_unsupported_pr_mr_metadata(
+    envelope_ctx: Option<&IngestScanContext>,
+    headers: &HeaderMap,
+    ref_name: Option<&str>,
+    base_ref: Option<&str>,
+) -> bool {
+    envelope_ctx.is_some_and(|ctx| ctx.pr_number.is_some() || ctx.pr_base_branch.is_some())
+        || header_str(headers, "x-ephor-pr-number").is_some()
+        || header_str(headers, "x-ephor-pr-base-branch").is_some()
+        || ref_name.is_some_and(|value| {
+            let value = value.trim();
+            value.starts_with("refs/pull/") || value.starts_with("refs/merge-requests/")
+        })
+        || base_ref.is_some_and(|value| !value.trim().is_empty())
+}
+
 /// Response returned immediately with `202 Accepted` when a `ScanRun` is queued (or replayed).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct IngestScanAcceptedResponse {
@@ -327,6 +345,8 @@ pub async fn ingest_scan(
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<(StatusCode, Json<IngestScanAcceptedResponse>)> {
+    let mut request_body = Some(body);
+    let mut pre_parsed_payload: Option<(IngestScanContext, Value, Vec<u8>)> = None;
     let org = db::find_organization(&state.pool, &org_ref).await?;
     let (project, oidc_hints, actor_user_id, actor_label) =
         if let IngestionPrincipal::OidcJwt(raw_jwt) = &principal {
@@ -355,20 +375,23 @@ pub async fn ingest_scan(
                     raw_jwt,
                 )
                 .await?;
-                if verified
-                    .claims
-                    .base_ref
-                    .as_deref()
-                    .is_some_and(|base_ref| !base_ref.trim().is_empty())
-                    || verified
-                        .claims
-                        .git_ref
-                        .as_deref()
-                        .is_some_and(|git_ref| git_ref.trim().starts_with("refs/pull/"))
-                    || header_str(&headers, "x-ephor-pr-number").is_some()
-                    || header_str(&headers, "x-ephor-pr-base-branch").is_some()
-                {
-                    return Err(ApiError::bad_request(UNSUPPORTED_PR_MR_DELTA_MESSAGE));
+                let oidc_ref_name = verified.claims.git_ref.as_deref();
+                let oidc_base_ref = verified.claims.base_ref.as_deref();
+                if verified.auto_provision_enabled {
+                    let body = request_body.take().ok_or_else(|| {
+                        ApiError::internal("scan request body was already consumed")
+                    })?;
+                    let parsed_payload =
+                        parse_scan_payload(body, &headers, state.max_ingestion_bytes).await?;
+                    if has_unsupported_pr_mr_metadata(
+                        Some(&parsed_payload.0),
+                        &headers,
+                        oidc_ref_name,
+                        oidc_base_ref,
+                    ) {
+                        return Err(ApiError::bad_request(UNSUPPORTED_PR_MR_DELTA_MESSAGE));
+                    }
+                    pre_parsed_payload = Some(parsed_payload);
                 }
                 let project =
                     authorize_or_auto_provision_project(&state.pool, &org, &project_ref, &verified)
@@ -387,7 +410,7 @@ pub async fn ingest_scan(
                 };
                 (project, hints, None, label)
             } else {
-                let verified = verify_and_authorize_gitlab_oidc(
+                let verified = verify_gitlab_oidc_token(
                     &state.pool,
                     &state.jwks_cache,
                     &state.outbound_http_base,
@@ -398,14 +421,47 @@ pub async fn ingest_scan(
                 .await?;
                 let label = format!("oidc:gitlab:project:{}", verified.claims.project_id);
                 let hints = OidcScanHints {
-                    sha: verified.claims.sha,
-                    ref_name: verified.claims.ref_path.or(verified.claims.ref_name),
-                    ref_type: verified.claims.ref_type,
+                    sha: verified.claims.sha.clone(),
+                    ref_name: verified
+                        .claims
+                        .ref_path
+                        .clone()
+                        .or_else(|| verified.claims.ref_name.clone()),
+                    ref_type: verified.claims.ref_type.clone(),
                     base_ref: None,
-                    ci_run_id: verified.claims.pipeline_id,
+                    ci_run_id: verified.claims.pipeline_id.clone(),
                     prefer_oidc_ci_run_id: true,
                 };
-                (verified.project, hints, None, label)
+                let body = request_body
+                    .take()
+                    .ok_or_else(|| ApiError::internal("scan request body was already consumed"))?;
+                let parsed_payload =
+                    match parse_scan_payload(body, &headers, state.max_ingestion_bytes).await {
+                        Ok(parsed_payload) => parsed_payload,
+                        Err(err) => {
+                            consume_gitlab_oidc_jti(&state.pool, &verified).await?;
+                            return Err(err);
+                        }
+                    };
+                if has_unsupported_pr_mr_metadata(
+                    Some(&parsed_payload.0),
+                    &headers,
+                    hints.ref_name.as_deref(),
+                    hints.base_ref.as_deref(),
+                ) {
+                    consume_gitlab_oidc_jti(&state.pool, &verified).await?;
+                    return Err(ApiError::bad_request(UNSUPPORTED_PR_MR_DELTA_MESSAGE));
+                }
+                consume_gitlab_oidc_jti(&state.pool, &verified).await?;
+                pre_parsed_payload = Some(parsed_payload);
+                let project = authorize_or_auto_provision_gitlab_project(
+                    &state.pool,
+                    &org,
+                    &project_ref,
+                    verified,
+                )
+                .await?;
+                (project, hints, None, label)
             }
         } else {
             let project = find_project(&state.pool, org.id, &project_ref).await?;
@@ -434,29 +490,25 @@ pub async fn ingest_scan(
         .map(|raw| ScanFormat::from_str(raw).map_err(ApiError::bad_request))
         .transpose()?;
 
-    let payload_bytes = read_bounded_body(body, &headers, state.max_ingestion_bytes).await?;
-    if payload_bytes.is_empty() {
-        return Err(ApiError::bad_request("request body must not be empty"));
-    }
-
-    let root_value: Value = serde_json::from_slice(&payload_bytes)
-        .map_err(|err| ApiError::bad_request(format!("invalid JSON payload: {err}")))?;
-
-    let (envelope_ctx, mut report_value, _unredacted_payload) =
-        extract_envelope_or_report(root_value, payload_bytes, state.max_ingestion_bytes)?;
-
-    if envelope_ctx.pr_number.is_some()
-        || envelope_ctx.pr_base_branch.is_some()
-        || header_str(&headers, "x-ephor-pr-number").is_some()
-        || header_str(&headers, "x-ephor-pr-base-branch").is_some()
-        || oidc_hints
-            .ref_name
-            .as_deref()
-            .is_some_and(|ref_name| ref_name.trim().starts_with("refs/pull/"))
-        || oidc_hints.base_ref.is_some()
+    let (envelope_ctx, mut report_value, _unredacted_payload) = if let Some(parsed_payload) =
+        pre_parsed_payload
     {
-        return Err(ApiError::bad_request(UNSUPPORTED_PR_MR_DELTA_MESSAGE));
-    }
+        parsed_payload
+    } else {
+        let body = request_body
+            .take()
+            .ok_or_else(|| ApiError::internal("scan request body was already consumed"))?;
+        let parsed_payload = parse_scan_payload(body, &headers, state.max_ingestion_bytes).await?;
+        if has_unsupported_pr_mr_metadata(
+            Some(&parsed_payload.0),
+            &headers,
+            oidc_hints.ref_name.as_deref(),
+            oidc_hints.base_ref.as_deref(),
+        ) {
+            return Err(ApiError::bad_request(UNSUPPORTED_PR_MR_DELTA_MESSAGE));
+        }
+        parsed_payload
+    };
 
     let format = resolve_format(
         explicit_query_format,
@@ -726,6 +778,21 @@ pub async fn get_scan_run(
         created_at: row.created_at,
         completed_at: row.completed_at,
     }))
+}
+
+async fn parse_scan_payload(
+    body: Body,
+    headers: &HeaderMap,
+    max_bytes: usize,
+) -> ApiResult<(IngestScanContext, Value, Vec<u8>)> {
+    let payload_bytes = read_bounded_body(body, headers, max_bytes).await?;
+    if payload_bytes.is_empty() {
+        return Err(ApiError::bad_request("request body must not be empty"));
+    }
+
+    let root_value: Value = serde_json::from_slice(&payload_bytes)
+        .map_err(|err| ApiError::bad_request(format!("invalid JSON payload: {err}")))?;
+    extract_envelope_or_report(root_value, payload_bytes, max_bytes)
 }
 
 async fn read_bounded_body(
