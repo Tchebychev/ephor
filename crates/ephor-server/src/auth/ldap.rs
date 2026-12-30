@@ -1007,45 +1007,7 @@ async fn authenticate_ldap_directory(
     .await
     .map_err(AuthError::Internal)?;
 
-    // Strictly escape user-supplied identifier per RFC 4515 before inserting into search filter.
-    let filter = render_user_filter(&record.user_filter_template, username);
-    let mut requested_attrs: Vec<String> = vec![
-        record.uid_attribute.clone(),
-        "objectGUID".to_string(),
-        "entryUUID".to_string(),
-        record.email_attribute.clone(),
-        record.display_name_attribute.clone(),
-        record.group_attribute.clone(),
-        "cn".to_string(),
-        "uid".to_string(),
-        "sAMAccountName".to_string(),
-    ];
-    requested_attrs.sort_unstable();
-    requested_attrs.dedup();
-    let attr_refs: Vec<&str> = requested_attrs.iter().map(String::as_str).collect();
-
-    let search_res = ldap
-        .with_search_options(SearchOptions::new().sizelimit(2).timelimit(10))
-        .search(&record.user_base_dn, Scope::Subtree, &filter, attr_refs)
-        .await
-        .map_err(|err| AuthError::Internal(format!("LDAP user search failed: {err}")))?;
-
-    let (entries, ldap_result) = search_res
-        .success()
-        .map_err(|err| AuthError::Internal(format!("LDAP user search error: {err}")))?;
-    let _ = ldap_result;
-
-    // Require exactly one matching entry (0 = unknown user, >1 = ambiguous match).
-    if entries.len() != 1 {
-        let _ = ldap.unbind().await;
-        return Err(AuthError::InvalidCredentials);
-    }
-
-    let entry = SearchEntry::construct(entries.into_iter().next().expect("checked len == 1"));
-    if entry.dn.trim().is_empty() {
-        let _ = ldap.unbind().await;
-        return Err(AuthError::InvalidCredentials);
-    }
+    let entry = search_unique_ldap_user_entry(&mut ldap, record, username).await?;
 
     let mut groups = extract_string_attr_values(&entry, &record.group_attribute);
     fetch_secondary_groups(&mut ldap, record, &entry.dn, username, &mut groups).await;
@@ -1090,6 +1052,74 @@ async fn authenticate_ldap_directory(
         display_name,
         groups,
     })
+}
+
+async fn search_unique_ldap_user_entry(
+    ldap: &mut Ldap,
+    record: &LdapProviderRecord,
+    username: &str,
+) -> Result<SearchEntry, AuthError> {
+    // Strictly escape user-supplied identifier per RFC 4515 before inserting into search filter.
+    let filter = render_user_filter(&record.user_filter_template, username);
+    let mut requested_attrs: Vec<String> = vec![
+        record.uid_attribute.clone(),
+        "objectGUID".to_string(),
+        "entryUUID".to_string(),
+        record.email_attribute.clone(),
+        record.display_name_attribute.clone(),
+        record.group_attribute.clone(),
+        "cn".to_string(),
+        "uid".to_string(),
+        "sAMAccountName".to_string(),
+    ];
+    requested_attrs.sort_unstable();
+    requested_attrs.dedup();
+    let attr_refs: Vec<&str> = requested_attrs.iter().map(String::as_str).collect();
+
+    let search_res = match ldap
+        .with_search_options(SearchOptions::new().sizelimit(2).timelimit(10))
+        .search(&record.user_base_dn, Scope::Subtree, &filter, attr_refs)
+        .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            let _ = ldap.unbind().await;
+            return Err(AuthError::Internal(format!(
+                "LDAP user search failed: {err}"
+            )));
+        }
+    };
+
+    // RFC 4511 result code 4 (`sizeLimitExceeded`) with `sizelimit(2)` means >2 entries matched
+    // (ambiguous login), which must reject as invalid credentials rather than HTTP 500.
+    if search_res.1.rc == 4 {
+        let _ = ldap.unbind().await;
+        return Err(AuthError::InvalidCredentials);
+    }
+
+    let (entries, _ldap_result) = match search_res.success() {
+        Ok(res) => res,
+        Err(err) => {
+            let _ = ldap.unbind().await;
+            return Err(AuthError::Internal(format!(
+                "LDAP user search error: {err}"
+            )));
+        }
+    };
+
+    // Require exactly one matching entry (0 = unknown user, >1 = ambiguous match).
+    let mut iter = entries.into_iter();
+    let (Some(single_entry), None) = (iter.next(), iter.next()) else {
+        let _ = ldap.unbind().await;
+        return Err(AuthError::InvalidCredentials);
+    };
+
+    let entry = SearchEntry::construct(single_entry);
+    if entry.dn.trim().is_empty() {
+        let _ = ldap.unbind().await;
+        return Err(AuthError::InvalidCredentials);
+    }
+    Ok(entry)
 }
 
 async fn fetch_secondary_groups(

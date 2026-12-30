@@ -179,25 +179,46 @@ fn replace_file_atomically(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 fn newest_mtime_unix_secs(dir: &Path) -> Option<u64> {
-    let meta = fs::metadata(dir).ok()?;
-    let mut best = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
+    if !fs::metadata(dir).ok()?.is_dir() {
+        return None;
+    }
 
-    if let Ok(entries) = fs::read_dir(dir) {
+    // Track only regular database files (not directory mtimes) so creating or removing
+    // `.osv-sync-staging-*` directories during a failed sync never advances freshness.
+    let mut best: Option<u64> = None;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&current) else {
+            continue;
+        };
         for entry in entries.flatten() {
-            if let Ok(em) = entry.metadata() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".osv-sync-staging-")
+            {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(em) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if em.file_type().is_symlink() {
+                continue;
+            }
+            if em.is_dir() {
+                stack.push(path);
+            } else if em.is_file() {
                 if let Ok(mod_time) = em.modified() {
                     if let Ok(dur) = mod_time.duration_since(UNIX_EPOCH) {
-                        best = best.max(dur.as_secs());
+                        let secs = dur.as_secs();
+                        best = Some(best.map_or(secs, |cur| cur.max(secs)));
                     }
                 }
             }
         }
     }
-    (best > 0).then_some(best)
+    best.filter(|&secs| secs > 0)
 }
 
 #[cfg(test)]
@@ -224,6 +245,39 @@ mod tests {
         );
         assert!(!live.join("obsolete.zip").exists());
         assert!(!staged.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn newest_mtime_inspects_nested_db_files_and_ignores_staging_and_dir_mtimes() {
+        let base =
+            std::env::temp_dir().join(format!("ephor-osv-mtime-{}", Uuid::new_v4().simple()));
+        let nested = base.join("osv-scanner").join("npm");
+        let staging = base.join(".osv-sync-staging-tmp");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+
+        // Empty live DB with only staging contents must report None (not directory mtime).
+        let staging_file = fs::File::create(staging.join("pending.zip")).unwrap();
+        let staging_secs = 1_750_000_000u64;
+        staging_file
+            .set_modified(UNIX_EPOCH + Duration::from_secs(staging_secs))
+            .unwrap();
+        assert_eq!(newest_mtime_unix_secs(&base), None);
+
+        // Regular nested DB file timestamp is returned even though staging file and parent dirs are newer.
+        let nested_secs = 1_700_000_000u64;
+        let nested_file = fs::File::create(nested.join("all.zip")).unwrap();
+        nested_file
+            .set_modified(UNIX_EPOCH + Duration::from_secs(nested_secs))
+            .unwrap();
+
+        // Creating and removing a failed staging dir bumps `base`'s own directory mtime.
+        let failed_staging = base.join(".osv-sync-staging-failed");
+        fs::create_dir_all(&failed_staging).unwrap();
+        fs::remove_dir_all(&failed_staging).unwrap();
+
+        assert_eq!(newest_mtime_unix_secs(&base), Some(nested_secs));
         let _ = fs::remove_dir_all(&base);
     }
 }

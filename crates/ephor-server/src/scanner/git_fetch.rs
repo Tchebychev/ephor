@@ -1349,16 +1349,19 @@ async fn fetch_repo_reference_inner(
         operation_cancel.clone(),
     );
     let result = async {
-    let basic_header = target.auth.as_ref().map(|auth| {
+    let encoded_basic = target.auth.as_ref().map(|auth| {
         let basic_raw = Zeroizing::new(format!("{}:{}", auth.username, auth.secret.trim()));
-        Zeroizing::new(format!(
-            "Authorization: Basic {}",
-            BASE64.encode(basic_raw.as_bytes())
-        ))
+        Zeroizing::new(BASE64.encode(basic_raw.as_bytes()))
     });
+    let basic_header = encoded_basic
+        .as_ref()
+        .map(|b64| Zeroizing::new(format!("Authorization: Basic {}", b64.as_str())));
     let mut redact_values = Vec::new();
     if let Some(auth) = target.auth.as_ref() {
         redact_values.push(auth.secret.as_str());
+    }
+    if let Some(b64) = encoded_basic.as_ref() {
+        redact_values.push(b64.as_str());
     }
     if let Some(header) = basic_header.as_ref() {
         redact_values.push(header.as_str());
@@ -1657,30 +1660,42 @@ async fn drain_bounded<R: tokio::io::AsyncRead + Unpin>(
     out
 }
 
+// Put lowercase keys first so even on case-insensitive Windows `Command` env maps,
+// the emitted variable names remain lowercase (`http_proxy`, `https_proxy`, `no_proxy`).
+const PROXY_ENV_KEYS: [&str; 8] = [
+    "https_proxy",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "HTTP_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+    "no_proxy",
+    "NO_PROXY",
+];
+
 fn apply_proxy_env_to_git(cmd: &mut Command, proxy_mode: &ProxyMode) {
     match proxy_mode {
         ProxyMode::Disabled => {
-            for key in [
-                "HTTPS_PROXY",
-                "https_proxy",
-                "HTTP_PROXY",
-                "http_proxy",
-                "ALL_PROXY",
-                "all_proxy",
-                "NO_PROXY",
-                "no_proxy",
-            ] {
+            for key in PROXY_ENV_KEYS {
                 cmd.env_remove(key);
             }
         }
         ProxyMode::Explicit(cfg) => {
+            // Clear inherited lowercase/uppercase proxy variables first because libcurl
+            // prefers lowercase variables on Unix and ignores uppercase `HTTP_PROXY`
+            // (CVE-2016-5385 / HTTPOXY mitigation).
+            for key in PROXY_ENV_KEYS {
+                cmd.env_remove(key);
+            }
             if let Some(p) = &cfg.https_proxy {
+                cmd.env("https_proxy", p);
                 cmd.env("HTTPS_PROXY", p);
             }
             if let Some(p) = &cfg.http_proxy {
-                cmd.env("HTTP_PROXY", p);
+                cmd.env("http_proxy", p);
             }
             if let Some(np) = &cfg.no_proxy {
+                cmd.env("no_proxy", np);
                 cmd.env("NO_PROXY", np);
             }
         }
@@ -1742,15 +1757,28 @@ pub fn resolve_confined_subpath(
     Ok(joined)
 }
 
-/// Recursively measures total file bytes stored under `root` (skipping symlinks).
+/// Recursively measures total file bytes stored under `root` (skipping symlinks and
+/// tolerating ephemeral subdirectories/files removed concurrently by `git fetch`).
 pub fn measure_dir_bytes(root: &Path) -> Result<u64, String> {
     let mut total = 0u64;
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let entries = fs::read_dir(&dir)
-            .map_err(|err| format!("failed measuring workspace '{}': {err}", dir.display()))?;
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && dir != root => continue,
+            Err(err) => {
+                return Err(format!(
+                    "failed measuring workspace '{}': {err}",
+                    dir.display()
+                ));
+            }
+        };
         for entry in entries {
-            let entry = entry.map_err(|err| format!("workspace read error: {err}"))?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(format!("workspace read error: {err}")),
+            };
             let Some(meta) = workspace_entry_metadata(&entry.path())? else {
                 continue;
             };
@@ -1989,6 +2017,48 @@ mod public_scm_target_tests {
         );
 
         assert!(target.auth.is_none());
+    }
+
+    #[test]
+    fn explicit_proxy_sets_lowercase_http_proxy_and_clears_inherited_vars() {
+        use std::collections::HashMap;
+        use std::ffi::OsStr;
+
+        let mut cmd = super::Command::new("git");
+        let cfg = crate::net::ProxyConfig {
+            https_proxy: Some("http://secure-proxy.corp.local:3128".to_string()),
+            http_proxy: Some("http://proxy.corp.local:3128".to_string()),
+            no_proxy: Some(".internal,10.0.0.0/8".to_string()),
+        };
+        super::apply_proxy_env_to_git(&mut cmd, &crate::net::ProxyMode::Explicit(cfg));
+
+        let envs: HashMap<&OsStr, Option<&OsStr>> = cmd.as_std().get_envs().collect();
+        assert_eq!(
+            envs.get(OsStr::new("http_proxy")),
+            Some(&Some(OsStr::new("http://proxy.corp.local:3128")))
+        );
+        assert_eq!(
+            envs.get(OsStr::new("https_proxy")),
+            Some(&Some(OsStr::new("http://secure-proxy.corp.local:3128")))
+        );
+        assert_eq!(
+            envs.get(OsStr::new("no_proxy")),
+            Some(&Some(OsStr::new(".internal,10.0.0.0/8")))
+        );
+        assert_eq!(envs.get(OsStr::new("all_proxy")), Some(&None));
+        #[cfg(unix)]
+        {
+            assert_eq!(envs.get(OsStr::new("HTTP_PROXY")), Some(&None));
+            assert_eq!(
+                envs.get(OsStr::new("HTTPS_PROXY")),
+                Some(&Some(OsStr::new("http://secure-proxy.corp.local:3128")))
+            );
+            assert_eq!(
+                envs.get(OsStr::new("NO_PROXY")),
+                Some(&Some(OsStr::new(".internal,10.0.0.0/8")))
+            );
+            assert_eq!(envs.get(OsStr::new("ALL_PROXY")), Some(&None));
+        }
     }
 
     #[tokio::test]

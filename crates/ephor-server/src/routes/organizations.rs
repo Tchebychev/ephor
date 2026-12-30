@@ -553,8 +553,9 @@ pub async fn upsert_org_member(
         return Err(ApiError::not_found("user not found"));
     };
 
+    let mut tx = state.pool.begin().await?;
     if payload.role != RbacRole::Admin {
-        ensure_not_last_org_admin(&state.pool, org.id, target_user_id).await?;
+        ensure_not_last_org_admin_tx(&mut tx, org.id, target_user_id).await?;
     }
 
     let created_at: DateTime<Utc> = sqlx::query_scalar(
@@ -567,8 +568,10 @@ pub async fn upsert_org_member(
     .bind(org.id)
     .bind(target_user_id)
     .bind(payload.role.as_str())
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await?;
+
+    tx.commit().await?;
 
     let target_id = target_user_id.to_string();
     let _ = audit::record_event(
@@ -622,7 +625,8 @@ pub async fn remove_org_member(
     let org = db::find_organization(&state.pool, &org_ref).await?;
     require_org_role(&state.pool, session.user.id, org.id, RbacRole::Admin).await?;
 
-    ensure_not_last_org_admin(&state.pool, org.id, target_user_id).await?;
+    let mut tx = state.pool.begin().await?;
+    ensure_not_last_org_admin_tx(&mut tx, org.id, target_user_id).await?;
 
     let result = sqlx::query(
         "DELETE FROM organization_members
@@ -630,12 +634,15 @@ pub async fn remove_org_member(
     )
     .bind(org.id)
     .bind(target_user_id)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?;
 
     if result.rows_affected() == 0 {
+        tx.rollback().await?;
         return Err(ApiError::not_found("organization membership not found"));
     }
+
+    tx.commit().await?;
 
     let target_id = target_user_id.to_string();
     let _ = audit::record_event(
@@ -655,33 +662,27 @@ pub async fn remove_org_member(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn ensure_not_last_org_admin(
-    pool: &sqlx::PgPool,
+async fn ensure_not_last_org_admin_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     organization_id: Uuid,
     target_user_id: Uuid,
 ) -> ApiResult<()> {
-    let current_role: Option<String> = sqlx::query_scalar(
-        "SELECT role FROM organization_members
-         WHERE organization_id = $1 AND user_id = $2",
+    // Lock all current Admin rows for this organization so concurrent demotions/removals
+    // cannot both observe `admin_count == 2` and leave the organization with zero Admins.
+    let admin_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM organization_members
+         WHERE organization_id = $1 AND role = 'admin'
+         ORDER BY user_id ASC
+         FOR UPDATE",
     )
     .bind(organization_id)
-    .bind(target_user_id)
-    .fetch_optional(pool)
+    .fetch_all(&mut **tx)
     .await?;
 
-    if current_role.as_deref() == Some("admin") {
-        let admin_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM organization_members
-             WHERE organization_id = $1 AND role = 'admin'",
-        )
-        .bind(organization_id)
-        .fetch_one(pool)
-        .await?;
-        if admin_count <= 1 {
-            return Err(ApiError::bad_request(
-                "cannot remove or demote the sole remaining organization Admin",
-            ));
-        }
+    if admin_ids.contains(&target_user_id) && admin_ids.len() <= 1 {
+        return Err(ApiError::bad_request(
+            "cannot remove or demote the sole remaining organization Admin",
+        ));
     }
     Ok(())
 }

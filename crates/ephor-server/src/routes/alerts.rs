@@ -14,7 +14,8 @@ use uuid::Uuid;
 
 use crate::auth::session::AuthenticatedSession;
 use crate::auth::token::{
-    verify_bearer_token, ApiTokenPermission, ApiTokenScope, AuthenticatedApiToken,
+    extract_bearer_token, verify_bearer_token, ApiTokenPermission, ApiTokenScope,
+    AuthenticatedApiToken,
 };
 use crate::db;
 use crate::error::{ApiError, ApiErrorBody, ApiResult};
@@ -82,11 +83,7 @@ impl FromRequestParts<AppState> for AlertReadPrincipal {
             .get(AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
         {
-            let raw_token = auth_val
-                .strip_prefix("Bearer ")
-                .or_else(|| auth_val.strip_prefix("bearer "))
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
+            let raw_token = extract_bearer_token(auth_val)
                 .ok_or_else(|| ApiError::unauthorized("invalid Authorization header scheme"))?;
             let verified = verify_bearer_token(&state.pool, raw_token).await?;
             return Ok(Self::ApiToken(verified));

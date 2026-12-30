@@ -1731,7 +1731,7 @@ pub async fn receive_github_webhook(
                 .pointer("/repository/full_name")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| !s.is_empty()),
+                .filter(|s| is_safe_github_repo_full_name(s)),
         ) {
             let _ = sqlx::query(
                 "UPDATE github_project_links
@@ -1937,10 +1937,32 @@ fn sanitize_repo_slug(repo_name: &str) -> String {
     }
 }
 
+fn is_safe_github_repo_full_name(raw: &str) -> bool {
+    crate::integrations::is_valid_scm_repo_path(raw, 256, Some(2))
+}
+
 fn normalize_string_list(items: &[String]) -> Vec<String> {
     items
         .iter()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_safe_github_repo_full_name;
+
+    #[test]
+    fn validates_github_webhook_repo_full_name() {
+        assert!(is_safe_github_repo_full_name("acme-org/payments.api"));
+        assert!(!is_safe_github_repo_full_name("/acme/repo"));
+        assert!(!is_safe_github_repo_full_name("acme/repo/"));
+        assert!(!is_safe_github_repo_full_name("acme//repo"));
+        assert!(!is_safe_github_repo_full_name("acme/../evil"));
+        assert!(!is_safe_github_repo_full_name("acme/repo?x=1"));
+        assert!(!is_safe_github_repo_full_name("user@evil.com/repo"));
+        assert!(!is_safe_github_repo_full_name("only-one-segment"));
+        assert!(!is_safe_github_repo_full_name("a/b/c"));
+    }
 }

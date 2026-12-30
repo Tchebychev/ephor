@@ -11,6 +11,7 @@ use subtle::ConstantTimeEq;
 use crate::auth::session::{
     extract_cookie_value, validate_and_touch_session, AuthenticatedSession, SESSION_COOKIE_NAME,
 };
+use crate::auth::token::extract_bearer_token;
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -123,7 +124,8 @@ pub async fn session_and_csrf_middleware(
         .headers()
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("Bearer ") || v.starts_with("bearer "));
+        .and_then(extract_bearer_token)
+        .is_some();
 
     if let Some(raw_cookie) = raw_session_cookie {
         match validate_and_touch_session(&state.pool, &raw_cookie, state.session_sliding_ttl).await
@@ -276,8 +278,11 @@ fn origin_matches_server(req: &Request, origin: &str, public_base_url: Option<&s
     }
 
     if let Some(base) = public_base_url {
-        let normalized_base = base.trim().trim_end_matches('/').to_ascii_lowercase();
-        if normalized_origin == normalized_base {
+        let normalized_base = canonical_origin(base)
+            .unwrap_or_else(|| base.trim().trim_end_matches('/').to_ascii_lowercase());
+        let comparable_origin =
+            canonical_origin(&normalized_origin).unwrap_or_else(|| normalized_origin.clone());
+        if comparable_origin == normalized_base {
             return true;
         }
     }
@@ -291,6 +296,15 @@ fn origin_matches_server(req: &Request, origin: &str, public_base_url: Option<&s
     host.is_some_and(|h| h == authority)
 }
 
+fn canonical_origin(raw: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let serialized = parsed.origin().ascii_serialization();
+    (serialized != "null").then(|| serialized.to_ascii_lowercase())
+}
+
 fn split_origin(origin: &str) -> Option<(&str, &str)> {
     let (scheme, rest) = origin.split_once("://")?;
     // An HTTP Origin must not contain a path, query, or fragment.
@@ -298,4 +312,59 @@ fn split_origin(origin: &str) -> Option<(&str, &str)> {
         return None;
     }
     Some((scheme, rest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origin_matches_server_handles_path_prefixed_public_base_url_and_default_ports() {
+        let req = Request::builder()
+            .uri("/api/v1/projects")
+            .header(HOST, "internal-pod:8080")
+            .body(axum::body::Body::empty())
+            .expect("build request");
+
+        assert!(origin_matches_server(
+            &req,
+            "https://ephor.corp.example",
+            Some("https://ephor.corp.example/ephor/")
+        ));
+        assert!(origin_matches_server(
+            &req,
+            "https://ephor.corp.example:443",
+            Some("https://ephor.corp.example:443")
+        ));
+        assert!(origin_matches_server(
+            &req,
+            "https://ephor.corp.example:443",
+            Some("https://ephor.corp.example/ephor/")
+        ));
+        assert!(origin_matches_server(
+            &req,
+            "http://ephor.corp.example:80",
+            Some("http://ephor.corp.example")
+        ));
+        assert!(!origin_matches_server(
+            &req,
+            "https://ephor.corp.example:8443",
+            Some("https://ephor.corp.example:443")
+        ));
+        assert!(!origin_matches_server(
+            &req,
+            "https://ephor.corp.example/ephor",
+            Some("https://ephor.corp.example/ephor")
+        ));
+        assert!(!origin_matches_server(
+            &req,
+            "https://evil.corp.example",
+            Some("https://ephor.corp.example/ephor/")
+        ));
+        assert!(!origin_matches_server(
+            &req,
+            "null",
+            Some("https://ephor.corp.example")
+        ));
+    }
 }
