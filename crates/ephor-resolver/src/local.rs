@@ -1,5 +1,6 @@
 //! Reading project files, never outside the repository that holds the target.
 
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use crate::documents::Document;
@@ -60,11 +61,19 @@ pub(crate) fn read(path: &Path, max_bytes: usize) -> Document {
             Document::Failed(error.kind().to_string())
         }
     };
-    match std::fs::metadata(path) {
-        Ok(metadata) if metadata.len() > max_bytes as u64 => {
-            Document::Failed("file too large".to_string())
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) => return failed(error),
+    };
+    if let Ok(metadata) = file.metadata() {
+        if metadata.len() > max_bytes as u64 {
+            return Document::Failed("file too large".to_string());
         }
-        Ok(_) => std::fs::read(path).map_or_else(failed, |bytes| Document::Found(bytes.into())),
+    }
+    let mut bytes = Vec::new();
+    match file.take(max_bytes as u64 + 1).read_to_end(&mut bytes) {
+        Ok(_) if bytes.len() > max_bytes => Document::Failed("file too large".to_string()),
+        Ok(_) => Document::Found(bytes.into()),
         Err(error) => failed(error),
     }
 }
