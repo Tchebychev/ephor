@@ -1,10 +1,13 @@
+mod common;
+
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
+use common::{login_as as login, AuthedSession as Authed};
 use ephor_server::auth::bootstrap_admin_user;
 use ephor_server::test_harness::{TestServer, TestServerOptions};
-use reqwest::header::{COOKIE, SET_COOKIE};
+use reqwest::header::COOKIE;
 use reqwest::Client;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -12,37 +15,11 @@ use uuid::Uuid;
 const ADMIN_EMAIL: &str = "org-scan-jobs-admin@ephor.local";
 const ADMIN_PASSWORD: &str = "Org-Scan-Jobs-Admin-86!";
 
-struct Authed {
-    cookie: String,
-}
-
 struct ProjectRoleFixture<'a> {
     email: &'a str,
     password: &'a str,
     display_name: &'a str,
     role: &'a str,
-}
-
-async fn login(client: &Client, base_url: &str, email: &str, password: &str) -> Authed {
-    let response = client
-        .post(format!("{base_url}/api/v1/auth/login"))
-        .json(&json!({ "email": email, "password": password }))
-        .send()
-        .await
-        .expect("login request");
-    assert_eq!(response.status(), StatusCode::OK);
-    let cookie = response
-        .headers()
-        .get_all(SET_COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .find(|value| value.starts_with("ephor_session="))
-        .expect("session cookie")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .to_string();
-    Authed { cookie }
 }
 
 async fn insert_queued_job(pool: &sqlx::PgPool, organization_id: Uuid, project_id: Uuid) {

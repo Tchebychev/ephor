@@ -4,9 +4,14 @@ import { expect, test, type Page } from "@playwright/test";
 
 import {
   createE2eProject,
+  loginViaUi,
   startE2eServer,
   type E2eServerContext,
 } from "./helpers/server-harness";
+
+// Tests in this file share one ephemeral server and the final deletion test verifies
+// confirmation flows against integrations created in earlier tests.
+test.describe.configure({ mode: "serial" });
 
 let server: E2eServerContext;
 
@@ -19,11 +24,7 @@ test.afterAll(async () => {
 });
 
 async function loginToAdmin(page: Page, tab: string) {
-  await page.goto(`${server.baseUrl}/admin/${tab}`);
-  await page.getByTestId("login-email-input").fill(server.adminEmail);
-  await page.getByTestId("login-password-input").fill(server.adminPassword);
-  await page.getByTestId("login-submit-btn").click();
-  await expect(page.getByTestId("admin-page")).toBeVisible();
+  await loginViaUi(page, server, { path: `/admin/${tab}` });
 }
 
 test(
@@ -313,7 +314,7 @@ test("GitHub configuration verifies before saving, keeps the draft on failure, a
   await expect(page.getByTestId(`gh-server-scan-badge-${savedBody.id}`)).toContainText(
     "Analyse serveur active",
   );
-  await expect(page.getByRole("button", { name: `Supprimer ${"GitHub App"}` })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Supprimer GitHub App" })).toBeVisible();
 });
 
 test("OIDC settings verify before saving, validate public JWKS and mappings, and open editors in dialogs", async ({
@@ -721,11 +722,11 @@ test("API token wizard filters 1000 projects with virtualization and scopes perm
 test("Developer can create, use, and revoke a personal token scoped to their own permissions", async ({
   page,
 }) => {
-  await page.goto(`${server.baseUrl}/admin/tokens`);
-  await page.getByTestId("login-email-input").fill(server.devEmail);
-  await page.getByTestId("login-password-input").fill(server.devPassword);
-  await page.getByTestId("login-submit-btn").click();
-  await expect(page.getByTestId("admin-page")).toBeVisible();
+  await loginViaUi(page, server, {
+    path: "/admin/tokens",
+    email: server.devEmail,
+    password: server.devPassword,
+  });
 
   await expect(page.getByTestId("admin-nav-tokens")).toBeVisible();
   await expect(page.getByTestId("admin-nav-organizations")).toHaveCount(0);

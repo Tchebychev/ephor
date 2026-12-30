@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 
 import {
   createE2eProject,
+  loginViaUi,
   startE2eServer,
   type E2eServerContext,
 } from "./helpers/server-harness";
@@ -25,11 +26,7 @@ test("projects accept freeform key/value tags and suggest organization keys", as
   await createE2eProject(server, { slug: "tag-source-2", name: "Tag Source" });
   await createE2eProject(server, { slug: "tag-target", name: "Tag Target" });
 
-  await page.goto(server.baseUrl, { waitUntil: "networkidle" });
-  await page.getByTestId("login-email-input").fill(server.adminEmail);
-  await page.getByTestId("login-password-input").fill(server.adminPassword);
-  await page.getByTestId("login-submit-btn").click();
-  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await loginViaUi(page, server);
   await page.getByTestId("admin-nav-projects").click();
 
   const editor = page.getByTestId("project-editor-modal");

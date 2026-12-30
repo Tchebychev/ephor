@@ -1,6 +1,9 @@
+mod common;
+
 use axum::http::StatusCode;
+use common::login_as;
 use ephor_server::test_harness::{TestServer, TestServerOptions};
-use reqwest::header::{COOKIE, ORIGIN, SET_COOKIE};
+use reqwest::header::{COOKIE, ORIGIN};
 use reqwest::Client;
 use serde_json::{json, Value};
 
@@ -8,33 +11,8 @@ const ADMIN_EMAIL: &str = "public-probe-admin@ephor.local";
 const ADMIN_PASSWORD: &str = "Public-Probe-Admin-86!";
 
 async fn login_admin(client: &Client, base_url: &str) -> (String, String) {
-    let login = client
-        .post(format!("{base_url}/api/v1/auth/login"))
-        .json(&json!({
-            "email": ADMIN_EMAIL,
-            "password": ADMIN_PASSWORD
-        }))
-        .send()
-        .await
-        .expect("admin login request");
-    assert_eq!(login.status(), StatusCode::OK);
-    let cookie = login
-        .headers()
-        .get_all(SET_COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .find(|value| value.starts_with("ephor_session="))
-        .expect("session cookie")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .to_string();
-    let login_body: Value = login.json().await.expect("login JSON");
-    let csrf_token = login_body["csrf_token"]
-        .as_str()
-        .expect("CSRF token")
-        .to_string();
-    (cookie, csrf_token)
+    let session = login_as(client, base_url, ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    (session.cookie, session.csrf)
 }
 
 async fn seed_fresh_probe_cache(pool: &sqlx::PgPool) {

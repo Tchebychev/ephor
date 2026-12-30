@@ -1,16 +1,18 @@
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+mod common;
 
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use common::{
+    init_git_repo as init_temp_git_repo, real_engines_enabled, run_git, synth_aws_key,
+    synth_github_pat, workspace_rules_dir,
+};
 use ephor_core::git::{read_file_at_ref, resolve_diff_scope};
 use ephor_core::scanner::ScanMode;
 use ephor_engines::sast::opengrep::{filter_findings_by_diff_scope, parse_opengrep_json};
 use ephor_engines::sca::osv::{filter_new_sca_findings, parse_osv_json};
 use serde_json::Value;
-
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const BASE_APP_JS: &str = concat!(
     "// Legacy module with an untouched finding on line 2\n",
@@ -186,79 +188,12 @@ const SYNTH_PR_OSV_JSON: &str = r#"{
   ]
 }"#;
 
-#[derive(Debug)]
-struct TempDirGuard(PathBuf);
-
-impl TempDirGuard {
-    fn new(prefix: &str) -> Self {
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let name = format!("{prefix}-{pid}-{seq}-{nonce}");
-        let path = std::env::temp_dir().join(name);
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn run_git(repo: &Path, args: &[&str]) {
-    let output = Command::new("git")
-        .current_dir(repo)
-        .args(args)
-        .output()
-        .expect("invoke git");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "git {args:?} failed: {stderr}");
-}
-
-fn init_temp_git_repo(prefix: &str) -> TempDirGuard {
-    let repo = TempDirGuard::new(prefix);
-    run_git(repo.path(), &["init"]);
-    run_git(repo.path(), &["symbolic-ref", "HEAD", "refs/heads/main"]);
-    run_git(repo.path(), &["config", "user.name", "Ephor Test"]);
-    run_git(repo.path(), &["config", "user.email", "test@ephor.local"]);
-    run_git(repo.path(), &["config", "commit.gpgsign", "false"]);
-    run_git(repo.path(), &["config", "core.autocrlf", "false"]);
-    repo
-}
-
 fn write_repo_file(repo: &Path, rel_path: &str, content: &str) {
     let full = repo.join(rel_path);
     if let Some(parent) = full.parent() {
         fs::create_dir_all(parent).expect("create parent dirs");
     }
     fs::write(full, content).expect("write repo file");
-}
-
-fn workspace_rules_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("rules")
-}
-
-fn synth_aws_key(tail: &str) -> String {
-    let prefix = "AK";
-    let head = "IA";
-    format!("{prefix}{head}{tail}")
-}
-
-fn synth_github_pat(body: &str) -> String {
-    let prefix = "gh";
-    let kind = "p_";
-    format!("{prefix}{kind}{body}")
 }
 
 fn run_ephor_scan(target: &Path, extra_args: &[&str]) -> Output {
@@ -485,7 +420,7 @@ fn assert_diff_all_pillars_report(doc: &Value, deleted_secret: &str, stdout: &st
 
 #[test]
 fn real_engines_diff_mode_enforces_pillar_semantics_end_to_end() {
-    if std::env::var("EPHOR_RUN_REAL_ENGINES").is_err() {
+    if !real_engines_enabled() {
         return;
     }
 
@@ -549,7 +484,7 @@ fn real_engines_diff_mode_enforces_pillar_semantics_end_to_end() {
 
 #[test]
 fn real_engines_staged_mode_catches_staged_only_and_ignores_unstaged() {
-    if std::env::var("EPHOR_RUN_REAL_ENGINES").is_err() {
+    if !real_engines_enabled() {
         return;
     }
 

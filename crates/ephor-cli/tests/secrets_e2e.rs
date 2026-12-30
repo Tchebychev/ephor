@@ -1,9 +1,13 @@
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+mod common;
 
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use common::{
+    init_git_repo as init_temp_git_repo, run_git, synth_aws_key, synth_github_pat,
+    workspace_rules_dir, TempDirGuard,
+};
 use ephor_core::model::{Finding, Pillar, Severity};
 use ephor_core::policy::{evaluate_exit_code, ExitCode};
 use ephor_core::reporter::Reporter;
@@ -14,35 +18,6 @@ use ephor_reporters::json::JsonReporter;
 use ephor_reporters::sarif::SarifReporter;
 use ephor_reporters::terminal::TerminalReporter;
 use serde_json::Value;
-
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-#[derive(Debug)]
-struct TempDirGuard(PathBuf);
-
-impl TempDirGuard {
-    fn new(prefix: &str) -> Self {
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir_name = format!("{prefix}-{pid}-{seq}-{nonce}");
-        let path = std::env::temp_dir().join(dir_name);
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 #[derive(Debug)]
 struct StaticSecretsScanner {
@@ -72,18 +47,6 @@ impl Scanner for StaticSecretsScanner {
     }
 }
 
-fn synth_aws_key(tail: &str) -> String {
-    let prefix = "AK";
-    let head = "IA";
-    format!("{prefix}{head}{tail}")
-}
-
-fn synth_github_pat(body: &str) -> String {
-    let prefix = "gh";
-    let kind = "p_";
-    format!("{prefix}{kind}{body}")
-}
-
 fn synth_gitlab_placeholder() -> String {
     let prefix = "gl";
     let kind = "pat-";
@@ -97,33 +60,6 @@ fn synth_pem_header() -> String {
     let mid = "GIN RSA PRIVATE ";
     let tail = "KEY-----";
     format!("{lead}{mid}{tail}")
-}
-
-fn workspace_rules_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("rules")
-}
-
-fn run_git(repo: &Path, args: &[&str]) {
-    let output = Command::new("git")
-        .current_dir(repo)
-        .args(args)
-        .output()
-        .expect("invoke git");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let ok = output.status.success();
-    assert!(ok, "git {args:?} failed: {stderr}");
-}
-
-fn init_temp_git_repo(prefix: &str) -> TempDirGuard {
-    let repo = TempDirGuard::new(prefix);
-    run_git(repo.path(), &["init"]);
-    run_git(repo.path(), &["config", "user.name", "Ephor Test"]);
-    run_git(repo.path(), &["config", "user.email", "test@ephor.local"]);
-    run_git(repo.path(), &["config", "commit.gpgsign", "false"]);
-    repo
 }
 
 fn run_ephor_secrets_scan(target: &Path, format: &str) -> std::process::Output {

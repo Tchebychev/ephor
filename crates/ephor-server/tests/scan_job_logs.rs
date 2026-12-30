@@ -1,4 +1,7 @@
+mod common;
+
 use axum::http::{header::COOKIE, StatusCode};
+use common::login_as;
 use ephor_server::scanner::logs::{append_scan_job_log, ScanJobLogLevel};
 use ephor_server::test_harness::{TestServer, TestServerOptions};
 use reqwest::Client;
@@ -9,23 +12,9 @@ use uuid::Uuid;
 const ADMIN_EMAIL: &str = "admin@scan-job-logs.test";
 
 async fn login(client: &Client, base_url: &str, password: &str) -> String {
-    let response = client
-        .post(format!("{base_url}/api/v1/auth/login"))
-        .json(&serde_json::json!({ "email": ADMIN_EMAIL, "password": password }))
-        .send()
+    login_as(client, base_url, ADMIN_EMAIL, password)
         .await
-        .expect("login request");
-    assert_eq!(response.status(), StatusCode::OK);
-    response
-        .headers()
-        .get_all("set-cookie")
-        .iter()
-        .find_map(|value| value.to_str().ok())
-        .expect("session cookie")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .to_string()
+        .cookie
 }
 
 struct ScanJobLogFixture {

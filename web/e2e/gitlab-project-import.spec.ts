@@ -1,6 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
-import { startE2eServer, type E2eServerContext } from "./helpers/server-harness";
+import { loginViaUi, startE2eServer, type E2eServerContext } from "./helpers/server-harness";
 
 let server: E2eServerContext;
 
@@ -11,14 +11,6 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   await server?.stop();
 });
-
-async function loginToGitLabAdmin(page: Page) {
-  await page.goto(`${server.baseUrl}/admin/gitlab`);
-  await page.getByTestId("login-email-input").fill(server.adminEmail);
-  await page.getByTestId("login-password-input").fill(server.adminPassword);
-  await page.getByTestId("login-submit-btn").click();
-  await expect(page.getByTestId("admin-page")).toBeVisible();
-}
 
 test("GitLab import opens one modal per connection and bulk-selects all paginated projects", async ({
   page,
@@ -142,7 +134,7 @@ test("GitLab import opens one modal per connection and bulk-selects all paginate
     });
   });
 
-  await loginToGitLabAdmin(page);
+  await loginViaUi(page, server, { path: "/admin/gitlab" });
 
   const firstSelector = page.getByTestId(`gitlab-conn-select-${firstConnectionId}`);
   const secondSelector = page.getByTestId(`gitlab-conn-select-${secondConnectionId}`);

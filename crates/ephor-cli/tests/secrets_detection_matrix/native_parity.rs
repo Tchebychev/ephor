@@ -191,7 +191,7 @@ fn native_detector_matches_gitleaks_sha256_fingerprints_across_all_curated_rules
 
 #[test]
 fn native_detector_matches_real_gitleaks_binary_fingerprints_1_to_1() {
-    if std::env::var("EPHOR_RUN_REAL_ENGINES").as_deref() != Ok("1") {
+    if !crate::real_engines_enabled() {
         return;
     }
 

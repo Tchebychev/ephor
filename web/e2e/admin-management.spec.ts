@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { startE2eServer, type E2eServerContext } from "./helpers/server-harness";
+import { loginViaUi, startE2eServer, type E2eServerContext } from "./helpers/server-harness";
 
 let server: E2eServerContext;
 
@@ -13,11 +13,7 @@ test.afterAll(async () => {
 });
 
 test("organization, team, and member administration use dedicated dialogs", async ({ page }) => {
-  await page.goto(server.baseUrl, { waitUntil: "networkidle" });
-  await page.getByTestId("login-email-input").fill(server.adminEmail);
-  await page.getByTestId("login-password-input").fill(server.adminPassword);
-  await page.getByTestId("login-submit-btn").click();
-  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await loginViaUi(page, server);
   await page.getByTestId("admin-nav-organizations").click();
 
   const organizationEndpoint = `${server.baseUrl}/api/v1/organizations`;
@@ -52,6 +48,12 @@ test("organization, team, and member administration use dedicated dialogs", asyn
       response.request().method() === "POST" &&
       response.status() === 201,
   );
+  const teamsLoaded = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/v1/organizations/modal-organization-2/teams") &&
+      response.request().method() === "GET" &&
+      response.status() === 200,
+  );
   await organizationDialog.getByTestId("create-organization-btn").click();
   const organizationResponse = await organizationCreated;
   expect(organizationResponse.request().postDataJSON()).toMatchObject({
@@ -60,6 +62,8 @@ test("organization, team, and member administration use dedicated dialogs", asyn
   });
   expect(organizationSlugAttempts).toEqual(["modal-organization", "modal-organization-2"]);
   await expect(organizationDialog).toBeHidden();
+  await expect(page.getByTestId("admin-page")).toContainText("(modal-organization-2)");
+  await teamsLoaded;
 
   await page.getByTestId("open-teams-modal").click();
   const teamsDialog = page.getByRole("dialog", { name: "Équipes" });

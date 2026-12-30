@@ -1,9 +1,9 @@
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+mod common;
 
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+use common::{real_engines_enabled, workspace_root, TempDirGuard};
 use ephor_core::model::{Finding, Pillar, Severity};
 use ephor_core::policy::{evaluate_exit_code, ExitCode};
 use ephor_core::reporter::Reporter;
@@ -14,8 +14,6 @@ use ephor_reporters::json::JsonReporter;
 use ephor_reporters::sarif::SarifReporter;
 use ephor_reporters::terminal::TerminalReporter;
 use serde_json::Value;
-
-static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 const SAMPLE_MULTI_LANG_JSON: &str = r#"{
   "results": [
@@ -122,25 +120,6 @@ impl Scanner for StaticSastScanner {
     }
 }
 
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("ephor-cli crate sits two levels below workspace root")
-        .to_path_buf()
-}
-
-fn unique_temp_dir(prefix: &str) -> PathBuf {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("{prefix}-{pid}-{nonce}-{seq}"));
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
-}
-
 fn run_ephor_from_root(args: &[&str]) -> Output {
     let bin = env!("CARGO_BIN_EXE_ephor");
     Command::new(bin)
@@ -168,12 +147,12 @@ fn make_sast_run_options(target: PathBuf) -> RunOptions {
 
 #[test]
 fn sast_scan_fails_closed_when_opengrep_missing() {
-    let empty_cache = unique_temp_dir("ephor-sast-missing");
+    let empty_cache = TempDirGuard::new("ephor-sast-missing");
     let bin = env!("CARGO_BIN_EXE_ephor");
     let output = Command::new(bin)
         .current_dir(workspace_root())
         .args(["scan", "tests/fixtures/sast/clean", "--only", "sast"])
-        .env("EPHOR_CACHE_DIR", &empty_cache)
+        .env("EPHOR_CACHE_DIR", empty_cache.path())
         .env("PATH", "")
         .output()
         .expect("run ephor scan");
@@ -183,13 +162,11 @@ fn sast_scan_fails_closed_when_opengrep_missing() {
     assert!(stdout.contains("ENGINE ERROR"));
     assert!(stdout.contains("opengrep"));
     assert!(stdout.contains("not found"));
-
-    let _ = fs::remove_dir_all(&empty_cache);
 }
 
 #[test]
 fn sast_scan_allow_partial_exits_zero_when_opengrep_missing() {
-    let empty_cache = unique_temp_dir("ephor-sast-partial");
+    let empty_cache = TempDirGuard::new("ephor-sast-partial");
     let bin = env!("CARGO_BIN_EXE_ephor");
     let output = Command::new(bin)
         .current_dir(workspace_root())
@@ -202,19 +179,16 @@ fn sast_scan_allow_partial_exits_zero_when_opengrep_missing() {
             "--format",
             "json",
         ])
-        .env("EPHOR_CACHE_DIR", &empty_cache)
+        .env("EPHOR_CACHE_DIR", empty_cache.path())
         .env("PATH", "")
         .output()
         .expect("run ephor scan --allow-partial");
 
     assert_eq!(output.status.code(), Some(0));
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let parsed = common::parse_stdout_json(&output);
     assert_eq!(parsed["summary"]["engines_failed"], 1);
     assert_eq!(parsed["outcomes"][0]["engine"], "opengrep");
     assert_eq!(parsed["outcomes"][0]["status"]["state"], "failed");
-
-    let _ = fs::remove_dir_all(&empty_cache);
 }
 
 #[test]
@@ -318,7 +292,7 @@ fn assert_sarif_covers_all_languages(sarif: &Value) {
 
 #[test]
 fn real_opengrep_scans_vulnerable_and_clean_fixtures() {
-    if std::env::var("EPHOR_RUN_REAL_ENGINES").is_err() {
+    if !real_engines_enabled() {
         return;
     }
 

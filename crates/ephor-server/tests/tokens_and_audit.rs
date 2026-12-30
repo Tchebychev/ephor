@@ -1,15 +1,18 @@
+mod common;
+
 use std::time::Duration;
 
 use axum::middleware::from_fn_with_state;
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::Utc;
+use common::login_as;
 use ephor_server::auth::token::{verify_bearer_token, BearerApiToken};
 use ephor_server::config::ServerConfig;
 use ephor_server::middleware::session_and_csrf_middleware;
 use ephor_server::state::AppState;
 use ephor_server::test_harness::{TestServer, TestServerOptions};
-use reqwest::header::{AUTHORIZATION, CONTENT_DISPOSITION, COOKIE, ORIGIN, SET_COOKIE};
+use reqwest::header::{AUTHORIZATION, CONTENT_DISPOSITION, COOKIE, ORIGIN};
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
@@ -17,35 +20,6 @@ use uuid::Uuid;
 
 const ADMIN_EMAIL: &str = "admin@ephor.local";
 const ADMIN_PASS: &str = "Admin-Pass-Audit-42!";
-
-struct AuthedSession {
-    cookie: String,
-    csrf: String,
-}
-
-async fn login_as(client: &Client, base_url: &str, email: &str, password: &str) -> AuthedSession {
-    let resp = client
-        .post(format!("{base_url}/api/v1/auth/login"))
-        .json(&json!({ "email": email, "password": password }))
-        .send()
-        .await
-        .expect("login request");
-    assert_eq!(resp.status(), StatusCode::OK);
-    let cookie = resp
-        .headers()
-        .get_all(SET_COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .find(|v| v.starts_with("ephor_session="))
-        .expect("Set-Cookie")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .to_string();
-    let body: Value = resp.json().await.expect("login json");
-    let csrf = body["csrf_token"].as_str().expect("csrf").to_string();
-    AuthedSession { cookie, csrf }
-}
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
@@ -306,8 +280,8 @@ async fn api_tokens_one_time_display_sha256_storage_scope_rbac_expiry_revocation
     assert_eq!(ingest_resp.status(), StatusCode::OK);
     bearer_task.abort();
 
-    // Expiring token: expires_at in 1 second -> valid now, rejected (401) after expiry.
-    let exp_at = Utc::now() + chrono::Duration::seconds(1);
+    // Expiring token: valid before expires_at, rejected (401) once expires_at passes.
+    let exp_at = Utc::now() + chrono::Duration::seconds(60);
     let exp_resp = client
         .post(format!("{base}/api/v1/organizations/default/tokens"))
         .header(COOKIE, &admin.cookie)
@@ -321,12 +295,28 @@ async fn api_tokens_one_time_display_sha256_storage_scope_rbac_expiry_revocation
         .await
         .expect("create expiring token");
     assert_eq!(exp_resp.status(), StatusCode::CREATED);
-    let raw_exp_token = exp_resp.json::<Value>().await.expect("json")["raw_token"]
+    let exp_body: Value = exp_resp.json().await.expect("expiring token json");
+    let raw_exp_token = exp_body["raw_token"].as_str().expect("raw").to_string();
+    let exp_token_id: Uuid = exp_body["token"]["id"]
         .as_str()
-        .expect("raw")
-        .to_string();
+        .expect("expiring token id")
+        .parse()
+        .expect("valid uuid");
 
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let valid_before_expiry = client
+        .get(format!("{base}/api/v1/tokens/self"))
+        .header(AUTHORIZATION, format!("Bearer {raw_exp_token}"))
+        .send()
+        .await
+        .expect("pre-expiry check");
+    assert_eq!(valid_before_expiry.status(), StatusCode::OK);
+
+    sqlx::query("UPDATE api_tokens SET expires_at = now() - INTERVAL '1 second' WHERE id = $1")
+        .bind(exp_token_id)
+        .execute(server.pool())
+        .await
+        .expect("backdate token expiration");
+
     let expired_check = client
         .get(format!("{base}/api/v1/tokens/self"))
         .header(AUTHORIZATION, format!("Bearer {raw_exp_token}"))

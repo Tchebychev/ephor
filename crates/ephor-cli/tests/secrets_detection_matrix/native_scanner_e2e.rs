@@ -303,7 +303,7 @@ fn native_cli_baseline_and_self_scan_of_crates_succeed() {
 
 #[test]
 fn native_cli_matches_real_gitleaks_cli_across_working_tree_and_git_history() {
-    if std::env::var("EPHOR_RUN_REAL_ENGINES").as_deref() != Ok("1") {
+    if !crate::real_engines_enabled() {
         return;
     }
 

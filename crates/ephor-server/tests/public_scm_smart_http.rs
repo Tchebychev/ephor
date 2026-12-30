@@ -1,3 +1,5 @@
+mod common;
+
 use std::sync::{Arc, Mutex};
 
 use axum::body::{to_bytes, Body};
@@ -5,8 +7,9 @@ use axum::extract::State;
 use axum::http::{HeaderValue, Method, Request, Response, StatusCode};
 use axum::routing::any;
 use axum::Router;
+use common::{git_advertisement_response as git_response, loopback_test_ssrf_policy, pkt_line};
 use ephor_server::integrations::git_smart_http::{GitSmartHttpClient, GitSmartHttpError};
-use ephor_server::net::{OutboundHttpClient, OutboundHttpConfig, ProxyMode, SsrfPolicy};
+use ephor_server::net::{OutboundHttpClient, OutboundHttpConfig, ProxyMode};
 use tokio::net::TcpListener;
 
 type RecordedRequest = (Method, String, Vec<u8>);
@@ -130,21 +133,6 @@ const OID_B: &str = "2222222222222222222222222222222222222222";
 const OID_C: &str = "3333333333333333333333333333333333333333";
 const OID_D: &str = "4444444444444444444444444444444444444444";
 
-fn pkt_line(payload: &str) -> Vec<u8> {
-    let mut packet = format!("{:04x}", payload.len() + 4).into_bytes();
-    packet.extend_from_slice(payload.as_bytes());
-    packet
-}
-
-fn git_response(body: Vec<u8>) -> Response<Body> {
-    let mut response = Response::new(Body::from(body));
-    response.headers_mut().insert(
-        "content-type",
-        HeaderValue::from_static("application/x-git-upload-pack-advertisement"),
-    );
-    response
-}
-
 async fn start_mock(mode: MockMode) -> (String, RequestLog, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -162,13 +150,9 @@ async fn start_mock(mode: MockMode) -> (String, RequestLog, tokio::task::JoinHan
 }
 
 fn test_client() -> GitSmartHttpClient {
-    let policy = SsrfPolicy::new()
-        .allow_http(true)
-        .allow_loopback_for_tests()
-        .allow_cidr("127.0.0.1/32")
-        .unwrap();
     let http = OutboundHttpClient::new(
-        OutboundHttpConfig::with_ssrf_policy(policy).with_proxy(ProxyMode::Disabled),
+        OutboundHttpConfig::with_ssrf_policy(loopback_test_ssrf_policy())
+            .with_proxy(ProxyMode::Disabled),
     )
     .unwrap();
     GitSmartHttpClient::new(http)

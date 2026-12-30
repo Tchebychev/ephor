@@ -7,6 +7,8 @@ mod cases_false_positives;
 mod cases_messaging_saas;
 mod cases_payments_ai;
 mod cases_vcs_cicd;
+#[path = "../common/mod.rs"]
+mod common;
 mod native_parity;
 mod native_scanner_e2e;
 mod native_validators_decoders;
@@ -15,11 +17,13 @@ mod toml_contract;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
+pub(crate) use common::{
+    init_git_repo as init_temp_git_repo, real_engines_enabled, run_git, workspace_root,
+    workspace_rules_dir, TempDirGuard,
+};
 use ephor_core::model::{Finding, Pillar, Severity};
 use ephor_core::policy::{evaluate_exit_code, ExitCode};
 use ephor_core::reporter::Reporter;
@@ -32,35 +36,6 @@ use ephor_reporters::terminal::TerminalReporter;
 use serde_json::Value;
 
 use toml_contract::{assert_curated_gitleaks_toml_contract, REQUIRED_RULE_IDS};
-
-static MATRIX_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-#[derive(Debug)]
-pub(crate) struct TempDirGuard(PathBuf);
-
-impl TempDirGuard {
-    pub(crate) fn new(prefix: &str) -> Self {
-        let seq = MATRIX_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir_name = format!("{prefix}-{pid}-{seq}-{nonce}");
-        let path = std::env::temp_dir().join(dir_name);
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self(path)
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 #[derive(Debug)]
 pub(crate) struct StaticSecretsScanner {
@@ -126,16 +101,6 @@ pub fn join(parts: &[&str]) -> String {
     parts.concat()
 }
 
-pub(crate) fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-}
-
-pub(crate) fn workspace_rules_dir() -> PathBuf {
-    workspace_root().join("rules")
-}
-
 pub fn write_relative_file(root: &Path, rel: &str, content: &str) {
     let full = root.join(rel);
     if let Some(parent) = full.parent() {
@@ -157,26 +122,6 @@ pub(crate) fn copy_source_tree(source: &Path, destination: &Path) {
             fs::copy(&source_path, &destination_path).expect("copy source file");
         }
     }
-}
-
-pub(crate) fn run_git(repo: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .current_dir(repo)
-        .args(args)
-        .output()
-        .expect("invoke git");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "git {args:?} failed: {stderr}");
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
-}
-
-pub(crate) fn init_temp_git_repo(prefix: &str) -> TempDirGuard {
-    let repo = TempDirGuard::new(prefix);
-    run_git(repo.path(), &["init"]);
-    run_git(repo.path(), &["config", "user.name", "Ephor Matrix"]);
-    run_git(repo.path(), &["config", "user.email", "matrix@ephor.local"]);
-    run_git(repo.path(), &["config", "commit.gpgsign", "false"]);
-    repo
 }
 
 pub(crate) fn run_ephor_secrets_scan(target: &Path, format: &str, extra_args: &[&str]) -> Output {
@@ -381,7 +326,7 @@ fn offline_pipeline_redacts_deduplicates_and_serializes_all_curated_rule_familie
 
 #[test]
 fn real_gitleaks_detects_all_curated_rules_and_variants_with_zero_leaks() {
-    if std::env::var("EPHOR_RUN_REAL_ENGINES").as_deref() != Ok("1") {
+    if !real_engines_enabled() {
         return;
     }
 
@@ -455,7 +400,7 @@ fn real_gitleaks_detects_all_curated_rules_and_variants_with_zero_leaks() {
 
 #[test]
 fn real_gitleaks_suppresses_allowlists_stopwords_and_near_misses() {
-    if std::env::var("EPHOR_RUN_REAL_ENGINES").as_deref() != Ok("1") {
+    if !real_engines_enabled() {
         return;
     }
 
@@ -486,7 +431,7 @@ fn real_gitleaks_suppresses_allowlists_stopwords_and_near_misses() {
 
 #[test]
 fn real_gitleaks_multi_leak_same_line_and_file_produce_distinct_fingerprints() {
-    if std::env::var("EPHOR_RUN_REAL_ENGINES").as_deref() != Ok("1") {
+    if !real_engines_enabled() {
         return;
     }
 
@@ -525,7 +470,7 @@ fn real_gitleaks_multi_leak_same_line_and_file_produce_distinct_fingerprints() {
 
 #[test]
 fn real_gitleaks_multi_commit_history_rename_delete_and_staged_mode() {
-    if std::env::var("EPHOR_RUN_REAL_ENGINES").as_deref() != Ok("1") {
+    if !real_engines_enabled() {
         return;
     }
 
@@ -596,7 +541,7 @@ fn real_gitleaks_multi_commit_history_rename_delete_and_staged_mode() {
 
 #[test]
 fn real_gitleaks_self_scans_workspace_crates_with_zero_false_positives() {
-    if std::env::var("EPHOR_RUN_REAL_ENGINES").as_deref() != Ok("1") {
+    if !real_engines_enabled() {
         return;
     }
 

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { startE2eServer, type E2eServerContext } from "./helpers/server-harness";
+import { loginViaUi, startE2eServer, type E2eServerContext } from "./helpers/server-harness";
 
 let server: E2eServerContext;
 
@@ -15,11 +15,7 @@ test.afterAll(async () => {
 test("admin creation actions share their section headers and technical taglines are omitted", async ({
   page,
 }) => {
-  await page.goto(`${server.baseUrl}/admin/tokens`);
-  await page.getByTestId("login-email-input").fill(server.adminEmail);
-  await page.getByTestId("login-password-input").fill(server.adminPassword);
-  await page.getByTestId("login-submit-btn").click();
-  await expect(page.getByTestId("admin-page")).toBeVisible();
+  await loginViaUi(page, server, { path: "/admin/tokens" });
 
   const tokensCard = page.getByTestId("tokens-table-card");
   await expect(tokensCard.getByTestId("open-token-create-modal")).toBeVisible();
