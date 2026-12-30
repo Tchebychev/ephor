@@ -13,12 +13,13 @@ use crate::db;
 use crate::error::{ApiError, ApiErrorBody, ApiResult};
 use crate::git_refs::{GitRefKind, GitReference};
 use crate::middleware::SessionUser;
-use crate::rbac::{require_any_org_or_project_role, require_project_role, RbacRole};
+use crate::rbac::{require_org_role, require_project_role, RbacRole};
 use crate::routes::projects::find_project;
 use crate::scanner::{
     cancel_scan_job as cancel_scan_job_db, create_or_deduplicate_scan_job, find_scan_job,
     list_organization_active_scan_jobs, list_project_scan_jobs, normalize_requested_pillars,
-    OrganizationScanJobRow, ScanJobResponse, ScanJobTrigger,
+    scanner_worker_pool_status, OrganizationScanJobRow, ScanJobResponse, ScanJobTrigger,
+    ScannerWorkerPoolStatus,
 };
 use crate::state::AppState;
 
@@ -59,6 +60,7 @@ pub struct OrganizationActiveScanJobResponse {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct OrganizationActiveScanJobsResponse {
     pub items: Vec<OrganizationActiveScanJobResponse>,
+    pub scanner_worker_pool: ScannerWorkerPoolStatus,
     pub limit: i64,
     pub offset: i64,
     pub has_more: bool,
@@ -204,7 +206,7 @@ pub async fn list_scan_jobs(
     Ok(Json(out))
 }
 
-/// Lists queued and running organization `ScanJobs` (`SecurityLead+`) visible through project RBAC.
+/// Lists queued and running organization `ScanJobs` for an `Admin`.
 #[utoipa::path(
     get,
     path = "/api/v1/organizations/{org}/scan-jobs",
@@ -214,8 +216,8 @@ pub async fn list_scan_jobs(
         ListScanJobsQuery,
     ),
     responses(
-        (status = 200, description = "Active organization ScanJobs the caller may view", body = OrganizationActiveScanJobsResponse),
-        (status = 403, description = "Requires SecurityLead+ role in the organization or on a project", body = ApiErrorBody),
+        (status = 200, description = "Active organization ScanJobs and instance-wide scanner capacity", body = OrganizationActiveScanJobsResponse),
+        (status = 403, description = "Requires Admin role in the organization", body = ApiErrorBody),
         (status = 404, description = "Organization not found", body = ApiErrorBody),
     )
 )]
@@ -226,14 +228,14 @@ pub async fn list_organization_scan_jobs(
     Query(query): Query<ListScanJobsQuery>,
 ) -> ApiResult<Json<OrganizationActiveScanJobsResponse>> {
     let org = db::find_organization(&state.pool, &org_ref).await?;
-    require_any_org_or_project_role(&state.pool, session.user.id, org.id, RbacRole::SecurityLead)
-        .await?;
+    require_org_role(&state.pool, session.user.id, org.id, RbacRole::Admin).await?;
 
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let offset = query.offset.unwrap_or(0).max(0);
     let (rows, has_more) =
         list_organization_active_scan_jobs(&state.pool, org.id, session.user.id, limit, offset)
             .await?;
+    let scanner_worker_pool = scanner_worker_pool_status(&state.pool).await?;
     let items = rows
         .into_iter()
         .map(
@@ -253,6 +255,7 @@ pub async fn list_organization_scan_jobs(
 
     Ok(Json(OrganizationActiveScanJobsResponse {
         items,
+        scanner_worker_pool,
         limit,
         offset,
         has_more,

@@ -6,7 +6,6 @@ import type { AlertBucketFilter, AuthMeResponse } from "./types/domain";
 import type { AppView, ProjectRiskSummary } from "./components/LeftRail";
 import { AdminPage } from "./pages/AdminPage";
 import { LoginPage } from "./pages/LoginPage";
-import { OrganizationScanJobsPage } from "./pages/OrganizationScanJobsPage";
 import { ProjectsOverviewPage } from "./pages/ProjectsOverviewPage";
 import { WorkbenchPage } from "./pages/WorkbenchPage";
 import type { ProjectView } from "./pages/WorkbenchPage";
@@ -14,7 +13,7 @@ import type { ProjectView } from "./pages/WorkbenchPage";
 function parseInitialView(): AppView {
   const path = window.location.pathname;
   if (path === "/scan-jobs") {
-    return { kind: "organization-scan-jobs" };
+    return { kind: "admin", tabId: "scan-jobs" };
   }
   if (path === "/projects") {
     return { kind: "projects" };
@@ -79,9 +78,7 @@ function syncPathForView(view: AppView, search = "") {
       ? `/admin/${view.tabId}`
       : view.kind === "projects"
         ? "/projects"
-        : view.kind === "organization-scan-jobs"
-          ? `/scan-jobs${search}`
-          : `/${search}`;
+        : `/${search}`;
   const current = `${window.location.pathname}${window.location.search}`;
   if (current !== target) {
     window.history.pushState(null, "", target);
@@ -206,11 +203,7 @@ export function App() {
       );
     } else {
       setProjectView("alerts");
-      const search =
-        view.kind === "organization-scan-jobs" && selectedOrg
-          ? `?org=${encodeURIComponent(selectedOrg.slug)}`
-          : "";
-      syncPathForView(view, search);
+      syncPathForView(view);
     }
   }
 
@@ -220,9 +213,6 @@ export function App() {
     setGitRef(null);
     setSelectedAlertId(null);
     setDeepLinkAlertId(null);
-    if (activeView.kind === "organization-scan-jobs") {
-      syncPathForView(activeView, `?org=${encodeURIComponent(slug)}`);
-    }
   }
 
   function handleSelectProject(slug: string | null) {
@@ -379,27 +369,6 @@ export function App() {
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
         onLogout={() => void handleLogout()}
-      />
-    );
-  }
-
-  if (activeView.kind === "organization-scan-jobs") {
-    return (
-      <OrganizationScanJobsPage
-        me={me}
-        organizations={organizations}
-        selectedOrg={selectedOrg}
-        onSelectOrg={handleSelectOrg}
-        projects={projects}
-        projectRisks={projectRisks}
-        selectedProject={selectedProject}
-        onSelectProject={handleSelectProject}
-        activeView={activeView}
-        onNavigate={handleNavigate}
-        theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-        onLogout={() => void handleLogout()}
-        onOpenProject={handleOpenProject}
       />
     );
   }
