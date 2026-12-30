@@ -1118,7 +1118,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Lists queued and running organization `ScanJobs` (`SecurityLead+`) visible through project RBAC. */
+        /** Lists queued and running organization `ScanJobs` for an `Admin`. */
         get: operations["list_organization_scan_jobs"];
         put?: never;
         post?: never;
@@ -3265,6 +3265,7 @@ export interface components {
             limit: number;
             /** Format: int64 */
             offset: number;
+            scanner_worker_pool: components["schemas"]["ScannerWorkerPoolStatus"];
         };
         /** @description Organization member entry returned by `GET /api/v1/organizations/{org}/members`. */
         OrganizationMemberResponse: {
@@ -4051,6 +4052,23 @@ export interface components {
              * @description Number of scanned references across all pages.
              */
             total: number;
+        };
+        ScannerWorkerPoolStatus: {
+            /**
+             * Format: int64
+             * @description Concurrent `ScanJob` slots currently leased by live scanner workers.
+             */
+            active_slots: number;
+            /**
+             * Format: int64
+             * @description Total concurrent `ScanJob` slots across live scanner workers in the instance.
+             */
+            total_slots: number;
+            /**
+             * Format: int64
+             * @description Live scanner capacity not currently assigned a `ScanJob`.
+             */
+            waiting_slots: number;
         };
         /** @description One condition evaluated against open, untriaged alerts in the current scan scope. */
         SecurityGateCondition: {
@@ -9053,7 +9071,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Active organization ScanJobs the caller may view */
+            /** @description Active organization ScanJobs and instance-wide scanner capacity */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -9062,7 +9080,7 @@ export interface operations {
                     "application/json": components["schemas"]["OrganizationActiveScanJobsResponse"];
                 };
             };
-            /** @description Requires SecurityLead+ role in the organization or on a project */
+            /** @description Requires Admin role in the organization */
             403: {
                 headers: {
                     [name: string]: unknown;

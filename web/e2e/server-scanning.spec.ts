@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 
 import { startE2eServer, type E2eServerContext } from "./helpers/server-harness";
 
@@ -501,13 +501,20 @@ test("Server scanning UI: post-import checkbox, manual ScanJob trigger/cancel, c
   await page.unroute(scanJobsListRoute);
 });
 
-test("Admin sees active ScanJobs across the selected organization", async ({ page }) => {
+test("Admin sees scanner capacity and active ScanJobs in Administration", async ({
+  page,
+}) => {
   const jobsUrl = `/api/v1/organizations/${encodeURIComponent(server.orgSlug)}/scan-jobs`;
   await page.route(`**${jobsUrl}?*`, (route) =>
     route.fulfill({
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
+        scanner_worker_pool: {
+          active_slots: 1,
+          waiting_slots: 1,
+          total_slots: 2,
+        },
         items: [
           {
             job: {
@@ -544,10 +551,19 @@ test("Admin sees active ScanJobs across the selected organization", async ({ pag
 
   await login(page, "/", server.adminEmail, server.adminPassword);
   await expect(page.getByTestId("command-center-workbench")).toBeVisible();
-  await expect(page.getByTestId("scope-org-scan-jobs-btn")).toBeVisible();
-  await page.getByTestId("scope-org-scan-jobs-btn").click();
+  await expect(page.getByTestId("scope-org-scan-jobs-btn")).toHaveCount(0);
+  const scanJobsTab = page.getByTestId("admin-nav-scan-jobs");
+  await expect(scanJobsTab).toBeVisible();
+  await scanJobsTab.click();
 
-  await expect(page.getByTestId("organization-scan-jobs-page")).toBeVisible();
+  await expect(page.getByTestId("scanner-operations-tab")).toBeVisible();
+  await expect(page.getByTestId("scanner-active-worker-slots")).toHaveText("1");
+  await expect(page.getByTestId("scanner-waiting-worker-slots")).toHaveText("1");
+  await expect(page.getByTestId("scanner-total-worker-slots")).toHaveText("2");
+  await expect(page.getByText("Slots actifs", { exact: true })).toBeVisible();
+  await expect(page.getByText("Slots en attente", { exact: true })).toBeVisible();
+  await expect(page.getByText("Slots totaux", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("scanner-worker-scanner-worker-1")).toHaveCount(0);
   await expect(page.getByTestId(`org-scan-job-${server.projectSlug}`)).toContainText(
     "Payments API",
   );
@@ -560,17 +576,68 @@ test("Organization ScanJobs empty state uses compact typography", async ({ page 
     route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ items: [], limit: 100, offset: 0, has_more: false }),
+      body: JSON.stringify({
+        scanner_worker_pool: {
+          active_slots: 0,
+          waiting_slots: 2,
+          total_slots: 2,
+        },
+        items: [],
+        limit: 100,
+        offset: 0,
+        has_more: false,
+      }),
     }),
   );
 
   await login(page, "/", server.adminEmail, server.adminPassword);
   await expect(page.getByTestId("command-center-workbench")).toBeVisible();
-  await page.getByTestId("scope-org-scan-jobs-btn").click();
+  await page.getByTestId("admin-nav-scan-jobs").click();
 
   const emptyState = page.getByText("Aucune analyse serveur en attente ou en cours.", {
     exact: true,
   });
   await expect(emptyState).toBeVisible();
+  await expect(page.getByTestId("scanner-active-worker-slots")).toHaveText("0");
+  await expect(page.getByTestId("scanner-waiting-worker-slots")).toHaveText("2");
+  await expect(page.getByTestId("scanner-total-worker-slots")).toHaveText("2");
   expect(await emptyState.evaluate((element) => getComputedStyle(element).fontSize)).toBe("12px");
+});
+
+test("Project Admin without Organization Admin role cannot see ScanJobs", async ({ page }) => {
+  const projectAdminRole = async (route: Route) => {
+    const response = await route.fetch();
+    if (!response.ok()) {
+      await route.fulfill({ response });
+      return;
+    }
+    const body = (await response.json()) as {
+      organization_roles: Array<{
+        organization_id: string;
+        organization_slug: string;
+        role: string;
+      }>;
+      project_roles: unknown[];
+    };
+    body.organization_roles = body.organization_roles.map((grant) => ({
+      ...grant,
+      role: "security_lead",
+    }));
+    body.project_roles = [
+      {
+        organization_slug: server.orgSlug,
+        project_id: "00000000-0000-0000-0000-000000000001",
+        project_slug: server.projectSlug,
+        role: "admin",
+      },
+    ];
+    await route.fulfill({ response, body: JSON.stringify(body) });
+  };
+  await page.route("**/api/v1/auth/login", projectAdminRole);
+  await page.route("**/api/v1/auth/me", projectAdminRole);
+
+  await login(page, "/admin/scan-jobs", server.adminEmail, server.adminPassword);
+  await expect(page.getByTestId("admin-page")).toBeVisible();
+  await expect(page.getByTestId("admin-nav-scan-jobs")).toHaveCount(0);
+  await expect(page.getByTestId("scanner-operations-tab")).toHaveCount(0);
 });

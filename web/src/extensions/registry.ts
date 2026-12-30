@@ -3,6 +3,7 @@ import type { LucideIcon } from "lucide-react";
 import {
   Building2,
   CalendarClock,
+  Activity,
   FolderKanban,
   GitBranch,
   KeyRound,
@@ -13,7 +14,15 @@ import {
   Webhook,
 } from "lucide-react";
 
-import type { AuthMeResponse, AuthModeStatus, Organization, RbacRole } from "../types/domain";
+import {
+  effectiveOrgRole,
+  highestRoleInOrg,
+  roleSatisfies,
+  type AuthMeResponse,
+  type AuthModeStatus,
+  type Organization,
+  type RbacRole,
+} from "../types/domain";
 import { OrganizationsTeamsTab } from "../components/admin/OrganizationsTeamsTab";
 import { ProjectsTab } from "../components/admin/ProjectsTab";
 import { ApiTokensTab } from "../components/admin/ApiTokensTab";
@@ -28,6 +37,7 @@ import { OidcLoginButtons } from "../components/auth/OidcLoginButtons";
 import { RegistriesTab } from "../components/admin/RegistriesTab";
 import { WebhooksTab } from "../components/admin/WebhooksTab";
 import { OrganizationScanSchedulesTab } from "../components/admin/OrganizationScanSchedulesTab";
+import { ScannerOperationsTab } from "../components/admin/ScannerOperationsTab";
 
 /**
  * Props injected into every Admin tab module registered in `ADMIN_TABS`.
@@ -175,6 +185,15 @@ export const ADMIN_TABS: AdminTabDefinition[] = [
     component: OrganizationScanSchedulesTab,
   },
   {
+    id: "scan-jobs",
+    category: "governance",
+    label: "Analyses serveur",
+    shortLabel: "Analyses",
+    icon: Activity,
+    minRole: "admin",
+    component: ScannerOperationsTab,
+  },
+  {
     id: "webhooks",
     category: "governance",
     label: "Webhooks & DLQ",
@@ -193,6 +212,16 @@ export const ADMIN_TABS: AdminTabDefinition[] = [
     component: AuditLogTab,
   },
 ];
+
+export function getVisibleAdminTabs(me: AuthMeResponse, organization: Organization) {
+  const userRole = highestRoleInOrg(me, organization);
+  const organizationRole = effectiveOrgRole(me, organization.id);
+  return ADMIN_TABS.filter((tab) =>
+    tab.id === "scan-jobs"
+      ? organizationRole === "admin"
+      : roleSatisfies(userRole, tab.minRole),
+  );
+}
 
 export const AUTH_PROVIDER_EXTENSIONS: AuthProviderExtension[] = [
   {

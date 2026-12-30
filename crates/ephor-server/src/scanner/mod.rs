@@ -34,7 +34,7 @@ use crate::config::{
     DEFAULT_SCANNER_MAX_WORKSPACE_BYTES, DEFAULT_SCANNER_TIMEOUT_SECS,
 };
 use crate::crypto::KeyRing;
-use crate::error::{ApiError, ApiResult};
+use crate::error::{ApiError, ApiResult, ServerError, ServerResult};
 use crate::git_refs::{GitRefKind, GitReference};
 use crate::integrations::github::GitHubRuntime;
 use crate::net::OutboundHttpConfig;
@@ -748,6 +748,110 @@ pub struct OrganizationScanJobRow {
     pub job: ScanJobRow,
     pub project_slug: String,
     pub project_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ScannerWorkerPoolStatus {
+    /// Concurrent `ScanJob` slots currently leased by live scanner workers.
+    pub active_slots: i64,
+    /// Live scanner capacity not currently assigned a `ScanJob`.
+    pub waiting_slots: i64,
+    /// Total concurrent `ScanJob` slots across live scanner workers in the instance.
+    pub total_slots: i64,
+}
+
+/// Registers or renews one scanner process and its concurrent `ScanJob` capacity.
+pub async fn heartbeat_scanner_worker(
+    pool: &PgPool,
+    worker_id: &str,
+    concurrency: usize,
+    lease_timeout_secs: i64,
+) -> ServerResult<()> {
+    if worker_id.trim().is_empty() {
+        return Err(ServerError::Config(
+            "scanner worker ID must not be empty".to_string(),
+        ));
+    }
+    let concurrency = i32::try_from(concurrency).map_err(|_| {
+        ServerError::Config("scanner worker concurrency exceeds the supported range".to_string())
+    })?;
+    if concurrency < 1 {
+        return Err(ServerError::Config(
+            "scanner worker concurrency must be greater than zero".to_string(),
+        ));
+    }
+    if lease_timeout_secs <= 0 {
+        return Err(ServerError::Config(
+            "scanner worker lease timeout must be greater than zero".to_string(),
+        ));
+    }
+
+    sqlx::query("DELETE FROM scanner_workers WHERE lease_expires_at <= now()")
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO scanner_workers (
+            worker_id, concurrency, lease_timeout_secs, heartbeat_at, lease_expires_at
+         )
+         VALUES (
+            $1, $2, $3, now(), now() + ($3 * INTERVAL '1 second')
+         )
+         ON CONFLICT (worker_id) DO UPDATE
+         SET concurrency = EXCLUDED.concurrency,
+             lease_timeout_secs = EXCLUDED.lease_timeout_secs,
+             heartbeat_at = now(),
+             lease_expires_at = now() + ($3 * INTERVAL '1 second')",
+    )
+    .bind(worker_id)
+    .bind(concurrency)
+    .bind(lease_timeout_secs)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Removes the scanner process from the live worker registry on graceful shutdown.
+pub async fn unregister_scanner_worker(pool: &PgPool, worker_id: &str) -> ServerResult<()> {
+    sqlx::query("DELETE FROM scanner_workers WHERE worker_id = $1")
+        .bind(worker_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Returns live instance-wide scanner capacity and its active/waiting slot split.
+pub async fn scanner_worker_pool_status(pool: &PgPool) -> ApiResult<ScannerWorkerPoolStatus> {
+    let (total_slots, active_slots): (i64, i64) = sqlx::query_as(
+        "SELECT
+             COALESCE(SUM(w.concurrency), 0)::bigint AS total_slots,
+             COALESCE((
+                 SELECT COUNT(*)::bigint
+                 FROM jobs q
+                 JOIN scanner_workers active_worker
+                   ON active_worker.worker_id = q.locked_by
+                  AND active_worker.lease_expires_at > now()
+                 WHERE q.queue = 'scanner'
+                   AND q.status = 'running'
+                   AND q.locked_at > now()
+                       - (active_worker.lease_timeout_secs * INTERVAL '1 second')
+             ), 0)::bigint AS active_slots
+         FROM scanner_workers w
+         WHERE w.lease_expires_at > now()",
+    )
+    .fetch_one(pool)
+    .await?;
+
+    if active_slots > total_slots {
+        return Err(ApiError::internal(
+            "active scanner slots exceed registered worker capacity",
+        ));
+    }
+
+    Ok(ScannerWorkerPoolStatus {
+        active_slots,
+        waiting_slots: total_slots - active_slots,
+        total_slots,
+    })
 }
 
 /// Lists active organization `ScanJobs` while restricting rows to projects visible to the caller.

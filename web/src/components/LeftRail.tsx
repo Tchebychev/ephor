@@ -1,6 +1,5 @@
 import { useState } from "react";
 import {
-  Activity,
   FolderKanban,
   GitPullRequest,
   LogOut,
@@ -10,20 +9,19 @@ import {
   Sun,
 } from "lucide-react";
 
-import { ADMIN_CATEGORIES, ADMIN_TABS } from "../extensions/registry";
+import { ADMIN_CATEGORIES, getVisibleAdminTabs } from "../extensions/registry";
 import type {
   AuthMeResponse,
   Organization,
   ProjectResponse,
   QualityGateOverview,
 } from "../types/domain";
-import { highestRoleInOrg, roleLabel, roleSatisfies } from "../types/domain";
+import { highestRoleInOrg, roleLabel } from "../types/domain";
 import { QualityGateBadge } from "./Badges";
 
 export type AppView =
   | { kind: "workbench" }
   | { kind: "projects" }
-  | { kind: "organization-scan-jobs" }
   | { kind: "admin"; tabId: string };
 
 export interface ProjectRiskSummary {
@@ -72,8 +70,7 @@ export function LeftRail({
 }: LeftRailProps) {
   const [prDraft, setPrDraft] = useState<string>(prNumber ? String(prNumber) : "");
   const userRole = highestRoleInOrg(me, selectedOrg);
-
-  const visibleAdminTabs = ADMIN_TABS.filter((tab) => roleSatisfies(userRole, tab.minRole));
+  const visibleAdminTabs = getVisibleAdminTabs(me, selectedOrg);
 
   const totalOpenAcrossProjects = Object.values(projectRisks).reduce(
     (sum, item) => sum + item.openCount,
@@ -284,22 +281,6 @@ export function LeftRail({
         </span>
         <CountPill value={totalOpenAcrossProjects} />
       </button>
-
-      {roleSatisfies(userRole, "security_lead") && (
-        <button
-          type="button"
-          data-testid="scope-org-scan-jobs-btn"
-          className={`cc-nav-btn ${
-            activeView.kind === "organization-scan-jobs" ? "cc-nav-btn-active" : ""
-          }`}
-          onClick={() => onNavigate({ kind: "organization-scan-jobs" })}
-        >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <Activity size={13} />
-            Analyses en cours
-          </span>
-        </button>
-      )}
 
       <button
         type="button"
