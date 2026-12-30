@@ -125,11 +125,18 @@ function AlertInspectorContent({
   alertId,
 }: Omit<AlertInspectorProps, "onClose">) {
   const queryClient = useQueryClient();
+  const activeAlertIdRef = useRef(alertId);
   const [reason, setReason] = useState("");
   const [expiresDate, setExpiresDate] = useState(defaultExpirationDate);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [commentText, setCommentText] = useState("");
   const [commentError, setCommentError] = useState<string | null>(null);
+
+  useEffect(() => {
+    activeAlertIdRef.current = alertId;
+    setCommentText("");
+    setCommentError(null);
+  }, [alertId]);
 
   const detailQuery = useQuery({
     queryKey: ["alert-detail", alertId],
@@ -146,7 +153,6 @@ function AlertInspectorContent({
         : defaultExpirationDate(),
     );
     setValidationError(null);
-    setCommentError(null);
   }, [alert?.id, alert?.active_triage?.id]);
 
   const triageMutation = useMutation({
@@ -165,10 +171,14 @@ function AlertInspectorContent({
       queryClient.setQueryData(["alert-detail", updated.id], updated);
       void queryClient.invalidateQueries({ queryKey: ["alerts"] });
       void queryClient.invalidateQueries({ queryKey: ["projects"] });
-      setValidationError(null);
+      if (activeAlertIdRef.current === updated.id) {
+        setValidationError(null);
+      }
     },
-    onError: (err) => {
-      setValidationError(err instanceof ApiClientError ? err.message : "Erreur lors du triage.");
+    onError: (err, variables) => {
+      if (activeAlertIdRef.current === variables.id) {
+        setValidationError(err instanceof ApiClientError ? err.message : "Erreur lors du triage.");
+      }
     },
   });
 
@@ -179,28 +189,36 @@ function AlertInspectorContent({
       queryClient.setQueryData(["alert-detail", updated.id], updated);
       void queryClient.invalidateQueries({ queryKey: ["alerts"] });
       void queryClient.invalidateQueries({ queryKey: ["projects"] });
-      setReason("");
-      setValidationError(null);
+      if (activeAlertIdRef.current === updated.id) {
+        setReason("");
+        setValidationError(null);
+      }
     },
-    onError: (err) => {
-      setValidationError(
-        err instanceof ApiClientError ? err.message : "Erreur lors de la réouverture.",
-      );
+    onError: (err, variables) => {
+      if (activeAlertIdRef.current === variables.id) {
+        setValidationError(
+          err instanceof ApiClientError ? err.message : "Erreur lors de la réouverture.",
+        );
+      }
     },
   });
 
   const commentMutation = useMutation({
     mutationFn: (payload: { id: string; body: string }) =>
       api.createAlertComment(payload.id, payload.body),
-    onSuccess: () => {
-      setCommentText("");
-      setCommentError(null);
-      void queryClient.invalidateQueries({ queryKey: ["alert-detail", alertId] });
+    onSuccess: (_data, variables) => {
+      if (activeAlertIdRef.current === variables.id) {
+        setCommentText("");
+        setCommentError(null);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["alert-detail", variables.id] });
     },
-    onError: (err) => {
-      setCommentError(
-        err instanceof ApiClientError ? err.message : "Erreur lors de l'ajout du commentaire.",
-      );
+    onError: (err, variables) => {
+      if (activeAlertIdRef.current === variables.id) {
+        setCommentError(
+          err instanceof ApiClientError ? err.message : "Erreur lors de l'ajout du commentaire.",
+        );
+      }
     },
   });
 

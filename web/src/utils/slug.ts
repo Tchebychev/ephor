@@ -1,12 +1,16 @@
 import { ApiClientError } from "../api/client";
 
+const MAX_SLUG_LENGTH = 64;
+
 export function slugifyDisplayName(displayName: string): string {
   return displayName
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+    .replace(/^-+|-+$/g, "")
+    .slice(0, MAX_SLUG_LENGTH)
+    .replace(/-+$/g, "");
 }
 
 export function createUniqueSlug(displayName: string, existingSlugs: Iterable<string>): string {
@@ -18,7 +22,11 @@ export function createUniqueSlug(displayName: string, existingSlugs: Iterable<st
   const existing = new Set(Array.from(existingSlugs, (slug) => slug.toLowerCase()));
   let slug = baseSlug;
   for (let suffix = 2; existing.has(slug); suffix += 1) {
-    slug = `${baseSlug}-${suffix}`;
+    const suffixText = `-${suffix}`;
+    const prefix = baseSlug
+      .slice(0, Math.max(1, MAX_SLUG_LENGTH - suffixText.length))
+      .replace(/-+$/g, "");
+    slug = `${prefix}${suffixText}`;
   }
   return slug;
 }

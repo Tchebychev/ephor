@@ -24,8 +24,17 @@ export function ScannerOperationsTab({ organization }: AdminTabProps) {
     refetchInterval: 10_000,
   });
   const pages = jobsQuery.data?.pages ?? [];
-  const jobs = pages.flatMap((page) => page.items);
-  const workerPool = pages[0]?.scanner_worker_pool;
+  const seenJobIds = new Set<string>();
+  const jobs: ActiveScanJob[] = [];
+  for (const page of pages) {
+    for (const item of page.items) {
+      if (!seenJobIds.has(item.job.id)) {
+        seenJobIds.add(item.job.id);
+        jobs.push(item);
+      }
+    }
+  }
+  const workerPool = pages[pages.length - 1]?.scanner_worker_pool;
 
   return (
     <div
