@@ -214,13 +214,19 @@ fn has_unsupported_pr_mr_metadata(
     base_ref: Option<&str>,
 ) -> bool {
     envelope_ctx.is_some_and(|ctx| ctx.pr_number.is_some() || ctx.pr_base_branch.is_some())
+        || envelope_ctx
+            .and_then(|ctx| ctx.ref_name.as_deref())
+            .is_some_and(is_unsupported_pr_mr_ref)
         || header_str(headers, "x-ephor-pr-number").is_some()
         || header_str(headers, "x-ephor-pr-base-branch").is_some()
-        || ref_name.is_some_and(|value| {
-            let value = value.trim();
-            value.starts_with("refs/pull/") || value.starts_with("refs/merge-requests/")
-        })
+        || header_str(headers, "x-ephor-ref").is_some_and(is_unsupported_pr_mr_ref)
+        || ref_name.is_some_and(is_unsupported_pr_mr_ref)
         || base_ref.is_some_and(|value| !value.trim().is_empty())
+}
+
+fn is_unsupported_pr_mr_ref(value: &str) -> bool {
+    let value = value.trim();
+    value.starts_with("refs/pull/") || value.starts_with("refs/merge-requests/")
 }
 
 /// Response returned immediately with `202 Accepted` when a `ScanRun` is queued (or replayed).

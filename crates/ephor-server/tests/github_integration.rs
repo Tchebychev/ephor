@@ -803,6 +803,82 @@ async fn github_actions_oidc_keyless_upload_jti_replay_filters_and_auto_provisio
             .expect("count projects after rejected PR envelope");
     assert_eq!(envelope_project_count, 0);
 
+    let header_ref_auto_jwt = oidc_key.sign_rs256(
+        Some("live-kid-1"),
+        &json!({
+            "iss": stub_url,
+            "aud": "https://ephor.corp.example",
+            "jti": "jti-auto-pr-header-ref",
+            "iat": now - 10,
+            "nbf": now - 10,
+            "exp": now + 300,
+            "repository": "octo-corp/auto-header-pr-ref-svc",
+            "repository_id": "900204",
+            "repository_owner_id": "555",
+            "ref": "refs/heads/main",
+            "base_ref": "",
+            "event_name": "push",
+            "sha": "ffffffffffffffffffffffffffffffffffffffff",
+        }),
+    );
+    let header_ref_auto_resp = client
+        .post(format!(
+            "{base}/api/v1/projects/default/auto-header-pr-ref-svc/scans"
+        ))
+        .header(AUTHORIZATION, format!("Bearer {header_ref_auto_jwt}"))
+        .header("X-Ephor-Ref", "refs/pull/44/merge")
+        .json(&minimal_report)
+        .send()
+        .await
+        .expect("PR header-ref auto-provision rejection");
+    assert_eq!(header_ref_auto_resp.status(), StatusCode::BAD_REQUEST);
+    let header_ref_project_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE slug = 'auto-header-pr-ref-svc'")
+            .fetch_one(server.pool())
+            .await
+            .expect("count projects after rejected PR header ref");
+    assert_eq!(header_ref_project_count, 0);
+
+    let context_ref_auto_jwt = oidc_key.sign_rs256(
+        Some("live-kid-1"),
+        &json!({
+            "iss": stub_url,
+            "aud": "https://ephor.corp.example",
+            "jti": "jti-auto-mr-context-ref",
+            "iat": now - 10,
+            "nbf": now - 10,
+            "exp": now + 300,
+            "repository": "octo-corp/auto-mr-context-ref-svc",
+            "repository_id": "900205",
+            "repository_owner_id": "555",
+            "ref": "refs/heads/main",
+            "base_ref": "",
+            "event_name": "push",
+            "sha": "abababababababababababababababababababab",
+        }),
+    );
+    let context_ref_auto_resp = client
+        .post(format!(
+            "{base}/api/v1/projects/default/auto-mr-context-ref-svc/scans"
+        ))
+        .header(AUTHORIZATION, format!("Bearer {context_ref_auto_jwt}"))
+        .json(&json!({
+            "context": {
+                "ref_name": "refs/merge-requests/44/head",
+            },
+            "report": minimal_report.clone(),
+        }))
+        .send()
+        .await
+        .expect("MR context-ref auto-provision rejection");
+    assert_eq!(context_ref_auto_resp.status(), StatusCode::BAD_REQUEST);
+    let context_ref_project_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE slug = 'auto-mr-context-ref-svc'")
+            .fetch_one(server.pool())
+            .await
+            .expect("count projects after rejected MR context ref");
+    assert_eq!(context_ref_project_count, 0);
+
     // 2. Air-gapped offline `pinned_jwks_json` verification (zero outbound HTTP calls!).
     let offline_issuer = "https://airgap.ghes.internal/_services/token";
     let create_offline = client
