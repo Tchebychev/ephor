@@ -36,7 +36,7 @@ Required scopes and permissions on external providers:
 
 ### Opt-in server-side scanning (`--role scanner`)
 
-By default, `ephor-server` runs in **Push CI** mode with zero repository read permissions and a minimal distroless API image (`packaging/docker/Dockerfile.server`). To enable manual (**Lancer l’analyse**), post-import, project-level cron, and organization-level cron scans (5-field POSIX expressions, IANA timezones, ≥ 1 hour minimum interval; see [ADR 0008](./adr/0008-opt-in-server-side-scanning.md)):
+By default, `ephor-server` runs in **Push CI** mode with zero repository read permissions and a minimal distroless API image (`packaging/docker/Dockerfile.server`). To enable manual (**Lancer l’analyse**), post-import, and project-level or organization-level **ScanSchedule** scans (5-field POSIX cron expressions, IANA timezones, ≥ 1 hour minimum interval; see [ADR 0008](./adr/0008-opt-in-server-side-scanning.md)):
 
 1. Deploy the dedicated non-root `ephor-scanner` OCI image (`packaging/docker/Dockerfile.scanner`, bundling `ephor-server`, `git`, `opengrep`, `osv-scanner`, curated rules, and pre-synced offline OSV databases):
    ```bash
@@ -55,11 +55,11 @@ Only the selected Organization's `Admin` can view **Administration → Analyses 
 
 ### Public GitHub.com and GitLab.com projects
 
-Public repository import is available by default and separate from private GitHub App/GitLab connections (see [ADR 0014](./adr/0014-public-scm-default-on.md)). In **Administration → GitHub** or **Administration → GitLab**, select **Dépôt public** to import a public repository or **Intégration privée** to manage private provider connections. V1 accepts only canonical HTTPS URLs on `github.com` and `gitlab.com`; self-managed hosts and arbitrary Git URLs are not accepted.
+Public repository import is available by default and separate from private GitHub App/GitLab connections (see [ADR 0011](./adr/0011-public-scm-repositories.md)). In **Administration → GitHub** or **Administration → GitLab**, select **Dépôt public** to import a public repository or **Intégration privée** to manage private provider connections. V1 accepts only canonical HTTPS URLs on `github.com` and `gitlab.com`; self-managed hosts and arbitrary Git URLs are not accepted.
 
 - A SecurityLead or Admin enters the repository URL and clicks **Importer le projet**. Ephor checks anonymous Git access and provider identity as part of the import; the user does not choose a project name, slug, subdirectory, or whether to scan initially.
 - The project name comes from the repository name, the slug is generated uniquely within the organization, and the imported project covers the entire repository. Import always queues one initial server-side ScanJob on the default branch; it does not require access to the repository's CI configuration.
-- Active public repository links are server-scan eligible by default. Use the project's **Analyses serveur** section for later manual scans and project cron schedules, or **Administration → Planifications** for a cron across all current projects or a selected subset. Organization-level `All projects` is a snapshot; projects added later are not automatically included.
+- Active public repository links are server-scan eligible by default. Use the project's **Analyses serveur** section for later manual scans and project **ScanSchedule**s, or **Administration → Planifications** for an organization-level **ScanSchedule** across all current and future projects or a selected subset. Organization-level `All projects` automatically enrolls projects added later; explicit project selections include only the selected projects.
 - Import reuses a successful probe while its cache entry is fresh; it does not immediately repeat provider requests when the identity was checked recently.
 - An Admin may optionally save a GitHub or GitLab personal access token. GitHub public reads need no scopes; a GitLab personal token needs only `read_user` for Ephor's identity check. Ephor checks the token identity before storing it encrypted, returns only whether a token is configured, and uses it only for provider API reads. Git clones remain anonymous. Token values are write-only and never appear in audit records. See [the integrations guide](./integrations.md#4-public-repositories-in-ephor-server) for provider documentation.
 - `GET /api/v1/organizations/{org}/integrations/public-scm` returns non-secret token configuration and quota state to SecurityLeads and Admins. Its four quota entries cover the active API scope for each provider and anonymous Git; no provider account ID or unrelated account quota is returned. `PATCH` on the same path requires Admin and accepts only optional `github_token` / `gitlab_token` replacements or `clear_github_token` / `clear_gitlab_token` flags. The shared public repository probe cache uses a fixed 10-minute lifetime, and public ScanJobs have no per-Organization queue cap. Provider request pacing and worker execution concurrency remain enforced separately. `POST .../probe` and `POST .../import` require SecurityLead or Admin.
@@ -72,7 +72,7 @@ Public repository import is available by default and separate from private GitHu
 
 ### Dependency graphs and private registries
 
-A project's **Dépendances** view shows the dependency tree of the selected reference, with vulnerable packages linked to their Alerts (`Viewer+`, API: `GET /api/v1/organizations/{org}/projects/{project}/dependencies?ref=refs/heads/main`). The graphs come from the latest `full` scan whose SCA engine succeeded: upload with `ephor scan . --upload` or run a **ScanJob**. Migrations `0027` and `0028` add the storage.
+A project's **Dépendances** view shows the dependency tree of the selected reference, with vulnerable packages linked to their Alerts (`Viewer+`, API: `GET /api/v1/organizations/{org}/projects/{project}/dependencies?ref=refs/heads/main`). The graphs come from the latest `full` scan whose SCA engine succeeded: upload with `ephor scan . --upload` or run a **ScanJob**. Dependency snapshots are persisted in `dependency_snapshots` and private registries in `package_registries`.
 
 `ScanJob`s always resolve Maven, Gradle and Go dependency graphs during SCA. Maven Central and `proxy.golang.org` are used by default; an **Organization** `Admin` can add private registries in **Administration → Registres de paquets** (Maven repository URL with its `settings.xml` id, or a `GOPROXY` URL) and test their connection. There is no enable/disable flag, and no build tool is executed. Registry requests follow the scanner's SSRF policy.
 
@@ -84,7 +84,7 @@ A project's **Dépendances** view shows the dependency tree of the selected refe
 
 API tokens support three scopes in the current organization: **Organisation** (`ephor_org_`, Admin only), **Projet** (`ephor_proj_`, single project selected through a searchable virtualized list), and **Personnel** (`ephor_user_`, created for oneself by any organization member). Each token carries an explicit non-empty subset of `scans:write`, `scans:read`, and `alerts:read`.
 
-Personal tokens evaluate the owner's live RBAC roles and account status on every request: role downgrades, membership removals, or account deactivation take effect immediately. API tokens never grant alert write actions (triage, reopen, comments) or access to other endpoints. Migration `0014_api_token_scopes_and_personal_tokens.sql` preserves existing tokens with `["scans:write", "scans:read"]` and does not grant `alerts:read` retroactively.
+Personal tokens evaluate the owner's live RBAC roles and account status on every request: role downgrades, membership removals, or account deactivation take effect immediately. API tokens never grant alert write actions (triage, reopen, comments) or access to other endpoints. New unconfigured rows in `api_tokens` default to `["scans:write", "scans:read"]` and never grant `alerts:read` implicitly.
 
 ### Alerts by Git reference
 
@@ -92,7 +92,7 @@ Open a project and choose a branch or tag in **Référence Git**. The project op
 
 The alert list, counts, and Security Gate follow the selected branch or tag. A scan that fixes an alert on a branch does not fix it on a tag, even if they share a name. Manual triage still applies to the same fingerprint across the project.
 
-Each organization has a named default Security Gate; an Admin can create policies with per-pillar severity thresholds and maximum alert counts, then assign a project override. Conditions represent violations, and nested `ET`/`OU` groups combine them; the Gate fails when the complete expression is true. Expressions allow at most 18 conditions and 8 group levels. Conditions count open, untriaged alerts in the selected scan scope. Flat `conditions` and `condition_logic` API payloads remain accepted as one group; responses keep those fields as a legacy projection, but editing a nested Gate requires its `expression`. The legacy `quality_gate_min_severity` API fields also remain for compatibility; see [ADR 0009](./adr/0009-organization-scoped-security-gates.md), [ADR 0010](./adr/0010-configurable-security-gate-condition-logic.md), and [ADR 0011](./adr/0011-nested-security-gate-expressions.md) for the policy and authorization contracts.
+Each organization has a named default Security Gate; an Admin can create policies with per-pillar severity thresholds and maximum alert counts, then assign a project override. Conditions represent violations, and nested `ET`/`OU` groups combine them; the Gate fails when the complete expression is true. Expressions allow at most 18 conditions and 8 group levels. Conditions count open, untriaged alerts in the selected scan scope. Flat `conditions` and `condition_logic` API payloads remain accepted as one group; responses keep those fields as a legacy projection, but editing a nested Gate requires its `expression`. The legacy `quality_gate_min_severity` API fields also remain for compatibility; see [ADR 0009](./adr/0009-organization-scoped-security-gates.md) for the policy and authorization contracts.
 
 To upload a report for a tag from a local checkout, pass the full reference; GitHub Actions and GitLab CI provide this context automatically:
 
@@ -102,7 +102,7 @@ ephor push report.json --project acme/payments-api --ref refs/tags/1.0.0
 
 For API clients, list scanned references with `GET /api/v1/organizations/{org}/projects/{project}/refs` (`limit`, `offset`). Filter alerts with `ref=refs/tags/1.0.0` or `ref=refs/heads/main`; the legacy `branch=main` filter still matches branches only. Choose one of `ref` or `branch`. PR/MR Delta filters and scan metadata are no longer supported; requests using them return `400 Bad Request`.
 
-When upgrading an existing deployment, back up PostgreSQL before migration 0013. Stop the old API and workers before migrating, then start the matching new API and workers: the old binaries still use the previous uniqueness constraint. Existing branch-scoped scans and alerts keep their IDs and remain branches. Historical PR/MR-scoped rows keep their stored IDs and scopes but are excluded from current scan and alert APIs. To recover to the old release after accepting tag scans, restore the pre-upgrade backup rather than collapsing tags into branches.
+Embedded SQL migrations are consolidated into a sequential baseline (`0001`–`0007`). Upgrading from a pre-consolidation database that recorded earlier `_sqlx_migrations` entries (`0001`–`0040`) requires provisioning a fresh PostgreSQL database or resetting the schema before running `ephor-server migrate`. Historical PR/MR-scoped rows remain excluded from current scan and alert APIs.
 
 ### Kubernetes HA Production (Default Helm Chart Mode)
 

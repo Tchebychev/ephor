@@ -1,9 +1,12 @@
+mod common;
+
 use axum::http::StatusCode;
 use chrono::{Duration as ChronoDuration, Utc};
+use common::{login_as as login, AuthedSession as Authed};
 use ephor_server::auth::bootstrap_admin_user;
 use ephor_server::scanner::schedule::tick_due_scan_schedules_at;
 use ephor_server::test_harness::{TestServer, TestServerOptions};
-use reqwest::header::{COOKIE, ORIGIN, SET_COOKIE};
+use reqwest::header::{COOKIE, ORIGIN};
 use reqwest::Client;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -12,37 +15,6 @@ const ADMIN_EMAIL: &str = "org-scan-schedules-admin@ephor.local";
 const ADMIN_PASSWORD: &str = "Org-Scan-Schedules-Admin-86!";
 const LEAD_EMAIL: &str = "project-scan-scheduler@ephor.local";
 const LEAD_PASSWORD: &str = "Project-Scan-Scheduler-86!";
-
-struct Authed {
-    cookie: String,
-    csrf: String,
-}
-
-async fn login(client: &Client, base_url: &str, email: &str, password: &str) -> Authed {
-    let response = client
-        .post(format!("{base_url}/api/v1/auth/login"))
-        .json(&json!({ "email": email, "password": password }))
-        .send()
-        .await
-        .expect("login request");
-    assert_eq!(response.status(), StatusCode::OK);
-    let cookie = response
-        .headers()
-        .get_all(SET_COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .find(|value| value.starts_with("ephor_session="))
-        .expect("session cookie")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .to_string();
-    let body: Value = response.json().await.expect("login JSON");
-    Authed {
-        cookie,
-        csrf: body["csrf_token"].as_str().expect("CSRF token").to_string(),
-    }
-}
 
 async fn insert_project(pool: &sqlx::PgPool, organization_id: Uuid, slug: &str) -> Uuid {
     sqlx::query_scalar(

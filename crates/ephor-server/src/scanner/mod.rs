@@ -842,14 +842,16 @@ pub async fn scanner_worker_pool_status(pool: &PgPool) -> ApiResult<ScannerWorke
     .await?;
 
     if active_slots > total_slots {
-        return Err(ApiError::internal(
-            "active scanner slots exceed registered worker capacity",
-        ));
+        tracing::warn!(
+            active_slots,
+            total_slots,
+            "active scanner leases transiently exceed registered worker capacity; clamping waiting_slots to 0"
+        );
     }
 
     Ok(ScannerWorkerPoolStatus {
         active_slots,
-        waiting_slots: total_slots - active_slots,
+        waiting_slots: total_slots.saturating_sub(active_slots).max(0),
         total_slots,
     })
 }

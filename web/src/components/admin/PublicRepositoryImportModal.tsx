@@ -74,12 +74,21 @@ export function PublicRepositoryImportModal({
   }, [error]);
   useEffect(() => {
     if (retryDeadline === null) return;
+    let timer: number | undefined;
     const updateRemaining = () => {
-      setRetryAfterRemaining(Math.max(0, Math.ceil((retryDeadline - Date.now()) / 1000)));
+      const remaining = Math.max(0, Math.ceil((retryDeadline - Date.now()) / 1000));
+      setRetryAfterRemaining(remaining);
+      if (remaining <= 0 && timer !== undefined) {
+        window.clearInterval(timer);
+        timer = undefined;
+      }
+      return remaining;
     };
-    updateRemaining();
-    const timer = window.setInterval(updateRemaining, 1000);
-    return () => window.clearInterval(timer);
+    if (updateRemaining() <= 0) return;
+    timer = window.setInterval(updateRemaining, 1000);
+    return () => {
+      if (timer !== undefined) window.clearInterval(timer);
+    };
   }, [retryDeadline]);
   const retryBlocked = retryAfterRemaining !== null && retryAfterRemaining > 0;
   const providerName = provider === "github" ? "GitHub" : "GitLab";
@@ -212,9 +221,7 @@ export function PublicRepositoryImportModal({
         <PublicRepositoryImportFeedback
           error={error}
           retryAfterRemaining={retryAfterRemaining}
-          onRetry={() => {
-            importMutation.mutate();
-          }}
+          onRetry={startImport}
         />
 
         <PublicRepositoryImportActions

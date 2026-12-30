@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { startE2eServer, type E2eServerContext } from "./helpers/server-harness";
+import { loginViaUi, startE2eServer, type E2eServerContext } from "./helpers/server-harness";
 
 let server: E2eServerContext;
 
@@ -13,11 +13,7 @@ test.afterAll(async () => {
 });
 
 async function login(page: Page) {
-  await page.goto(server.baseUrl, { waitUntil: "networkidle" });
-  await page.getByTestId("login-email-input").fill(server.adminEmail);
-  await page.getByTestId("login-password-input").fill(server.adminPassword);
-  await page.getByTestId("login-submit-btn").click();
-  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await loginViaUi(page, server);
 }
 
 const pkg = (name: string, version: string, extra: Record<string, unknown> = {}) => ({

@@ -12,7 +12,7 @@ use crate::model::{
     SuppressionSource,
 };
 use crate::scanner::{EngineError, ScanRequest, Scanner};
-use crate::suppression::{check_finding_suppression, current_utc_date_ymd, SuppressionCheck};
+use crate::suppression::{current_utc_date_ymd, SuppressionCheck, SuppressionFileCache};
 
 /// Runtime options controlling orchestration and post-processing.
 #[derive(Debug, Clone)]
@@ -159,9 +159,10 @@ fn apply_suppressions_and_baseline(
 ) -> (Vec<Finding>, Vec<SuppressedFinding>) {
     let mut active = Vec::new();
     let mut suppressed = Vec::new();
+    let mut file_cache = SuppressionFileCache::default();
 
     for finding in findings {
-        match check_finding_suppression(
+        match file_cache.check(
             &options.request.target,
             &finding,
             options.honor_legacy_ignores,

@@ -1,3 +1,5 @@
+mod common;
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -9,10 +11,10 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
+use common::{login_as, test_keyring};
 use ephor_core::model::{
     EngineOutcome, EngineStatus, Finding, Pillar, ScanReport, ScanSummary, SuppressedFinding,
 };
-use ephor_server::crypto::KeyRing;
 use ephor_server::integrations::github::webhook::compute_webhook_signature;
 use ephor_server::net::SsrfPolicy;
 use ephor_server::test_harness::{TestServer, TestServerOptions};
@@ -20,7 +22,7 @@ use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
 };
-use reqwest::header::{AUTHORIZATION, COOKIE, ORIGIN, SET_COOKIE};
+use reqwest::header::{AUTHORIZATION, COOKIE, ORIGIN};
 use reqwest::Client;
 use rsa::pkcs1::EncodeRsaPrivateKey;
 use rsa::traits::PublicKeyParts;
@@ -35,11 +37,6 @@ use uuid::Uuid;
 
 const ADMIN_EMAIL: &str = "admin@ephor.local";
 const ADMIN_PASS: &str = "Admin-GitHub-Pass-61!";
-
-struct AuthedSession {
-    cookie: String,
-    csrf: String,
-}
 
 struct GeneratedRsaKey {
     private_pem: String,
@@ -89,40 +86,12 @@ impl GeneratedRsaKey {
     }
 }
 
-fn test_keyring() -> KeyRing {
-    KeyRing::from_raw_key("v1", [0x42u8; 32]).expect("valid test keyring")
-}
-
 fn test_loopback_policy(allow_http: bool) -> SsrfPolicy {
     SsrfPolicy::new()
         .allow_http(allow_http)
         .allow_loopback_for_tests()
         .allow_cidr("127.0.0.1/32")
         .expect("valid loopback CIDR")
-}
-
-async fn login_as(client: &Client, base_url: &str, email: &str, password: &str) -> AuthedSession {
-    let resp = client
-        .post(format!("{base_url}/api/v1/auth/login"))
-        .json(&json!({ "email": email, "password": password }))
-        .send()
-        .await
-        .expect("login request");
-    assert_eq!(resp.status(), StatusCode::OK);
-    let cookie = resp
-        .headers()
-        .get_all(SET_COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .find(|v| v.starts_with("ephor_session="))
-        .expect("Set-Cookie")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .to_string();
-    let body: Value = resp.json().await.expect("login json");
-    let csrf = body["csrf_token"].as_str().expect("csrf").to_string();
-    AuthedSession { cookie, csrf }
 }
 
 #[derive(Default)]

@@ -17,7 +17,7 @@ This glossary defines the canonical domain vocabulary shared across **ephor CLI*
 - **ScanRun**: Result of a security analysis for a **Project** — produced either by **ephor CLI** in Push mode or by a **Scanner** executing a **ScanJob** — recording commit SHA, Git reference, scan mode (`full`, `diff`, `staged`), and per-pillar `EngineStatus`. _Avoid_: job, build, raw report.
 - **ScanJob**: Server-initiated request to analyze a **Project** on a target **TrackedReference** (`Queued`, `Running`, `Succeeded`, `Failed`, or `Cancelled`), linked to the resulting **ScanRun** upon completion. _Avoid_: build, pipeline, scan run.
 - **ScanJobLog**: Read-only, ordered record of sanitized execution progress for one **ScanJob**, visible to **Project** readers and retained under its **Organization**'s ephemeral scan retention policy. _Avoid_: shell session, raw stdout/stderr.
-- **ScanSchedule**: Periodic rule attached to a **Project** that creates **ScanJob**s automatically for its configured target references. _Avoid_: cron, timer.
+- **ScanSchedule**: Periodic rule configured at the **Project** or **Organization** level (using a 5-field POSIX cron expression and IANA timezone) that creates **ScanJob**s automatically for its target references. Organization-level **ScanSchedule**s materialize per-project schedule rows for either an explicit project subset or all current and future organization projects. _Avoid_: cron, timer.
 - **Scanner**: Opt-in isolated worker that executes **ScanJob**s against linked repositories in an ephemeral workspace and feeds the resulting **ScanRun** into **ephor Server** correlation. _Avoid_: agent, runner.
 - **Finding**: Point-in-time detection emitted in a `ScanReport` by an **ephor CLI** engine (or imported from SARIF 2.1.0), identified by its deterministic SHA-256 `Fingerprint` computed by `ephor-core`. _Avoid_: persistent vulnerability, alert.
 - **DependencyGraph**: Packages one manifest or lockfile depends on, with the parent-to-child links between them, their origin (public, private registry, Git, local path, workspace) and how complete the links are (`complete`, `partial`, `flat`). A **ScanRun** of the SCA pillar carries the graphs of its target; **ephor Server** keeps those of the latest `full` one per **TrackedReference**. A "dependency tree" is how a **DependencyGraph** is displayed. _Avoid_: SBOM, inventory, tree (for the data itself).
@@ -31,6 +31,7 @@ This glossary defines the canonical domain vocabulary shared across **ephor CLI*
 ```text
 Organization (1..N)
  ├── SecurityGate (default 1, named policies 0..N)
+ ├── ScanSchedule (0..N organization-level, materialized per target Project)
  ├── Team (N:N via team_project_roles) ──▶ Project (organization_id, slug, optional subpath)
  │                                           └── inherits Organization default or overrides SecurityGate
  │                                           ├── TrackedReference (0..N branches or tags)

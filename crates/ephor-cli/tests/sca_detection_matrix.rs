@@ -1,8 +1,11 @@
+mod common;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use common::real_engines_enabled;
 use ephor_core::model::{Finding, Pillar, Severity};
 use ephor_engines::sca::osv::parse_osv_json;
 use serde_json::Value;
@@ -833,7 +836,7 @@ fn parse_osv_json_preserves_cve_aliases_remediation_and_determinism_across_matri
 
 #[test]
 fn real_osv_scanner_offline_detects_all_known_cves_across_multi_lockfile_matrix() {
-    if std::env::var("EPHOR_RUN_REAL_ENGINES").is_err() {
+    if !real_engines_enabled() {
         return;
     }
 
@@ -847,7 +850,7 @@ fn real_osv_scanner_offline_detects_all_known_cves_across_multi_lockfile_matrix(
 
 #[test]
 fn real_osv_scanner_offline_reports_zero_findings_for_patched_matrix() {
-    if std::env::var("EPHOR_RUN_REAL_ENGINES").is_err() {
+    if !real_engines_enabled() {
         return;
     }
 

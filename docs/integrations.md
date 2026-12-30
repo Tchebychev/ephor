@@ -4,7 +4,7 @@
 
 ## 1. Air-Gapped All-in-One Docker Image
 
-The official OCI image bundles `ephor` (including its built-in native Rust secrets engine), SHA-256 verified OpenGrep and OSV-Scanner binaries, curated Apache 2.0 rules, and a pre-synced 5-ecosystem offline OSV database.
+The official OCI image bundles `ephor` (including its built-in native Rust secrets engine), SHA-256 verified OpenGrep and OSV-Scanner binaries, curated Apache 2.0 rules, and a pre-synced 7-ecosystem offline OSV database.
 
 ```bash
 # Verify offline readiness with networking disabled
@@ -85,7 +85,7 @@ The template runs a full scan of the checked-out ref and uploads `ephor.sarif.js
 
 ## 4. Public repositories in ephor Server
 
-The self-hosted **ephor Server** can import public GitHub.com and GitLab.com repositories directly, without access to their CI configuration. An authorized SecurityLead or Admin verifies the public URL and immutable provider identity, then imports it as a Project; the Scanner can fetch it anonymously and run an initial or later server-side ScanJob. See [the server operations runbook](./server-operations.md#public-githubcom-and-gitlabcom-projects) and [ADR 0013](./adr/0013-public-scm-repositories.md) for the trust boundaries.
+The self-hosted **ephor Server** can import public GitHub.com and GitLab.com repositories directly, without access to their CI configuration. An authorized SecurityLead or Admin verifies the public URL and immutable provider identity, then imports it as a Project; the Scanner can fetch it anonymously and run an initial or later server-side ScanJob. See [the server operations runbook](./server-operations.md#public-githubcom-and-gitlabcom-projects) and [ADR 0011](./adr/0011-public-scm-repositories.md) for the trust boundaries.
 
 A provider read-only token is optional and is used only for API metadata. It raises the API quota and enables conditional ETag revalidation, but never authenticates Git fetches. Anonymous API pacing is adaptive to provider quota headers, interactive probes retain a reserved budget, and Git transport has its own cooldown. Rate-limit responses distinguish local pacing, concurrent requests, provider API limits, and Git transport limits; they include both `Retry-After` and `retry_after_secs`.
 

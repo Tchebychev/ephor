@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { startE2eServer, type E2eServerContext } from "./helpers/server-harness";
+import { loginViaUi, startE2eServer, type E2eServerContext } from "./helpers/server-harness";
 
 let server: E2eServerContext;
 
@@ -13,11 +13,7 @@ test.afterAll(async () => {
 });
 
 async function loginToSecurityGates(page: Page) {
-  await page.goto(`${server.baseUrl}/admin/security-gates`);
-  await page.getByTestId("login-email-input").fill(server.adminEmail);
-  await page.getByTestId("login-password-input").fill(server.adminPassword);
-  await page.getByTestId("login-submit-btn").click();
-  await expect(page.getByTestId("admin-page")).toBeVisible();
+  await loginViaUi(page, server, { path: "/admin/security-gates" });
 }
 
 test("organization Admin can create a named Security Gate and make it the default", async ({

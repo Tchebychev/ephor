@@ -74,6 +74,14 @@ impl Scanner for SarifCliPlugin {
     }
 
     fn scan(&self, request: &ScanRequest) -> Result<Vec<Finding>, EngineError> {
+        self.scan_cancellable(request, None)
+    }
+
+    fn scan_cancellable(
+        &self,
+        request: &ScanRequest,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Vec<Finding>, EngineError> {
         let first = self
             .command
             .split_first()
@@ -86,18 +94,9 @@ impl Scanner for SarifCliPlugin {
         let resolved_args = resolve_command_args(args, &request.target);
 
         // Execute directly via OS argv with no shell so `{target}` cannot trigger injection.
-        let output = Command::new(program)
-            .args(&resolved_args)
-            .output()
-            .map_err(|err| {
-                if err.kind() == std::io::ErrorKind::NotFound {
-                    EngineError::MissingBinary {
-                        binary: program.clone(),
-                    }
-                } else {
-                    EngineError::ExecutionFailed(err.to_string())
-                }
-            })?;
+        let mut cmd = Command::new(program);
+        cmd.args(&resolved_args);
+        let output = crate::process::run_cancellable_output(&mut cmd, Path::new(program), cancel)?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -905,6 +904,12 @@ mod tests {
         let missing = SarifCliPlugin::new("missing".to_string(), Pillar::Sast, missing_cmd);
         let missing_err = missing.scan(&request).unwrap_err();
         assert!(matches!(missing_err, EngineError::MissingBinary { .. }));
+
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let cancelled_err = missing
+            .scan_cancellable(&request, Some(&cancel))
+            .unwrap_err();
+        assert!(matches!(cancelled_err, EngineError::ExecutionFailed(msg) if msg == "cancelled"));
     }
 
     #[test]

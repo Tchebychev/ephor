@@ -1,5 +1,5 @@
 -- Scan ingestion, persistent Alert lifecycle, append-only AlertEvent timeline,
--- and Project-scoped TriageDecision foundation (#54).
+-- project-scoped collaborative TriageDecisions, and latest dependency graphs.
 
 CREATE TABLE scan_runs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -22,6 +22,10 @@ CREATE TABLE scan_runs (
     error_message TEXT,
     raw_payload BYTEA,
     raw_payload_expires_at TIMESTAMPTZ,
+    -- Foreign key to scan_jobs(id) is added in 0006_server_scanning.sql once scan_jobs exists.
+    scan_job_id UUID,
+    source TEXT NOT NULL DEFAULT 'push'
+        CHECK (source IN ('push', 'server_scanner')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     completed_at TIMESTAMPTZ,
@@ -30,12 +34,35 @@ CREATE TABLE scan_runs (
 
 CREATE INDEX idx_scan_runs_project_created
     ON scan_runs (project_id, created_at DESC, id DESC);
+
 CREATE INDEX idx_scan_runs_status
     ON scan_runs (status)
     WHERE status IN ('queued', 'processing');
+
 CREATE INDEX idx_scan_runs_raw_payload_expiry
     ON scan_runs (raw_payload_expires_at)
     WHERE raw_payload IS NOT NULL AND raw_payload_expires_at IS NOT NULL;
+
+CREATE INDEX idx_scan_runs_project_pr_created
+    ON scan_runs (project_id, pr_number, created_at DESC, id DESC)
+    WHERE pr_number IS NOT NULL;
+
+CREATE INDEX idx_scan_runs_failed_payload_purge
+    ON scan_runs (project_id, updated_at)
+    WHERE raw_payload IS NOT NULL AND status = 'failed';
+
+CREATE INDEX idx_scan_runs_ephemeral_retention
+    ON scan_runs (project_id, created_at)
+    WHERE (pr_number IS NOT NULL OR tracked_branch_id IS NULL)
+      AND status IN ('completed', 'failed');
+
+CREATE INDEX idx_scan_runs_completed_reference
+    ON scan_runs (project_id, tracked_branch_id, created_at DESC, id DESC)
+    WHERE status = 'completed' AND pr_number IS NULL AND tracked_branch_id IS NOT NULL;
+
+CREATE INDEX idx_scan_runs_scan_job_id
+    ON scan_runs (scan_job_id)
+    WHERE scan_job_id IS NOT NULL;
 
 CREATE TABLE alerts (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -100,6 +127,16 @@ CREATE INDEX idx_alerts_project_pr_presence
 CREATE INDEX idx_alerts_project_fingerprint
     ON alerts (project_id, fingerprint);
 
+CREATE INDEX idx_alerts_project_severity_pillar_presence
+    ON alerts (project_id, severity, pillar, presence);
+
+CREATE INDEX idx_alerts_project_last_seen
+    ON alerts (project_id, last_seen_at DESC, id DESC);
+
+CREATE INDEX idx_alerts_fixed_retention
+    ON alerts (project_id, fixed_at)
+    WHERE presence = 'fixed' AND fixed_at IS NOT NULL;
+
 CREATE TABLE alert_events (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     alert_id UUID NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
@@ -114,6 +151,7 @@ CREATE TABLE alert_events (
             'reopened',
             'suppressed_in_code',
             'triaged',
+            'triage_expired',
             'commented'
         )
     ),
@@ -183,6 +221,19 @@ CREATE UNIQUE INDEX uq_triage_decisions_active_project_fingerprint
 CREATE INDEX idx_triage_decisions_project_fingerprint
     ON triage_decisions (project_id, fingerprint, created_at DESC);
 
-CREATE INDEX idx_triage_decisions_active_expiry
+CREATE INDEX idx_triage_decisions_active_accepted_risk_expiry
     ON triage_decisions (expires_at)
-    WHERE is_active = TRUE AND expires_at IS NOT NULL;
+    WHERE is_active = TRUE AND decision = 'accepted_risk' AND expires_at IS NOT NULL;
+
+CREATE TABLE dependency_snapshots (
+    tracked_branch_id UUID PRIMARY KEY REFERENCES tracked_branches(id) ON DELETE CASCADE,
+    project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    scan_run_id UUID REFERENCES scan_runs(id) ON DELETE SET NULL,
+    commit_sha TEXT NOT NULL,
+    graphs JSONB NOT NULL,
+    package_count INTEGER NOT NULL CHECK (package_count >= 0),
+    collected_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX idx_dependency_snapshots_project
+    ON dependency_snapshots (project_id);

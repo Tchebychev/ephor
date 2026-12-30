@@ -28,7 +28,7 @@ cargo test --workspace
 
 `ephor` strictly follows these engineering standards (see [ADR 0004](./docs/adr/0004-workflow-semver-semantic-release.md)):
 
-- **Trunk Based Development**: `main` is always releasable. Work on short-lived branches (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`) merged via small PRs (squash merge). No long-lived `develop` or `release` branches.
+- **Trunk Based Development**: `main` is always releasable. Work on short-lived branches (`feat/<slug>`, `fix/<slug>`, `docs/<slug>`, `refactor/<slug>`, `test/<slug>`, `chore/<slug>`) merged via small PRs (squash merge). No long-lived `develop` or `release` branches.
 - **Conventional Commits**: Every commit on `main` and PR title must follow `<type>[optional scope][!]: <description>` (`feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `ci`, `build`, `perf`), enforced automatically in CI.
 - **SemVer 2.0.0**: Versions follow `MAJOR.MINOR.PATCH` (`feat:` -> minor, `fix:` -> patch, `!` / `BREAKING CHANGE:` -> major).
 - **Semantic Release (`release-plz`)**: Version bumps, `CHANGELOG.md`, bare SemVer Git tags (`0.1.0`, never `v0.1.0`), and GitHub Releases (named `0.1.0`) are automated from Conventional Commits on `main`. Never bump versions or tag releases manually.

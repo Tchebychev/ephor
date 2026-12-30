@@ -1,13 +1,16 @@
+mod common;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use common::{init_git_repo, run_git, synth_aws_key, TempDirGuard};
 use ephor_server::test_harness::{TestServer, TestServerOptions};
 use flate2::read::GzDecoder;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
@@ -19,64 +22,6 @@ use uuid::Uuid;
 
 const ADMIN_EMAIL: &str = "admin@ephor.local";
 const ADMIN_PASS: &str = "Admin-Cli-E2e-Pass-56!";
-
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-#[derive(Debug)]
-struct TempDirGuard(PathBuf);
-
-impl TempDirGuard {
-    fn new(prefix: &str) -> Self {
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir_name = format!("{prefix}-{pid}-{seq}-{nonce}");
-        let path = std::env::temp_dir().join(dir_name);
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn synth_aws_key(tail: &str) -> String {
-    let prefix = "AK";
-    let head = "IA";
-    format!("{prefix}{head}{tail}")
-}
-
-fn run_git(repo: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .current_dir(repo)
-        .args(args)
-        .output()
-        .expect("invoke git");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "git {args:?} failed: {stderr}");
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
-}
-
-fn init_git_repo(prefix: &str) -> TempDirGuard {
-    let repo = TempDirGuard::new(prefix);
-    run_git(repo.path(), &["init", "-b", "main"]);
-    run_git(repo.path(), &["config", "user.name", "Ephor CLI Test"]);
-    run_git(
-        repo.path(),
-        &["config", "user.email", "cli-test@ephor.local"],
-    );
-    run_git(repo.path(), &["config", "commit.gpgsign", "false"]);
-    repo
-}
 
 fn clean_ci_env(cmd: &mut Command) {
     for var in [

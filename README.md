@@ -64,6 +64,7 @@ Supported: npm, Yarn, pnpm, Cargo, Poetry, uv, Composer, NuGet, Maven, Gradle (`
 
 - [CI/CD & Distribution Integrations (Docker, GitHub Actions, GitLab CI, pre-commit)](./docs/integrations.md)
 - [Architecture overview](./docs/architecture.md)
+- [Architecture Decision Records (ADRs)](./docs/adr/README.md)
 - [Contributing guide](./CONTRIBUTING.md)
 - [Writing SAST & Secret rules (no Rust required)](./docs/writing-rules.md)
 - [Writing Rust adapters & SARIF plugins](./docs/writing-adapters.md)

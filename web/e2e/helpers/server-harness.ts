@@ -4,6 +4,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { expect, type Page } from "@playwright/test";
 import { Client as PgClient } from "pg";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -72,9 +73,18 @@ async function allocateFreePort(): Promise<number> {
   });
 }
 
-async function waitForReady(baseUrl: string, timeoutMs = 20_000): Promise<void> {
+async function waitForReady(
+  baseUrl: string,
+  child: ChildProcess,
+  timeoutMs = 20_000,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(
+        `ephor-server exited prematurely before becoming ready (code=${child.exitCode}, signal=${child.signalCode})`,
+      );
+    }
     try {
       const res = await fetch(`${baseUrl}/readyz`);
       if (res.status === 200) return;
@@ -129,6 +139,45 @@ async function apiLogin(
   const cookie = setCookie.split(";")[0];
   const body = (await res.json()) as { csrf_token: string };
   return { cookie, csrf: body.csrf_token };
+}
+
+export interface LoginViaUiOptions {
+  /** Relative path (including optional query string) appended to `server.baseUrl`. Defaults to `"/"`. */
+  path?: string;
+  /** Account email. Defaults to `server.adminEmail`. */
+  email?: string;
+  /** Account password. Defaults to `server.adminPassword`. */
+  password?: string;
+  /**
+   * `data-testid` to await after submitting login.
+   * Defaults to `"admin-page"` when `path` starts with `"/admin"`, else `"command-center-workbench"`.
+   * Pass `null` to skip waiting for a specific post-login container.
+   */
+  waitForTestId?: string | null;
+}
+
+/** Navigates to `path`, signs in via the real LoginPage UI, and awaits post-login readiness. */
+export async function loginViaUi(
+  page: Page,
+  server: Pick<E2eServerContext, "baseUrl" | "adminEmail" | "adminPassword">,
+  options: LoginViaUiOptions = {},
+): Promise<void> {
+  const targetPath = options.path ?? "/";
+  const email = options.email ?? server.adminEmail;
+  const password = options.password ?? server.adminPassword;
+  const defaultReadyTestId = targetPath.startsWith("/admin")
+    ? "admin-page"
+    : "command-center-workbench";
+  const readyTestId =
+    options.waitForTestId === undefined ? defaultReadyTestId : options.waitForTestId;
+
+  await page.goto(`${server.baseUrl}${targetPath}`);
+  await page.getByTestId("login-email-input").fill(email);
+  await page.getByTestId("login-password-input").fill(password);
+  await page.getByTestId("login-submit-btn").click();
+  if (readyTestId !== null) {
+    await expect(page.getByTestId(readyTestId)).toBeVisible();
+  }
 }
 
 export async function createE2eProject(
@@ -517,7 +566,7 @@ export async function startE2eServer(): Promise<E2eServerContext> {
       logs += chunk.toString("utf8");
     });
 
-    await waitForReady(baseUrl);
+    await waitForReady(baseUrl, child);
     const auth = await apiLogin(baseUrl, adminEmail, adminPassword);
     await seedProjectAndScan(
       baseUrl,
@@ -560,14 +609,20 @@ export async function startE2eServer(): Promise<E2eServerContext> {
     devPassword,
     rawSecretValue,
     stop: async () => {
-      if (child && !child.killed) {
-        child.kill();
+      if (child && child.exitCode === null && child.signalCode === null) {
+        const running = child;
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, 3_000);
-          child!.once("exit", () => {
+          const timer = setTimeout(() => {
+            if (running.exitCode === null && running.signalCode === null) {
+              running.kill("SIGKILL");
+            }
+            resolve();
+          }, 3_000);
+          running.once("exit", () => {
             clearTimeout(timer);
             resolve();
           });
+          running.kill();
         });
       }
       await dropEphemeralDb(adminUrl, dbName).catch(() => {});

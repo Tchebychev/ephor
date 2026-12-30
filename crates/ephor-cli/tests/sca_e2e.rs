@@ -1,9 +1,10 @@
+mod common;
+
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use common::{real_engines_enabled, workspace_root, TempDirGuard};
 use ephor_core::model::{Finding, Pillar, Severity};
 use ephor_core::policy::{evaluate_exit_code, ExitCode};
 use ephor_core::runner::{RunOptions, Runner};
@@ -173,20 +174,7 @@ impl Scanner for FixtureOsvScanner {
 }
 
 fn sca_fixtures_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("workspace root must exist")
-        .join("tests")
-        .join("fixtures")
-        .join("sca")
-}
-
-fn temp_cache_dir(label: &str) -> PathBuf {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!("ephor-sca-{label}-{nonce}"))
+    workspace_root().join("tests").join("fixtures").join("sca")
 }
 
 fn run_real_offline_scan(bin: &str, target: &Path, format: &str) -> Output {
@@ -342,8 +330,7 @@ fn assert_vulnerable_fixture(bin: &str, fixtures_root: &Path, case: &VulnerableC
 
 #[test]
 fn sca_scan_fails_closed_when_offline_db_is_missing() {
-    let empty_cache = temp_cache_dir("missing-db");
-    fs::create_dir_all(&empty_cache).expect("create empty cache");
+    let empty_cache = TempDirGuard::new("ephor-sca-missing-db");
     let target = sca_fixtures_dir().join("npm");
 
     let bin = env!("CARGO_BIN_EXE_ephor");
@@ -351,14 +338,13 @@ fn sca_scan_fails_closed_when_offline_db_is_missing() {
         .arg("scan")
         .arg(&target)
         .args(["--only", "sca", "--format", "json"])
-        .env("EPHOR_CACHE_DIR", &empty_cache)
+        .env("EPHOR_CACHE_DIR", empty_cache.path())
         .env("PATH", "")
         .output()
         .expect("run ephor scan");
 
     assert_eq!(output.status.code(), Some(2));
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed: Value = serde_json::from_str(&stdout).expect("valid JSON report");
+    let parsed = common::parse_stdout_json(&output);
     assert_eq!(parsed["summary"]["engines_failed"], 1);
     assert_eq!(parsed["outcomes"][0]["engine"], "osv-scanner");
     assert_eq!(parsed["outcomes"][0]["status"]["state"], "failed");
@@ -371,21 +357,18 @@ fn sca_scan_fails_closed_when_offline_db_is_missing() {
         .arg("scan")
         .arg(&target)
         .args(["--only", "sca"])
-        .env("EPHOR_CACHE_DIR", &empty_cache)
+        .env("EPHOR_CACHE_DIR", empty_cache.path())
         .env("PATH", "")
         .output()
         .expect("run ephor terminal scan");
     assert_eq!(terminal.status.code(), Some(2));
     let out = String::from_utf8_lossy(&terminal.stdout);
     assert!(out.contains("ephor update"), "got: {out}");
-
-    let _ = fs::remove_dir_all(&empty_cache);
 }
 
 #[test]
 fn sca_scan_with_allow_partial_exits_zero_when_offline_db_missing() {
-    let empty_cache = temp_cache_dir("allow-partial");
-    fs::create_dir_all(&empty_cache).expect("create empty cache");
+    let empty_cache = TempDirGuard::new("ephor-sca-allow-partial");
     let target = sca_fixtures_dir().join("npm");
 
     let bin = env!("CARGO_BIN_EXE_ephor");
@@ -394,18 +377,15 @@ fn sca_scan_with_allow_partial_exits_zero_when_offline_db_missing() {
         .arg(&target)
         .args(["--only", "sca", "--allow-partial"])
         .args(["--format", "json"])
-        .env("EPHOR_CACHE_DIR", &empty_cache)
+        .env("EPHOR_CACHE_DIR", empty_cache.path())
         .env("PATH", "")
         .output()
         .expect("run ephor scan --allow-partial");
 
     assert_eq!(output.status.code(), Some(0));
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed: Value = serde_json::from_str(&stdout).expect("valid JSON report");
+    let parsed = common::parse_stdout_json(&output);
     assert_eq!(parsed["summary"]["engines_failed"], 1);
     assert_eq!(parsed["summary"]["total_active"], 0);
-
-    let _ = fs::remove_dir_all(&empty_cache);
 }
 
 #[test]
@@ -464,7 +444,7 @@ fn sca_pipeline_emits_canonical_json_and_sarif_for_all_five_ecosystems() {
 
 #[test]
 fn real_osv_scanner_offline_e2e_across_all_five_ecosystems() {
-    if std::env::var("EPHOR_RUN_REAL_ENGINES").is_err() {
+    if !real_engines_enabled() {
         return;
     }
 

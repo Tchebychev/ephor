@@ -260,14 +260,18 @@ async fn handle_claimed_scanner_job(
 
     let job_cancel = shutdown.child_token();
     let user_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let job_heartbeat_interval = effective_scanner_heartbeat_interval(
+        ctx.config.heartbeat_interval,
+        ctx.config.lease_timeout_secs,
+    )
+    .unwrap_or(ctx.config.heartbeat_interval)
+    .max(std::time::Duration::from_millis(200));
     let heartbeat = spawn_heartbeat_task(
         pool.clone(),
         queue_job.id,
         scan_job_id,
         ctx.config.worker_id.clone(),
-        ctx.config
-            .heartbeat_interval
-            .max(std::time::Duration::from_millis(200)),
+        job_heartbeat_interval,
         job_cancel.clone(),
         Arc::clone(&user_cancelled),
     );

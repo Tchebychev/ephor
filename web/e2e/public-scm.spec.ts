@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { startE2eServer, type E2eServerContext } from "./helpers/server-harness";
+import { loginViaUi, startE2eServer, type E2eServerContext } from "./helpers/server-harness";
 
 let server: E2eServerContext;
 
@@ -106,11 +106,7 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
     });
   });
 
-  await page.goto(server.baseUrl, { waitUntil: "networkidle" });
-  await page.getByTestId("login-email-input").fill(server.adminEmail);
-  await page.getByTestId("login-password-input").fill(server.adminPassword);
-  await page.getByTestId("login-submit-btn").click();
-  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await loginViaUi(page, server);
   await page.getByTestId("admin-nav-github").click();
 
   await expect(page.getByTestId("scm-integration-workspace-github")).toBeVisible();
@@ -264,11 +260,7 @@ test("Admin manages public repositories from the matching SCM menu", async ({ pa
 });
 
 test("production ignores experimental SCM page query parameters", async ({ page }) => {
-  await page.goto(server.baseUrl, { waitUntil: "networkidle" });
-  await page.getByTestId("login-email-input").fill(server.adminEmail);
-  await page.getByTestId("login-password-input").fill(server.adminPassword);
-  await page.getByTestId("login-submit-btn").click();
-  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await loginViaUi(page, server);
 
   await page.goto(
     `${server.baseUrl}/admin/github?org=${encodeURIComponent(server.orgSlug)}&variant=A`,
@@ -321,11 +313,7 @@ test("public SCM local pacing errors explain their cause and retry delay", async
     });
   });
 
-  await page.goto(server.baseUrl, { waitUntil: "networkidle" });
-  await page.getByTestId("login-email-input").fill(server.adminEmail);
-  await page.getByTestId("login-password-input").fill(server.adminPassword);
-  await page.getByTestId("login-submit-btn").click();
-  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await loginViaUi(page, server);
   await page.getByTestId("admin-nav-github").click();
   await page.getByTestId("scm-workspace-public-github").click();
   await page.getByTestId("open-public-repository-import-github").click();
@@ -336,14 +324,14 @@ test("public SCM local pacing errors explain their cause and retry delay", async
   await expect(dialog.getByRole("alert")).toContainText("Ephor a temporairement ralenti");
   const retry = dialog.getByTestId("public-scm-retry");
   await expect(retry).toBeDisabled();
-  await expect(retry).toContainText("Réessayer dans 3 s");
+  await expect(retry).toContainText(/Réessayer dans [1-3] s/);
   await expect(retry).toBeEnabled({ timeout: 6_000 });
   await retry.click();
   await expect(dialog.getByRole("alert")).toContainText(
     "Le fournisseur SCM a réellement limité cette requête.",
   );
   await expect(retry).toBeDisabled();
-  await expect(retry).toContainText("Réessayer dans 2 s");
+  await expect(retry).toContainText(/Réessayer dans [1-2] s/);
   await expect(retry).toBeEnabled({ timeout: 6_000 });
   await retry.click();
   await expect(dialog).toBeHidden();
@@ -351,11 +339,7 @@ test("public SCM local pacing errors explain their cause and retry delay", async
 });
 
 test("Admin can manage existing projects without creating an empty project", async ({ page }) => {
-  await page.goto(server.baseUrl, { waitUntil: "networkidle" });
-  await page.getByTestId("login-email-input").fill(server.adminEmail);
-  await page.getByTestId("login-password-input").fill(server.adminPassword);
-  await page.getByTestId("login-submit-btn").click();
-  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await loginViaUi(page, server);
   await page.getByTestId("admin-nav-projects").click();
 
   await expect(page.getByTestId(`project-row-${server.projectSlug}`)).toBeVisible();

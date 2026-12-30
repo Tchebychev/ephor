@@ -1,44 +1,17 @@
+mod common;
+
 use axum::http::StatusCode;
+use common::{login_as, AuthedSession};
 use ephor_server::test_harness::{TestServer, TestServerOptions};
-use reqwest::header::{COOKIE, ORIGIN, SET_COOKIE};
+use reqwest::header::{COOKIE, ORIGIN};
 use reqwest::Client;
 use serde_json::{json, Value};
 
 const ADMIN_EMAIL: &str = "public-scm-admin@ephor.local";
 const ADMIN_PASSWORD: &str = "Public-Scm-Admin-86!";
 
-struct AdminSession {
-    cookie: String,
-    csrf_token: String,
-}
-
-async fn login(client: &Client, base_url: &str) -> AdminSession {
-    let response = client
-        .post(format!("{base_url}/api/v1/auth/login"))
-        .json(&json!({
-            "email": ADMIN_EMAIL,
-            "password": ADMIN_PASSWORD
-        }))
-        .send()
-        .await
-        .expect("admin login request");
-    assert_eq!(response.status(), StatusCode::OK);
-    let cookie = response
-        .headers()
-        .get_all(SET_COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .find(|value| value.starts_with("ephor_session="))
-        .expect("session cookie")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .to_string();
-    let body: Value = response.json().await.expect("login response JSON");
-    AdminSession {
-        cookie,
-        csrf_token: body["csrf_token"].as_str().expect("CSRF token").to_string(),
-    }
+async fn login(client: &Client, base_url: &str) -> AuthedSession {
+    login_as(client, base_url, ADMIN_EMAIL, ADMIN_PASSWORD).await
 }
 
 async fn seed_github_token_and_quota_states(pool: &sqlx::PgPool, organization_id: uuid::Uuid) {
@@ -150,7 +123,7 @@ async fn public_scm_settings_do_not_expose_cache_or_scan_limit_controls() {
         .patch(&url)
         .header(COOKIE, &session.cookie)
         .header(ORIGIN, server.base_url())
-        .header("X-CSRF-Token", &session.csrf_token)
+        .header("X-CSRF-Token", &session.csrf)
         .json(&json!({"enabled": false}))
         .send()
         .await
@@ -161,7 +134,7 @@ async fn public_scm_settings_do_not_expose_cache_or_scan_limit_controls() {
         .patch(&url)
         .header(COOKIE, &session.cookie)
         .header(ORIGIN, server.base_url())
-        .header("X-CSRF-Token", &session.csrf_token)
+        .header("X-CSRF-Token", &session.csrf)
         .json(&json!({
             "inventory_cache_ttl_secs": 3600,
             "max_active_scan_jobs": 2

@@ -1,4 +1,7 @@
-use reqwest::header::{COOKIE, ORIGIN, SET_COOKIE};
+mod common;
+
+use common::{login_as as login, AuthedSession as Session};
+use reqwest::header::{COOKIE, ORIGIN};
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -10,11 +13,6 @@ const ADMIN_PASSWORD: &str = "Bulk-Delete-Admin-2026!";
 const LEAD_EMAIL: &str = "lead@bulk-delete.test";
 const LEAD_PASSWORD: &str = "Bulk-Delete-Lead-2026!";
 
-struct Session {
-    cookie: String,
-    csrf: String,
-}
-
 async fn start_server() -> Option<TestServer> {
     TestServer::spawn_with_options(TestServerOptions {
         bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
@@ -22,32 +20,6 @@ async fn start_server() -> Option<TestServer> {
         ..TestServerOptions::default()
     })
     .await
-}
-
-async fn login(client: &Client, base_url: &str, email: &str, password: &str) -> Session {
-    let response = client
-        .post(format!("{base_url}/api/v1/auth/login"))
-        .json(&json!({ "email": email, "password": password }))
-        .send()
-        .await
-        .expect("login request");
-    assert_eq!(response.status(), StatusCode::OK);
-
-    let cookie = response
-        .headers()
-        .get(SET_COOKIE)
-        .expect("session cookie")
-        .to_str()
-        .expect("cookie string")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .to_string();
-    let body: Value = response.json().await.expect("login JSON");
-    Session {
-        cookie,
-        csrf: body["csrf_token"].as_str().expect("CSRF token").to_string(),
-    }
 }
 
 async fn create_project(
