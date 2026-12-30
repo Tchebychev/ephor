@@ -1,5 +1,9 @@
+mod common;
+
 use std::io;
 use std::sync::{Arc, Mutex, OnceLock};
+
+use common::login_as;
 
 use ephor_server::observability::{
     build_json_fmt_layer, global_metrics, otlp_endpoint_from_value, record_outbound_error,
@@ -1012,26 +1016,8 @@ async fn login_session(
     email: &str,
     password: &str,
 ) -> (String, String) {
-    let resp = client
-        .post(format!("{base_url}/api/v1/auth/login"))
-        .json(&serde_json::json!({ "email": email, "password": password }))
-        .send()
-        .await
-        .expect("login request");
-    assert_eq!(resp.status(), StatusCode::OK);
-    let cookie = resp
-        .headers()
-        .get(reqwest::header::SET_COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(';').next())
-        .expect("Set-Cookie header")
-        .to_string();
-    let body: Value = resp.json().await.expect("login JSON");
-    let csrf = body["csrf_token"]
-        .as_str()
-        .expect("csrf_token in login response")
-        .to_string();
-    (cookie, csrf)
+    let session = login_as(client, base_url, email, password).await;
+    (session.cookie, session.csrf)
 }
 
 async fn seed_alert(

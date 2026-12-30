@@ -3,6 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 import {
   createE2eProject,
+  loginViaUi,
   startE2eServer,
   type E2eServerContext,
 } from "./helpers/server-harness";
@@ -18,11 +19,7 @@ test.afterAll(async () => {
 });
 
 async function login(page: Page, email: string, password: string) {
-  await page.goto(`${server.baseUrl}/admin/projects`);
-  await page.getByTestId("login-email-input").fill(email);
-  await page.getByTestId("login-password-input").fill(password);
-  await page.getByTestId("login-submit-btn").click();
-  await expect(page.getByTestId("admin-page")).toBeVisible();
+  await loginViaUi(page, server, { path: "/admin/projects", email, password });
 }
 
 test("project bulk selection is only available to organization admins", async ({ page }) => {

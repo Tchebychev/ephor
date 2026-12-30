@@ -1,5 +1,7 @@
 #![allow(clippy::too_many_lines)]
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -17,6 +19,7 @@ use axum::Router;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::Utc;
+use common::{login_as, loopback_test_ssrf_policy, AuthedSession};
 use ephor_core::model::{
     EngineOutcome, EngineStatus, Finding, Location, Pillar, Remediation, ScanReport, ScanSummary,
     Severity, SuppressedFinding, SuppressionSource,
@@ -29,11 +32,11 @@ use ephor_server::webhooks::signing::{
     decode_signing_secret, hmac_sha256, verify_v1, HEADER_WEBHOOK_ID, HEADER_WEBHOOK_SIGNATURE,
     HEADER_WEBHOOK_TIMESTAMP, WEBHOOK_SECRET_PREFIX,
 };
-use ephor_server::webhooks::MAX_WEBHOOK_PAYLOAD_BYTES;
+use ephor_server::webhooks::{JOB_TYPE_DELIVER_WEBHOOK, MAX_WEBHOOK_PAYLOAD_BYTES};
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
 };
-use reqwest::header::{AUTHORIZATION, COOKIE, ORIGIN, SET_COOKIE};
+use reqwest::header::{AUTHORIZATION, COOKIE, ORIGIN};
 use reqwest::Client;
 use rustls::ServerConfig as RustlsServerConfig;
 use rustls_pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -45,11 +48,6 @@ use uuid::Uuid;
 
 const ADMIN_EMAIL: &str = "admin@ephor.local";
 const ADMIN_PASS: &str = "Admin-Webhook-Pass-63!";
-
-struct AuthedSession {
-    cookie: String,
-    csrf: String,
-}
 
 #[derive(Debug, Clone)]
 struct CapturedWebhook {
@@ -201,38 +199,6 @@ impl DnsLookup for StaticDnsLookup {
             .ok_or_else(|| format!("no mock DNS entry for {host}"));
         Box::pin(async move { result })
     }
-}
-
-fn loopback_test_ssrf_policy() -> SsrfPolicy {
-    SsrfPolicy::new()
-        .allow_loopback_for_tests()
-        .allow_http(true)
-        .allow_cidr("127.0.0.1/32")
-        .expect("loopback CIDR")
-}
-
-async fn login_as(client: &Client, base_url: &str, email: &str, password: &str) -> AuthedSession {
-    let resp = client
-        .post(format!("{base_url}/api/v1/auth/login"))
-        .json(&json!({ "email": email, "password": password }))
-        .send()
-        .await
-        .expect("login request");
-    assert_eq!(resp.status(), StatusCode::OK);
-    let cookie = resp
-        .headers()
-        .get_all(SET_COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .find(|v| v.starts_with("ephor_session="))
-        .expect("Set-Cookie")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .to_string();
-    let body: Value = resp.json().await.expect("login json");
-    let csrf = body["csrf_token"].as_str().expect("csrf").to_string();
-    AuthedSession { cookie, csrf }
 }
 
 async fn create_user(
@@ -1080,11 +1046,22 @@ async fn scan_and_triage_events_enforce_20kib_limit_zero_snippets_secrets_and_mi
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        if !receiver_state.captured().is_empty() {
-            tokio::time::sleep(Duration::from_millis(120)).await;
+        let in_flight: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM jobs
+             WHERE job_type = $1 AND status IN ('pending', 'running')",
+        )
+        .bind(JOB_TYPE_DELIVER_WEBHOOK)
+        .fetch_one(server.pool())
+        .await
+        .expect("count in-flight webhook delivery jobs");
+        if !receiver_state.captured().is_empty() && in_flight == 0 {
             break;
         }
-        assert!(tokio::time::Instant::now() < deadline);
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for webhook delivery jobs to settle (captured={}, in_flight={in_flight})",
+            receiver_state.captured().len()
+        );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     let after_low = receiver_state.captured();

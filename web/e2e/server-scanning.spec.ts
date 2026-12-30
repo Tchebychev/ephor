@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { expect, test, type Page, type Route } from "@playwright/test";
 
-import { startE2eServer, type E2eServerContext } from "./helpers/server-harness";
+import { loginViaUi, startE2eServer, type E2eServerContext } from "./helpers/server-harness";
 
 let server: E2eServerContext;
 
@@ -14,10 +14,7 @@ test.afterAll(async () => {
 });
 
 async function login(page: Page, path: string, email: string, password: string) {
-  await page.goto(`${server.baseUrl}${path}`);
-  await page.getByTestId("login-email-input").fill(email);
-  await page.getByTestId("login-password-input").fill(password);
-  await page.getByTestId("login-submit-btn").click();
+  await loginViaUi(page, server, { path, email, password, waitForTestId: null });
 }
 
 test("PR/MR Delta scope is no longer available", async ({ page }) => {

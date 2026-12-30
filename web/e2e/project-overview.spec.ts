@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { startE2eServer, type E2eServerContext } from "./helpers/server-harness";
+import { loginViaUi, startE2eServer, type E2eServerContext } from "./helpers/server-harness";
 import type { ProjectResponse } from "../src/types/domain";
 
 let server: E2eServerContext;
@@ -64,11 +64,7 @@ test("project views show SCM integration, health labels, and risk-first sorting"
     },
   );
 
-  await page.goto(`${server.baseUrl}/?org=${server.orgSlug}`);
-  await page.getByTestId("login-email-input").fill(server.adminEmail);
-  await page.getByTestId("login-password-input").fill(server.adminPassword);
-  await page.getByTestId("login-submit-btn").click();
-  await expect(page.getByTestId("command-center-workbench")).toBeVisible();
+  await loginViaUi(page, server, { path: `/?org=${server.orgSlug}` });
   const sidebarText = await page.getByTestId("left-rail").innerText();
   expect(sidebarText.indexOf("Projets")).toBeLessThan(sidebarText.indexOf("Toutes les alertes"));
   await page.getByTestId("scope-projects-btn").click();
@@ -85,20 +81,19 @@ test("project views show SCM integration, health labels, and risk-first sorting"
     page.getByTestId("project-overview-integration-vulnerable-repo"),
   ).toHaveAttribute("title", "acme/vulnerable-repo");
 
-  const riskOrder = await page
-    .locator('[data-testid^="project-overview-row-"]')
-    .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-testid")));
-  expect(riskOrder).toEqual([
+  const readRowOrder = () =>
+    page
+      .locator('[data-testid^="project-overview-row-"]')
+      .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-testid")));
+
+  await expect.poll(readRowOrder).toEqual([
     "project-overview-row-critical-repo",
     "project-overview-row-vulnerable-repo",
     "project-overview-row-healthy-repo",
   ]);
 
   await page.locator("#projects-sort-select").selectOption("name_asc");
-  const alphabeticalOrder = await page
-    .locator('[data-testid^="project-overview-row-"]')
-    .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-testid")));
-  expect(alphabeticalOrder).toEqual([
+  await expect.poll(readRowOrder).toEqual([
     "project-overview-row-critical-repo",
     "project-overview-row-healthy-repo",
     "project-overview-row-vulnerable-repo",

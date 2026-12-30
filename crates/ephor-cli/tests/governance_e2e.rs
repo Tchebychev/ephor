@@ -1,8 +1,10 @@
+mod common;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
+use common::{workspace_root, TempDirGuard};
 use ephor_core::baseline::Baseline;
 use ephor_core::config::Config;
 use ephor_core::fingerprint::compute_fingerprint;
@@ -14,14 +16,8 @@ use ephor_core::scanner::{Capabilities, EngineError, EngineKind, ScanMode, ScanR
 use ephor_reporters::json::JsonReporter;
 use ephor_reporters::terminal::TerminalReporter;
 
-static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-
-fn temp_dir(label: &str) -> PathBuf {
-    let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("ephor-gov-{label}-{pid}-{seq}"));
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+fn temp_dir(label: &str) -> TempDirGuard {
+    TempDirGuard::new(&format!("ephor-gov-{label}"))
 }
 
 struct StaticScanner {
@@ -193,7 +189,7 @@ exclude = [
 ]
 "#;
     let config = Config::parse_toml(config_toml).expect("parse config");
-    let abs_gen = dir.join("generated").join("client.go");
+    let abs_gen = dir.path().join("generated").join("client.go");
     let abs_gen_str = abs_gen.to_string_lossy().to_string();
 
     let scanners = vec![
@@ -238,7 +234,7 @@ exclude = [
     ];
 
     let opts = run_options(
-        dir.clone(),
+        dir.path().to_path_buf(),
         Pillar::all().to_vec(),
         config.scan.exclude,
         false,
@@ -263,13 +259,11 @@ exclude = [
     let rendered = TerminalReporter.render(&report).expect("render terminal");
     assert!(rendered.contains("  [WARNING] "));
     assert!(rendered.contains("[invalid-glob"));
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn inline_waivers_suppress_valid_and_warn_on_expired() {
-    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let repo_root = workspace_root();
     let fixture = "tests/fixtures/suppressions/example.py";
     assert!(repo_root.join(fixture).is_file());
 
@@ -337,7 +331,7 @@ fn inline_waivers_on_temp_file_cover_same_line_and_expiry() {
         "eval(x)  # ephor:ignore[sast.js.no-eval] reason=\"Safe\" expires=\"2099-01-01\"\n",
         "eval(y)  # ephor:ignore[sast.js.no-eval] reason=\"Old\" expires=\"2021-03-15\"\n",
     );
-    fs::write(dir.join("app.js"), source).expect("write temp source");
+    fs::write(dir.path().join("app.js"), source).expect("write temp source");
 
     let scanners = vec![static_scanner(
         "opengrep",
@@ -348,7 +342,13 @@ fn inline_waivers_on_temp_file_cover_same_line_and_expiry() {
         ],
     )];
 
-    let opts = run_options(dir.clone(), vec![Pillar::Sast], Vec::new(), false, None);
+    let opts = run_options(
+        dir.path().to_path_buf(),
+        vec![Pillar::Sast],
+        Vec::new(),
+        false,
+        None,
+    );
     let report = Runner.run(&scanners, &opts);
 
     assert_eq!(report.suppressed.len(), 1);
@@ -356,8 +356,6 @@ fn inline_waivers_on_temp_file_cover_same_line_and_expiry() {
     assert_eq!(report.findings[0].fingerprint, "fp-exp");
     assert_eq!(report.warnings.len(), 1);
     assert!(report.warnings[0].contains("2021-03-15"));
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -372,7 +370,7 @@ fn honor_legacy_ignores_toggles_nosemgrep_and_gitleaks_allow() {
         "# nosemgrep: unrelated.rule\n",
         "cursor.execute(q3)\n",
     );
-    fs::write(dir.join("app.py"), source).expect("write source");
+    fs::write(dir.path().join("app.py"), source).expect("write source");
 
     let scanners = vec![
         static_scanner(
@@ -412,7 +410,7 @@ fn honor_legacy_ignores_toggles_nosemgrep_and_gitleaks_allow() {
     let strict_toml = "version = 1\n[suppressions]\nhonor_legacy_ignores = false";
     let strict_cfg = Config::parse_toml(strict_toml).expect("parse strict config");
     let strict_opts = run_options(
-        dir.clone(),
+        dir.path().to_path_buf(),
         vec![Pillar::Sast, Pillar::Secrets],
         Vec::new(),
         strict_cfg.suppressions.honor_legacy_ignores,
@@ -425,7 +423,7 @@ fn honor_legacy_ignores_toggles_nosemgrep_and_gitleaks_allow() {
     let legacy_toml = "version = 1\n[suppressions]\nhonor_legacy_ignores = true";
     let legacy_cfg = Config::parse_toml(legacy_toml).expect("parse legacy config");
     let legacy_opts = run_options(
-        dir.clone(),
+        dir.path().to_path_buf(),
         vec![Pillar::Sast, Pillar::Secrets],
         Vec::new(),
         legacy_cfg.suppressions.honor_legacy_ignores,
@@ -440,17 +438,15 @@ fn honor_legacy_ignores_toggles_nosemgrep_and_gitleaks_allow() {
         .suppressed
         .iter()
         .all(|s| s.source == SuppressionSource::LegacyInline));
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn baseline_survives_line_shifts_and_catches_new_findings() {
     let dir = temp_dir("baseline");
-    let src_dir = dir.join("src");
+    let src_dir = dir.path().join("src");
     fs::create_dir_all(&src_dir).expect("create src dir");
     let source_path = src_dir.join("app.py");
-    let baseline_path = dir.join(".ephor-baseline.json");
+    let baseline_path = dir.path().join(".ephor-baseline.json");
 
     let initial_source = concat!(
         "def find_user(cursor, uid):\n",
@@ -464,7 +460,13 @@ fn baseline_survives_line_shifts_and_catches_new_findings() {
         rule_id: "sast.py.sql-injection".to_string(),
     })];
 
-    let initial_opts = run_options(dir.clone(), vec![Pillar::Sast], Vec::new(), false, None);
+    let initial_opts = run_options(
+        dir.path().to_path_buf(),
+        vec![Pillar::Sast],
+        Vec::new(),
+        false,
+        None,
+    );
     let initial_report = Runner.run(&scanners, &initial_opts);
     assert_eq!(initial_report.findings.len(), 1);
     assert_eq!(initial_report.findings[0].location.start_line, 3);
@@ -481,7 +483,7 @@ fn baseline_survives_line_shifts_and_catches_new_findings() {
 
     let loaded = Baseline::load(&baseline_path).expect("load baseline");
     let shifted_opts = run_options(
-        dir.clone(),
+        dir.path().to_path_buf(),
         vec![Pillar::Sast],
         Vec::new(),
         false,
@@ -505,7 +507,7 @@ fn baseline_survives_line_shifts_and_catches_new_findings() {
     fs::write(&source_path, format!("{shifted_source}{new_fn}")).expect("write regression");
 
     let regression_opts = run_options(
-        dir.clone(),
+        dir.path().to_path_buf(),
         vec![Pillar::Sast],
         Vec::new(),
         false,
@@ -518,8 +520,6 @@ fn baseline_survives_line_shifts_and_catches_new_findings() {
         evaluate_exit_code(&regression_report, Severity::High, false),
         ExitCode::FindingsDetected
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 fn mock_sarif_payload(entries: &[(&str, &str, u32)]) -> String {
@@ -545,10 +545,9 @@ fn mock_sarif_payload(entries: &[(&str, &str, u32)]) -> String {
 #[test]
 fn cli_baseline_update_and_scan_workflow_survives_line_shifts() {
     let dir = temp_dir("cli-baseline");
-    fs::create_dir_all(&dir).expect("create temp dir");
-    let sarif_path = dir.join("plugin.sarif.json");
-    let baseline_path = dir.join(".ephor-baseline.json");
-    let config_path = dir.join("ephor.toml");
+    let sarif_path = dir.path().join("plugin.sarif.json");
+    let baseline_path = dir.path().join(".ephor-baseline.json");
+    let config_path = dir.path().join("ephor.toml");
 
     let initial = mock_sarif_payload(&[("sast.py.sql-injection", "Unsanitized SQL query", 3)]);
     fs::write(&sarif_path, initial).expect("write initial sarif");
@@ -575,7 +574,7 @@ fn cli_baseline_update_and_scan_workflow_survives_line_shifts() {
     let bin = env!("CARGO_BIN_EXE_ephor");
     let update_out = std::process::Command::new(bin)
         .args(["baseline", "update"])
-        .arg(&dir)
+        .arg(dir.path())
         .arg("--output")
         .arg(&baseline_path)
         .arg("--config")
@@ -590,7 +589,7 @@ fn cli_baseline_update_and_scan_workflow_survives_line_shifts() {
 
     let shifted_scan = std::process::Command::new(bin)
         .arg("scan")
-        .arg(&dir)
+        .arg(dir.path())
         .arg("--baseline")
         .arg(&baseline_path)
         .arg("--config")
@@ -607,7 +606,7 @@ fn cli_baseline_update_and_scan_workflow_survives_line_shifts() {
 
     let new_scan = std::process::Command::new(bin)
         .arg("scan")
-        .arg(&dir)
+        .arg(dir.path())
         .arg("--baseline")
         .arg(&baseline_path)
         .arg("--config")
@@ -615,6 +614,4 @@ fn cli_baseline_update_and_scan_workflow_survives_line_shifts() {
         .output()
         .expect("run ephor scan with new finding");
     assert_eq!(new_scan.status.code(), Some(1));
-
-    let _ = fs::remove_dir_all(&dir);
 }

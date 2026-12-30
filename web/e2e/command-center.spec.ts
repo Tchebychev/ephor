@@ -43,7 +43,7 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   });
 
   // 1. Unauthenticated visit renders LoginPage
-  await page.goto(server.baseUrl, { waitUntil: "networkidle" });
+  await page.goto(server.baseUrl);
   await expect(page.getByTestId("login-page")).toBeVisible();
 
   // Verify invalid credentials surface an inline error
@@ -248,7 +248,7 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   );
 
   // Full page reload confirms PostgreSQL session + triage state + Security Gate persist!
-  await page.reload({ waitUntil: "networkidle" });
+  await page.reload();
   await expect(page.getByTestId("command-center-workbench")).toBeVisible();
   await expect(page.getByTestId("bucket-count-open")).toHaveText("0");
   await expect(page.getByTestId("bucket-count-triaged")).toHaveText("3");
@@ -351,10 +351,7 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
   await expect(page.getByTestId("triage-btn-false_positive")).toBeEnabled();
 
   // 9b. Deep-link query parsing (?org=...&project=... and ?org=...&project=...&alert=...)
-  await page.goto(
-    `${server.baseUrl}/?org=${server.orgSlug}&project=${server.projectSlug}`,
-    { waitUntil: "networkidle" },
-  );
+  await page.goto(`${server.baseUrl}/?org=${server.orgSlug}&project=${server.projectSlug}`);
   await expect(page.getByTestId("command-center-workbench")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Payments API" })).toBeVisible();
   await expect(inspector).toHaveCount(0);
@@ -374,7 +371,7 @@ test("Command Center SPA: login, zero-CDN, filtering, redacted Secrets, live tri
 
   const projectUrl = `${server.baseUrl}/?org=${server.orgSlug}&project=${server.projectSlug}`;
   const alertUrl = `${projectUrl}&alert=${scaAlert!.id}`;
-  await page.goto(alertUrl, { waitUntil: "networkidle" });
+  await page.goto(alertUrl);
   await expect(page.getByTestId("command-center-workbench")).toBeVisible();
   await expect(gitRefPicker.getByText("Branche : main")).toBeVisible();
   await expect(page.getByTestId("inspector-fixed-version")).toContainText("2.3.1");

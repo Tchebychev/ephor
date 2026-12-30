@@ -1,47 +1,13 @@
+mod common;
+
+use common::login_as;
 use ephor_server::test_harness::{TestServer, TestServerOptions};
-use reqwest::header::{COOKIE, ORIGIN, SET_COOKIE};
+use reqwest::header::{COOKIE, ORIGIN};
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
 
 const ADMIN_EMAIL: &str = "admin@ephor.local";
 const ADMIN_PASS: &str = "Admin-Pass-Security-Gates-42!";
-
-struct AuthedSession {
-    cookie: String,
-    csrf: String,
-}
-
-async fn login_as(client: &Client, base_url: &str, email: &str, password: &str) -> AuthedSession {
-    let response = client
-        .post(format!("{base_url}/api/v1/auth/login"))
-        .json(&serde_json::json!({ "email": email, "password": password }))
-        .send()
-        .await
-        .expect("login request");
-    assert_eq!(
-        response.status(),
-        StatusCode::OK,
-        "login failed for {email}"
-    );
-
-    let cookie = response
-        .headers()
-        .get_all(SET_COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .find(|value| value.starts_with("ephor_session="))
-        .expect("session cookie")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .to_string();
-    let body: Value = response.json().await.expect("login response JSON");
-
-    AuthedSession {
-        cookie,
-        csrf: body["csrf_token"].as_str().expect("csrf token").to_string(),
-    }
-}
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]

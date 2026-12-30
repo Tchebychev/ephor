@@ -1,30 +1,29 @@
-use std::fs;
-use std::path::PathBuf;
-use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
+mod common;
 
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use common::{real_engines_enabled, TempDirGuard};
 use serde_json::Value;
 
-struct Project(PathBuf);
+struct Project(TempDirGuard);
 
 impl Project {
     /// `app` → `direct` → {`private-lib` → `shared`, `shared`}; the private registry URL
     /// carries a token that must never be printed.
     fn new(label: &str) -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!("ephor-deps-{label}-{nonce}"));
-        fs::create_dir_all(dir.join("cache")).expect("create project");
+        let dir = TempDirGuard::new(&format!("ephor-deps-{label}"));
+        fs::create_dir_all(dir.path().join("cache")).expect("create project");
         fs::write(
-            dir.join("Cargo.toml"),
+            dir.path().join("Cargo.toml"),
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ndirect = \"1\"\n",
         )
         .expect("write Cargo.toml");
         let private = concat!("registry+https://build:", "s3cr3t@crates.acme.corp/index");
         let public = "registry+https://github.com/rust-lang/crates.io-index";
         fs::write(
-            dir.join("Cargo.lock"),
+            dir.path().join("Cargo.lock"),
             format!(
                 r#"version = 3
 
@@ -56,21 +55,19 @@ source = "{public}"
         Self(dir)
     }
 
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+
     /// Runs `ephor` without any engine or vulnerability database.
     fn ephor(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_ephor"))
             .args(args)
-            .arg(&self.0)
-            .env("EPHOR_CACHE_DIR", self.0.join("cache"))
+            .arg(self.path())
+            .env("EPHOR_CACHE_DIR", self.path().join("cache"))
             .env("PATH", "")
             .output()
             .expect("run ephor")
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -147,12 +144,12 @@ fn deps_emits_json_and_requires_the_database_for_vulnerable_only() {
 #[test]
 fn deps_applies_sca_only_exclusions_to_manifest_discovery() {
     let project = Project::new("sca-excludes");
-    let fixture_dir = project.0.join("tests/fixtures");
+    let fixture_dir = project.path().join("tests/fixtures");
     fs::create_dir_all(&fixture_dir).expect("create fixture directory");
-    let lockfile = fs::read(project.0.join("Cargo.lock")).expect("read root Cargo.lock");
+    let lockfile = fs::read(project.path().join("Cargo.lock")).expect("read root Cargo.lock");
     fs::write(fixture_dir.join("Cargo.lock"), lockfile).expect("write fixture Cargo.lock");
     fs::write(
-        project.0.join("ephor.toml"),
+        project.path().join("ephor.toml"),
         r#"
 version = 1
 
@@ -173,7 +170,7 @@ exclude = ["**/tests/fixtures/**"]
 
 #[test]
 fn deps_vulnerable_keeps_only_the_paths_to_vulnerable_packages() {
-    if std::env::var_os("EPHOR_RUN_REAL_ENGINES").is_none() {
+    if !real_engines_enabled() {
         return;
     }
     let project = Project::new("vulnerable");
@@ -191,11 +188,11 @@ fn deps_vulnerable_keeps_only_the_paths_to_vulnerable_packages() {
         package("ephor-wrapper-fixture", "1.0.0", "\"regex\""),
         package("regex", "1.5.4", ""),
     );
-    fs::write(project.0.join("Cargo.lock"), lockfile).expect("write Cargo.lock");
+    fs::write(project.path().join("Cargo.lock"), lockfile).expect("write Cargo.lock");
 
     let output = Command::new(env!("CARGO_BIN_EXE_ephor"))
         .args(["deps", "--vulnerable"])
-        .arg(&project.0)
+        .arg(project.path())
         .output()
         .expect("run ephor");
 

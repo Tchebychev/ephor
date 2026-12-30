@@ -1,6 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
-import { startE2eServer, type E2eServerContext } from "./helpers/server-harness";
+import { loginViaUi, startE2eServer, type E2eServerContext } from "./helpers/server-harness";
 
 let server: E2eServerContext;
 
@@ -11,14 +11,6 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   await server?.stop();
 });
-
-async function loginToAudit(page: Page) {
-  await page.goto(`${server.baseUrl}/admin/audit`);
-  await page.getByTestId("login-email-input").fill(server.adminEmail);
-  await page.getByTestId("login-password-input").fill(server.adminPassword);
-  await page.getByTestId("login-submit-btn").click();
-  await expect(page.getByTestId("admin-page")).toBeVisible();
-}
 
 test("audit pagination follows the URL and CSV is available as a download format", async ({
   page,
@@ -44,7 +36,7 @@ test("audit pagination follows the URL and CSV is available as a download format
     await route.fulfill({ json: { items, total: 51 } });
   });
 
-  await loginToAudit(page);
+  await loginViaUi(page, server, { path: "/admin/audit" });
   await expect(page.getByTestId("audit-log-table").getByRole("row")).toHaveCount(26);
   await expect(page.getByTestId("audit-export-btn")).toHaveText(/Télécharger/);
   await expect(page.getByTestId("audit-export-format")).toHaveValue("json");

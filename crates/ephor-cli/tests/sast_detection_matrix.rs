@@ -1,8 +1,11 @@
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use common::{real_engines_enabled, workspace_root};
 use serde_json::Value;
 
 const VULNERABLE_MATRIX_REL: &str = "tests/fixtures/sast/matrix/vulnerable";
@@ -182,14 +185,6 @@ struct ParsedYamlRule {
     severity: Option<String>,
     cwe: Option<String>,
     confidence: Option<String>,
-}
-
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("ephor-cli crate sits two levels below workspace root")
-        .to_path_buf()
 }
 
 fn is_yaml_file(path: &Path) -> bool {
@@ -572,7 +567,7 @@ fn sast_matrix_fixtures_cover_all_five_languages_for_vulnerable_and_clean_corpor
 
 #[test]
 fn real_opengrep_detects_all_20_curated_rules_across_js_ts_python_go_and_java() {
-    if std::env::var("EPHOR_RUN_REAL_ENGINES").is_err() {
+    if !real_engines_enabled() {
         return;
     }
 
@@ -624,7 +619,7 @@ fn real_opengrep_detects_all_20_curated_rules_across_js_ts_python_go_and_java() 
 
 #[test]
 fn real_opengrep_reports_zero_false_positives_on_clean_five_language_corpus() {
-    if std::env::var("EPHOR_RUN_REAL_ENGINES").is_err() {
+    if !real_engines_enabled() {
         return;
     }
 

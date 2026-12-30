@@ -5,6 +5,8 @@
 //! - Admin CRUD, RBAC (`Admin` vs `SecurityLead` vs `Developer`), guided project import, and
 //!   Self-Managed HTTPS with custom private PEM CA through `OutboundHttpClient`.
 
+mod common;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,10 +19,9 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::Utc;
+use common::{login_as, loopback_test_ssrf_policy, test_keyring};
 use ephor_core::model::{ScanReport, ScanSummary};
-use ephor_server::crypto::KeyRing;
 use ephor_server::integrations::gitlab::webhook::sign_standard_webhook_v1;
-use ephor_server::net::SsrfPolicy;
 use ephor_server::test_harness::{TestServer, TestServerOptions};
 use rand_core::OsRng;
 use rcgen::{
@@ -41,18 +42,6 @@ use uuid::Uuid;
 
 const ADMIN_EMAIL: &str = "admin@gitlab-test.local";
 const ADMIN_PASS: &str = "GitLab-Adm1n-Pass!";
-
-fn test_keyring() -> KeyRing {
-    KeyRing::from_raw_key("v1", [0x5Au8; 32]).expect("valid test keyring")
-}
-
-fn loopback_test_ssrf_policy() -> SsrfPolicy {
-    SsrfPolicy::new()
-        .allow_loopback_for_tests()
-        .allow_cidr("127.0.0.0/8")
-        .expect("valid loopback CIDR")
-        .allow_http(true)
-}
 
 fn ephemeral_rsa_key() -> &'static RsaPrivateKey {
     static KEY: OnceLock<RsaPrivateKey> = OnceLock::new();
@@ -284,30 +273,8 @@ async fn login_session(
     email: &str,
     password: &str,
 ) -> (String, String) {
-    let resp = http
-        .post(format!("{base_url}/api/v1/auth/login"))
-        .json(&json!({ "email": email, "password": password }))
-        .send()
-        .await
-        .expect("login request");
-    assert_eq!(resp.status(), StatusCode::OK, "login must succeed");
-
-    let cookie = resp
-        .headers()
-        .get_all(reqwest::header::SET_COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .find_map(|s| {
-            s.split(';')
-                .next()
-                .filter(|p| p.starts_with("ephor_session="))
-        })
-        .expect("session cookie must be present")
-        .to_string();
-
-    let body: Value = resp.json().await.unwrap();
-    let csrf = body["csrf_token"].as_str().expect("csrf_token").to_string();
-    (cookie, csrf)
+    let session = login_as(http, base_url, email, password).await;
+    (session.cookie, session.csrf)
 }
 
 #[tokio::test]

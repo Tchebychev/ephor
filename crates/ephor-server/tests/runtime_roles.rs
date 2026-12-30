@@ -66,7 +66,35 @@ async fn run_server_supports_all_api_and_worker_roles_with_graceful_shutdown() {
 
         let handle = tokio::spawn(async move { run_server(config, registry, shutdown).await });
 
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        // Wait deterministically until bootstrap has populated the organization row, and verify
+        // the server task remains live until the shutdown cancellation signal fires.
+        let startup_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(
+                !handle.is_finished(),
+                "role {role:?} exited unexpectedly before shutdown signal"
+            );
+            let bootstrapped: bool =
+                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM organizations WHERE slug = $1)")
+                    .bind("acme")
+                    .fetch_one(db.pool())
+                    .await
+                    .expect("poll bootstrapped organization");
+            if bootstrapped {
+                // Yield once so the runtime enters its steady-state select loop before cancel.
+                tokio::task::yield_now().await;
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < startup_deadline,
+                "timed out waiting for role {role:?} to bootstrap organization"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            !handle.is_finished(),
+            "role {role:?} should stay running until shutdown is requested"
+        );
         trigger.cancel();
 
         let result = tokio::time::timeout(Duration::from_secs(5), handle)

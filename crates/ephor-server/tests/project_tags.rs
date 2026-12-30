@@ -1,3 +1,6 @@
+mod common;
+
+use common::{login_as, AuthedSession as Session};
 use reqwest::header::{COOKIE, ORIGIN};
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Map, Value};
@@ -7,34 +10,8 @@ use ephor_server::test_harness::{TestServer, TestServerOptions};
 const ADMIN_EMAIL: &str = "admin@project-tags.test";
 const ADMIN_PASSWORD: &str = "Project-Tags-Admin-2026!";
 
-struct Session {
-    cookie: String,
-    csrf: String,
-}
-
 async fn login(client: &Client, base_url: &str) -> Session {
-    let response = client
-        .post(format!("{base_url}/api/v1/auth/login"))
-        .json(&json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }))
-        .send()
-        .await
-        .expect("login request");
-    assert_eq!(response.status(), StatusCode::OK);
-
-    let cookie = response
-        .headers()
-        .get(reqwest::header::SET_COOKIE)
-        .expect("session cookie")
-        .to_str()
-        .expect("cookie string")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .to_string();
-    let body: Value = response.json().await.expect("login JSON");
-    let csrf = body["csrf_token"].as_str().expect("csrf token").to_string();
-
-    Session { cookie, csrf }
+    login_as(client, base_url, ADMIN_EMAIL, ADMIN_PASSWORD).await
 }
 
 #[tokio::test]

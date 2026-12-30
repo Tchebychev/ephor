@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { startE2eServer, type E2eServerContext } from "./helpers/server-harness";
+import { loginViaUi, startE2eServer, type E2eServerContext } from "./helpers/server-harness";
 
 let server: E2eServerContext;
 
@@ -272,12 +272,10 @@ test("split-view project and repository links navigate to Ephor and the linked S
         ],
       }),
   );
-  await page.goto(`${server.baseUrl}/admin/github`);
-  await page.getByTestId("login-email-input").fill(server.adminEmail);
-  await page.getByTestId("login-password-input").fill(server.adminPassword);
-  await page.getByTestId("login-submit-btn").click();
-
-  await expect(page.getByTestId("scm-integration-workspace-github")).toBeVisible();
+  await loginViaUi(page, server, {
+    path: "/admin/github",
+    waitForTestId: "scm-integration-workspace-github",
+  });
   const expectedProjectColumns = [
     "Projet Ephor",
     "Dépôt distant",

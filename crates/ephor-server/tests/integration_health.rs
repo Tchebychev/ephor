@@ -1,3 +1,6 @@
+mod common;
+
+use common::login_as;
 use reqwest::header::COOKIE;
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -15,26 +18,8 @@ async fn login(
     email: &str,
     password: &str,
 ) -> (String, String) {
-    let response = client
-        .post(format!("{base_url}/api/v1/auth/login"))
-        .json(&serde_json::json!({ "email": email, "password": password }))
-        .send()
-        .await
-        .expect("login request");
-    assert_eq!(response.status(), StatusCode::OK);
-    let cookie = response
-        .headers()
-        .get(reqwest::header::SET_COOKIE)
-        .expect("session cookie")
-        .to_str()
-        .expect("cookie string")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .to_string();
-    let body: Value = response.json().await.expect("login JSON");
-    let csrf = body["csrf_token"].as_str().expect("csrf token").to_string();
-    (cookie, csrf)
+    let session = login_as(client, base_url, email, password).await;
+    (session.cookie, session.csrf)
 }
 
 async fn create_user(

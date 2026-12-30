@@ -1,48 +1,22 @@
+mod common;
+
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use chrono::{Duration as ChronoDuration, Utc};
+use common::{login_as, AuthedSession};
 use ephor_core::model::{
     EngineOutcome, EngineStatus, Finding, Location, Pillar, Remediation, ScanReport, ScanSummary,
     Severity, SuppressedFinding, SuppressionSource,
 };
 use ephor_server::test_harness::{TestServer, TestServerOptions};
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, ORIGIN, SET_COOKIE};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, ORIGIN};
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 const ADMIN_EMAIL: &str = "admin@ephor.local";
 const ADMIN_PASS: &str = "Admin-Triage-Pass-55!";
-
-struct AuthedSession {
-    cookie: String,
-    csrf: String,
-}
-
-async fn login_as(client: &Client, base_url: &str, email: &str, password: &str) -> AuthedSession {
-    let resp = client
-        .post(format!("{base_url}/api/v1/auth/login"))
-        .json(&json!({ "email": email, "password": password }))
-        .send()
-        .await
-        .expect("login request");
-    assert_eq!(resp.status(), StatusCode::OK);
-    let cookie = resp
-        .headers()
-        .get_all(SET_COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .find(|v| v.starts_with("ephor_session="))
-        .expect("Set-Cookie")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .to_string();
-    let body: Value = resp.json().await.expect("login json");
-    let csrf = body["csrf_token"].as_str().expect("csrf").to_string();
-    AuthedSession { cookie, csrf }
-}
 
 async fn create_user(
     client: &Client,

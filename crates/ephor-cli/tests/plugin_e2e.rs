@@ -1,45 +1,31 @@
+mod common;
+
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use common::{init_git_repo, parse_stdout_json, run_git, TempDirGuard};
 use ephor_core::model::{Finding, Location, Pillar, Severity};
 use ephor_core::runner::{RunOptions, Runner};
 use ephor_core::scanner::{Capabilities, EngineError, EngineKind, ScanMode, ScanRequest, Scanner};
 use ephor_engines::plugin::sarif_cli::SarifCliPlugin;
-use serde_json::Value;
-
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug)]
-struct TempRepo(PathBuf);
+struct TempRepo(TempDirGuard);
 
 impl TempRepo {
     fn new(label: &str) -> Self {
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let path = std::env::temp_dir().join(format!("{label}-{pid}-{seq}-{nonce}"));
-        fs::create_dir_all(&path).expect("create temp repo dir");
-
-        run_git(&path, &["init"]);
-        run_git(&path, &["config", "user.name", "Ephor Plugin Test"]);
-        run_git(&path, &["config", "user.email", "plugin@ephor.local"]);
-        run_git(&path, &["config", "commit.gpgsign", "false"]);
-        Self(path)
+        Self(init_git_repo(label))
     }
 
     fn path(&self) -> &Path {
-        &self.0
+        self.0.path()
     }
 
     fn write_file(&self, rel_path: &str, content: &str) -> PathBuf {
-        let full = self.0.join(rel_path);
+        let full = self.path().join(rel_path);
         if let Some(parent) = full.parent() {
             fs::create_dir_all(parent).expect("create parent dirs");
         }
@@ -49,26 +35,9 @@ impl TempRepo {
 
     fn commit_file(&self, rel_path: &str, content: &str) {
         self.write_file(rel_path, content);
-        run_git(&self.0, &["add", rel_path]);
-        run_git(&self.0, &["commit", "-m", "update fixture"]);
+        run_git(self.path(), &["add", rel_path]);
+        run_git(self.path(), &["commit", "-m", "update fixture"]);
     }
-}
-
-impl Drop for TempRepo {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn run_git(repo: &Path, args: &[&str]) {
-    let output = Command::new("git")
-        .current_dir(repo)
-        .args(args)
-        .output()
-        .expect("invoke git");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let ok = output.status.success();
-    assert!(ok, "git {args:?} failed: {stderr}");
 }
 
 fn file_uri_for(path: &Path) -> String {
@@ -91,14 +60,6 @@ fn run_ephor_scan(target: &Path, extra_args: &[&str]) -> Output {
         .args(extra_args)
         .output()
         .expect("execute ephor scan")
-}
-
-fn parse_stdout_json(output: &Output) -> Value {
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    serde_json::from_str(&stdout).unwrap_or_else(|err| {
-        panic!("expected valid JSON ({err})\nstdout:\n{stdout}\nstderr:\n{stderr}")
-    })
 }
 
 #[derive(Debug)]

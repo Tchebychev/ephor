@@ -1,6 +1,8 @@
 //! Black-box integration tests for opt-in server-side scanning (`ScanJob`, `--role scanner`,
 //! hardened full-history Git fetch, queue segregation, and unified `ScanRun` correlation; ADR 0008).
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,11 +19,14 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
+use common::{
+    login_as as login, loopback_test_ssrf_policy as loopback_policy, test_keyring,
+    AuthedSession as Authed, TempDirGuard,
+};
 use ephor_core::fingerprint::compute_fingerprint;
 use ephor_core::model::{Finding, Location, Pillar, Severity};
 use ephor_core::scanner::{Capabilities, EngineError, EngineKind, ScanRequest, Scanner};
 use ephor_engines::secrets::native::scanner::NativeSecretsScanner;
-use ephor_server::crypto::KeyRing;
 use ephor_server::net::SsrfPolicy;
 use ephor_server::scanner::EngineProvider;
 use ephor_server::test_harness::{TestServer, TestServerOptions};
@@ -38,49 +43,8 @@ const DEV_PASS: &str = "StrongDevPass!2026";
 const VIEWER_EMAIL: &str = "viewer@scanner.test";
 const VIEWER_PASS: &str = "StrongViewerPass!2026";
 
-struct Authed {
-    cookie: String,
-    csrf: String,
-}
-
-async fn login(client: &Client, base: &str, email: &str, password: &str) -> Authed {
-    let resp = client
-        .post(format!("{base}/api/v1/auth/login"))
-        .json(&json!({ "email": email, "password": password }))
-        .send()
-        .await
-        .expect("login");
-    assert_eq!(resp.status(), StatusCode::OK);
-    let cookie = resp
-        .headers()
-        .get_all("set-cookie")
-        .iter()
-        .find_map(|v| v.to_str().ok())
-        .expect("session cookie")
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string();
-    let body: Value = resp.json().await.expect("login json");
-    Authed {
-        cookie,
-        csrf: body["csrf_token"].as_str().unwrap().to_string(),
-    }
-}
-
-fn test_keyring() -> KeyRing {
-    KeyRing::from_raw_key("scan-v1", [0x42u8; 32]).expect("test keyring")
-}
-
 fn test_gitlab_bot_token() -> &'static str {
     concat!("gl", "pat", "-", "ephor-test-token-2026")
-}
-
-fn loopback_policy() -> SsrfPolicy {
-    SsrfPolicy::new()
-        .allow_http(true)
-        .allow_loopback_for_tests()
-        .with_allowed_cidr("127.0.0.0/8".parse().expect("loopback cidr"))
 }
 
 /// Deterministic SAST engine emitting one finding for every `.rs` file containing `UNSAFE_MARKER`.
@@ -203,26 +167,6 @@ impl EngineProvider for HybridTestEngineProvider {
             }
         }
         out
-    }
-}
-
-struct TempDirGuard(PathBuf);
-
-impl TempDirGuard {
-    fn new(prefix: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("{prefix}-{}", Uuid::new_v4().simple()));
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
