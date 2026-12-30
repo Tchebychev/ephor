@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - [**breaking**] remove PR/MR Delta scan support ([#124](https://github.com/Tchebychev/ephor/pull/124))
 
-## [0.4.0](https://github.com/Tchebychev/ephor/compare/0.3.0...0.4.0) - 2026-12-28
+## [0.4.0](https://github.com/Tchebychev/ephor/compare/0ae69d92dc3a8dbf0f6047426e30fdee16970d55...b24e741bef9c16cc0561b90e843a2a2f4da40279) - 2026-12-28
 
 ### Added
 
@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - *(security gates)* support nested `AND`/`OR` condition groups in one policy
 
-## [0.3.0](https://github.com/Tchebychev/ephor/compare/0.2.0...0.3.0) - 2026-12-17
+## [0.3.0](https://github.com/Tchebychev/ephor/compare/4b5d5f5c3365432777497ab97a9d2b9e18cff7b5...0ae69d92dc3a8dbf0f6047426e30fdee16970d55) - 2026-12-17
 
 ### Added
 
@@ -34,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(secrets)* switch native Rust secrets engine to default ([#36](https://github.com/Tchebychev/ephor/pull/36))
 - *(secrets)* implement native Scanner for working tree and Git ([#34](https://github.com/Tchebychev/ephor/pull/34))
 
-## [0.2.0](https://github.com/Tchebychev/ephor/compare/0.1.0...0.2.0) - 2026-12-17
+## [0.2.0](https://github.com/Tchebychev/ephor/compare/2c4bd190c3e11d2eb3459724aaeaadc807525e1d...4b5d5f5c3365432777497ab97a9d2b9e18cff7b5) - 2026-12-17
 
 ### Added
 
