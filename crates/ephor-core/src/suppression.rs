@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::model::{Finding, SuppressionSource};
@@ -91,6 +92,35 @@ pub enum SuppressionCheck {
     None,
 }
 
+/// Per-scan file cache avoiding repeated disk reads when multiple findings share a source file.
+#[derive(Debug, Default)]
+pub(crate) struct SuppressionFileCache {
+    files: HashMap<PathBuf, Option<String>>,
+}
+
+impl SuppressionFileCache {
+    pub(crate) fn check(
+        &mut self,
+        root: &Path,
+        finding: &Finding,
+        honor_legacy: bool,
+        today_ymd: &str,
+    ) -> SuppressionCheck {
+        if finding.location.start_line == 0 {
+            return SuppressionCheck::None;
+        }
+        let candidate_path = resolve_candidate_path(root, &finding.location.file);
+        let content = self
+            .files
+            .entry(candidate_path)
+            .or_insert_with_key(|path| fs::read_to_string(path).ok());
+        let Some(content) = content.as_deref() else {
+            return SuppressionCheck::None;
+        };
+        check_finding_suppression_in_content(content, finding, honor_legacy, today_ymd)
+    }
+}
+
 /// Checks whether a finding is suppressed by an inline comment on its start line or preceding line.
 pub fn check_finding_suppression(
     root: &Path,
@@ -102,18 +132,28 @@ pub fn check_finding_suppression(
         return SuppressionCheck::None;
     }
 
-    let candidate_path = {
-        let path = Path::new(&finding.location.file);
-        if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            root.join(path)
-        }
-    };
-
+    let candidate_path = resolve_candidate_path(root, &finding.location.file);
     let Ok(content) = fs::read_to_string(candidate_path) else {
         return SuppressionCheck::None;
     };
+    check_finding_suppression_in_content(&content, finding, honor_legacy, today_ymd)
+}
+
+fn resolve_candidate_path(root: &Path, file: &str) -> PathBuf {
+    let path = Path::new(file);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    }
+}
+
+fn check_finding_suppression_in_content(
+    content: &str,
+    finding: &Finding,
+    honor_legacy: bool,
+    today_ymd: &str,
+) -> SuppressionCheck {
     let lines: Vec<&str> = content.lines().collect();
     let Ok(idx) = usize::try_from(finding.location.start_line.saturating_sub(1)) else {
         return SuppressionCheck::None;

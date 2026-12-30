@@ -10,6 +10,7 @@ use crate::scanner::{DiffScope, ScanMode};
 const SCA_FILES: &[&str] = &[
     "package.json",
     "package-lock.json",
+    "npm-shrinkwrap.json",
     "pnpm-lock.yaml",
     "yarn.lock",
     "requirements.txt",
@@ -25,6 +26,9 @@ const SCA_FILES: &[&str] = &[
     "gradle.lockfile",
     "Cargo.toml",
     "Cargo.lock",
+    "composer.json",
+    "composer.lock",
+    "packages.lock.json",
 ];
 
 const STAGED_UNIFIED_ARGS: &[&str] = &[
@@ -46,18 +50,25 @@ pub enum GitError {
     CommandFailed(String),
 }
 
-#[derive(Debug, Clone, Copy)]
-struct HunkHeader {
-    removed_count: u32,
-    added_start: u32,
-    added_count: u32,
+/// Parsed line counts and post-image start line from a unified diff `@@ -r,rc +a,ac @@` header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnifiedDiffHunk {
+    pub removed_count: u32,
+    pub added_start: u32,
+    pub added_count: u32,
 }
 
-/// Returns `true` when `path` is a manifest or lockfile relevant to V1 SCA ecosystems.
+/// Returns `true` when `path` is a manifest or lockfile relevant to supported SCA ecosystems.
 pub fn is_sca_manifest_or_lockfile(path: &str) -> bool {
     let normalized = normalize_path(path);
     let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
     SCA_FILES.contains(&file_name)
+        || file_name
+            .strip_prefix("packages.")
+            .and_then(|rest| rest.strip_suffix(".lock.json"))
+            .is_some_and(|project| {
+                !project.is_empty() && !project.starts_with('.') && !project.ends_with('.')
+            })
 }
 
 /// Resolves the pillar-aware diff scope for `--diff <base_ref>` and `--staged` modes.
@@ -175,11 +186,11 @@ pub fn parse_unified_diff_hunks(diff: &str) -> BTreeMap<String, Vec<(u32, u32)>>
         }
 
         if let Some(rest) = line.strip_prefix("+++ ") {
-            current_file = parse_plus_header_path(rest);
+            current_file = parse_unified_diff_plus_path(rest);
             continue;
         }
 
-        let Some(hunk) = parse_hunk_header(line) else {
+        let Some(hunk) = parse_unified_diff_hunk_header(line) else {
             continue;
         };
         remaining_removed = hunk.removed_count;
@@ -281,7 +292,8 @@ fn consume_hunk_body_line(
     line.starts_with('\\')
 }
 
-fn parse_hunk_header(line: &str) -> Option<HunkHeader> {
+/// Parses a unified diff hunk header (`@@ -<old> +<new> @@`) into its line counts and post-image start.
+pub fn parse_unified_diff_hunk_header(line: &str) -> Option<UnifiedDiffHunk> {
     let after_open = line.strip_prefix("@@ ")?;
     let end_marker = after_open.find(" @@")?;
     let header_body = &after_open[..end_marker];
@@ -293,7 +305,7 @@ fn parse_hunk_header(line: &str) -> Option<HunkHeader> {
     let (_removed_start, removed_count) = parse_hunk_range(before_spec)?;
     let (added_start, added_count) = parse_hunk_range(after_spec)?;
 
-    Some(HunkHeader {
+    Some(UnifiedDiffHunk {
         removed_count,
         added_start,
         added_count,
@@ -311,7 +323,9 @@ fn parse_hunk_range(spec: &str) -> Option<(u32, u32)> {
     }
 }
 
-fn parse_plus_header_path(rest: &str) -> Option<String> {
+/// Parses the target file path after `+++ ` in a unified diff header, handling Git's quoted
+/// octal/C-escaped paths, trailing tab delimiters, `b/` prefixes, and `/dev/null`.
+pub fn parse_unified_diff_plus_path(rest: &str) -> Option<String> {
     let raw_path = if rest.starts_with('"') {
         extract_quoted_token(rest)
     } else {
@@ -419,9 +433,18 @@ mod tests {
         assert!(is_sca_manifest_or_lockfile(
             "services/api/package-lock.json"
         ));
+        assert!(is_sca_manifest_or_lockfile("npm-shrinkwrap.json"));
         assert!(is_sca_manifest_or_lockfile(r"backend\uv.lock"));
         assert!(is_sca_manifest_or_lockfile("Cargo.lock"));
         assert!(is_sca_manifest_or_lockfile("pom.xml"));
+        assert!(is_sca_manifest_or_lockfile("composer.json"));
+        assert!(is_sca_manifest_or_lockfile("php/composer.lock"));
+        assert!(is_sca_manifest_or_lockfile("dotnet/packages.lock.json"));
+        assert!(is_sca_manifest_or_lockfile("dotnet/packages.web.lock.json"));
+        assert!(is_sca_manifest_or_lockfile(
+            "dotnet/packages.MyCompany.Api.lock.json"
+        ));
+        assert!(!is_sca_manifest_or_lockfile("dotnet/packages..lock.json"));
         assert!(!is_sca_manifest_or_lockfile("src/main.rs"));
     }
 

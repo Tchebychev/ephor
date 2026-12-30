@@ -194,6 +194,7 @@ impl GitleaksAdapter {
         &self,
         subcommand_args: &[OsString],
         target: &Path,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Vec<Finding>, EngineError> {
         let mut cmd = Command::new(&self.binary);
         cmd.args(subcommand_args)
@@ -210,15 +211,7 @@ impl GitleaksAdapter {
             cmd.arg("--config").arg(cfg);
         }
 
-        let output = cmd.output().map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                EngineError::MissingBinary {
-                    binary: self.binary.display().to_string(),
-                }
-            } else {
-                EngineError::ExecutionFailed(err.to_string())
-            }
-        })?;
+        let output = crate::process::run_cancellable_output(&mut cmd, &self.binary, cancel)?;
 
         if !output.status.success() {
             let raw_stderr = String::from_utf8_lossy(&output.stderr);
@@ -233,9 +226,13 @@ impl GitleaksAdapter {
         parse_gitleaks_json_with_target(&stdout, Some(target))
     }
 
-    fn scan_directory(&self, target: &Path) -> Result<Vec<Finding>, EngineError> {
+    fn scan_directory(
+        &self,
+        target: &Path,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Vec<Finding>, EngineError> {
         let args = [OsString::from("dir"), OsString::from(target)];
-        self.execute_gitleaks(&args, target)
+        self.execute_gitleaks(&args, target, cancel)
     }
 
     fn scan_git(
@@ -243,9 +240,10 @@ impl GitleaksAdapter {
         target: &Path,
         log_opts: Option<&str>,
         staged: bool,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Vec<Finding>, EngineError> {
         let args = build_git_args(target, log_opts, staged);
-        self.execute_gitleaks(&args, target)
+        self.execute_gitleaks(&args, target, cancel)
     }
 }
 
@@ -288,20 +286,28 @@ impl Scanner for GitleaksAdapter {
     }
 
     fn scan(&self, request: &ScanRequest) -> Result<Vec<Finding>, EngineError> {
+        self.scan_cancellable(request, None)
+    }
+
+    fn scan_cancellable(
+        &self,
+        request: &ScanRequest,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Vec<Finding>, EngineError> {
         match &request.mode {
             ScanMode::Full => {
-                let dir_findings = self.scan_directory(&request.target)?;
+                let dir_findings = self.scan_directory(&request.target, cancel)?;
                 if is_git_repo(&request.target) {
-                    let history_findings = self.scan_git(&request.target, None, false)?;
+                    let history_findings = self.scan_git(&request.target, None, false, cancel)?;
                     Ok(merge_findings(dir_findings, history_findings))
                 } else {
                     Ok(dir_findings)
                 }
             }
-            ScanMode::Staged => self.scan_git(&request.target, None, true),
+            ScanMode::Staged => self.scan_git(&request.target, None, true, cancel),
             ScanMode::Diff { base_ref } => {
                 let range = resolve_diff_git_range(base_ref, request.diff_scope.as_ref());
-                self.scan_git(&request.target, Some(&range), false)
+                self.scan_git(&request.target, Some(&range), false, cancel)
             }
         }
     }
@@ -1139,5 +1145,22 @@ mod tests {
             let parsed = parse_gitleaks_json(raw).expect("empty output must succeed");
             assert_eq!(parsed, Vec::<Finding>::new());
         }
+    }
+
+    #[test]
+    fn scan_cancellable_aborts_immediately_when_already_cancelled() {
+        let adapter = GitleaksAdapter::new(PathBuf::from("nonexistent-gitleaks-bin"), None);
+        let request = ScanRequest {
+            target: PathBuf::from("."),
+            mode: ScanMode::Full,
+            diff_scope: None,
+            excludes: Vec::new(),
+            offline: true,
+        };
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let err = adapter
+            .scan_cancellable(&request, Some(&cancel))
+            .unwrap_err();
+        assert!(matches!(err, EngineError::ExecutionFailed(msg) if msg == "cancelled"));
     }
 }
