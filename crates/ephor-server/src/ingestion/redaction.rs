@@ -77,7 +77,7 @@ static KNOWN_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
         r"|hvs\.[A-Za-z0-9_\-]{16,}",
         r"|dckr_pat_[A-Za-z0-9_\-]{16,}",
         r"|hf_[A-Za-z0-9]{20,}",
-        r"|ephor_(?:org|proj)_[A-Za-z0-9_\-]{16,}",
+        r"|ephor_(?:org|proj|user)_[A-Za-z0-9_\-]{16,}",
         r")"
     ))
     .expect("valid known token regex")
@@ -902,5 +902,13 @@ mod tests {
             .expect("commit metadata string");
         assert_ne!(sanitized_commit, token);
         assert!(sanitized_commit.contains("REDACTED"));
+    }
+
+    #[test]
+    fn scrubs_personal_ephor_user_api_tokens_in_secret_text() {
+        let user_token = ["ephor_", "user_", "AbCdEfGhIjKlMnOpQrStUvWx"].concat();
+        let scrubbed = scrub_text_for_secrets(&format!("leaked token {user_token} in config"));
+        assert!(!scrubbed.contains(&user_token));
+        assert!(scrubbed.contains("REDACTED"));
     }
 }

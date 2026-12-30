@@ -4,22 +4,42 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Fixed/sliding-window rate limiter tracking authentication attempts per client IP and per email.
+const PRUNE_THRESHOLD_PER_MAP: usize = 2048;
+const MAX_BUCKETS_PER_MAP: usize = 8192;
+
+#[derive(Debug, Default)]
+struct RateLimitBuckets {
+    ip: HashMap<String, VecDeque<Instant>>,
+    email: HashMap<String, VecDeque<Instant>>,
+}
+
+/// Fixed/sliding-window rate limiter tracking authentication attempts independently per client IP
+/// and per normalized email with bounded memory per dimension.
 #[derive(Debug)]
 pub struct LoginRateLimiter {
     max_attempts: u32,
     window: Duration,
-    buckets: Mutex<HashMap<String, VecDeque<Instant>>>,
+    max_buckets_per_map: usize,
+    buckets: Mutex<RateLimitBuckets>,
 }
 
 impl LoginRateLimiter {
     /// Creates a new [`LoginRateLimiter`] permitting `max_attempts` attempts within `window`
-    /// per independent key (`ip:<addr>` and `email:<normalized>`).
+    /// independently for each client IP and each normalized email.
     pub fn new(max_attempts: u32, window: Duration) -> Self {
+        Self::with_max_buckets_per_map(max_attempts, window, MAX_BUCKETS_PER_MAP)
+    }
+
+    fn with_max_buckets_per_map(
+        max_attempts: u32,
+        window: Duration,
+        max_buckets_per_map: usize,
+    ) -> Self {
         Self {
             max_attempts: max_attempts.max(1),
             window: window.max(Duration::from_secs(1)),
-            buckets: Mutex::new(HashMap::new()),
+            max_buckets_per_map: max_buckets_per_map.max(4),
+            buckets: Mutex::new(RateLimitBuckets::default()),
         }
     }
 
@@ -33,29 +53,26 @@ impl LoginRateLimiter {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let ip_key = format!("ip:{client_ip}");
-        let email_key = format!("email:{normalized_email}");
+        let max_attempts = self.max_attempts as usize;
+        let ip_wait = check_map_bucket(&mut guard.ip, client_ip, now, self.window, max_attempts);
+        let email_wait = check_map_bucket(
+            &mut guard.email,
+            normalized_email,
+            now,
+            self.window,
+            max_attempts,
+        );
+        let retry_after = match (ip_wait, email_wait) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
 
-        let mut retry_after: Option<u64> = None;
-        for key in [&ip_key, &email_key] {
-            if let Some(entries) = guard.get_mut(key) {
-                prune_old(entries, now, self.window);
-                if entries.len() >= self.max_attempts as usize {
-                    let wait = entries
-                        .front()
-                        .and_then(|oldest| self.window.checked_sub(now.duration_since(*oldest)))
-                        .map_or(1, |d| d.as_secs().max(1));
-                    retry_after = Some(retry_after.map_or(wait, |prev| prev.max(wait)));
-                }
-            }
+        let prune_threshold = PRUNE_THRESHOLD_PER_MAP.min(self.max_buckets_per_map);
+        if guard.ip.len() > prune_threshold {
+            prune_empty_buckets(&mut guard.ip, now, self.window);
         }
-
-        // Periodically keep map bounded by dropping empty buckets.
-        if guard.len() > 4096 {
-            guard.retain(|_, entries| {
-                prune_old(entries, now, self.window);
-                !entries.is_empty()
-            });
+        if guard.email.len() > prune_threshold {
+            prune_empty_buckets(&mut guard.email, now, self.window);
         }
 
         match retry_after {
@@ -72,14 +89,23 @@ impl LoginRateLimiter {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        for key in [
-            format!("ip:{client_ip}"),
-            format!("email:{normalized_email}"),
-        ] {
-            let entries = guard.entry(key).or_default();
-            prune_old(entries, now, self.window);
-            entries.push_back(now);
-        }
+        let max_attempts = self.max_attempts as usize;
+        record_in_map(
+            &mut guard.ip,
+            client_ip,
+            now,
+            self.window,
+            self.max_buckets_per_map,
+            max_attempts,
+        );
+        record_in_map(
+            &mut guard.email,
+            normalized_email,
+            now,
+            self.window,
+            self.max_buckets_per_map,
+            max_attempts,
+        );
     }
 
     /// Clears the per-email failure counter after a successful login.
@@ -88,7 +114,70 @@ impl LoginRateLimiter {
             .buckets
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.remove(&format!("email:{normalized_email}"));
+        guard.email.remove(normalized_email);
+    }
+}
+
+fn check_map_bucket(
+    map: &mut HashMap<String, VecDeque<Instant>>,
+    key: &str,
+    now: Instant,
+    window: Duration,
+    max_attempts: usize,
+) -> Option<u64> {
+    let entries = map.get_mut(key)?;
+    prune_old(entries, now, window);
+    if entries.len() >= max_attempts {
+        let wait = entries
+            .front()
+            .and_then(|oldest| window.checked_sub(now.duration_since(*oldest)))
+            .map_or(1, |d| d.as_secs().max(1));
+        Some(wait)
+    } else {
+        None
+    }
+}
+
+fn record_in_map(
+    map: &mut HashMap<String, VecDeque<Instant>>,
+    key: &str,
+    now: Instant,
+    window: Duration,
+    max_buckets: usize,
+    max_attempts: usize,
+) {
+    if !map.contains_key(key) && map.len() >= max_buckets {
+        prune_empty_buckets(map, now, window);
+        if map.len() >= max_buckets {
+            evict_one_bucket(map, max_attempts);
+        }
+    }
+    let entries = map.entry(key.to_string()).or_default();
+    prune_old(entries, now, window);
+    entries.push_back(now);
+}
+
+fn prune_empty_buckets(
+    buckets: &mut HashMap<String, VecDeque<Instant>>,
+    now: Instant,
+    window: Duration,
+) {
+    buckets.retain(|_, entries| {
+        prune_old(entries, now, window);
+        !entries.is_empty()
+    });
+}
+
+/// Evicts one bucket when a map reaches its capacity, always preferring non-throttled buckets
+/// over actively locked-out buckets so spray traffic cannot clear active lockouts.
+fn evict_one_bucket(buckets: &mut HashMap<String, VecDeque<Instant>>, max_attempts: usize) {
+    let victim = buckets
+        .iter()
+        .min_by_key(|(_, entries)| (entries.len() >= max_attempts, entries.back().copied()))
+        .map(|(k, _)| k.clone());
+
+    if let Some(key) = victim {
+        buckets.remove(&key);
     }
 }
 
@@ -99,5 +188,69 @@ fn prune_old(entries: &mut VecDeque<Instant>, now: Instant, window: Duration) {
         } else {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_memory_under_email_spray_while_preserving_ip_throttling() {
+        let limiter = LoginRateLimiter::with_max_buckets_per_map(3, Duration::from_secs(60), 8);
+        for i in 0..50 {
+            limiter.record_failure("203.0.113.10", &format!("victim{i}@example.com"));
+        }
+
+        let guard = limiter.buckets.lock().expect("lock buckets");
+        assert!(
+            guard.email.len() <= 8,
+            "expected bounded email map, got {}",
+            guard.email.len()
+        );
+        assert!(
+            guard.ip.len() <= 8,
+            "expected bounded ip map, got {}",
+            guard.ip.len()
+        );
+        drop(guard);
+
+        assert!(
+            limiter
+                .check_allowed("203.0.113.10", "brand-new@example.com")
+                .is_err(),
+            "active IP bucket must survive email-spray eviction"
+        );
+    }
+
+    #[test]
+    fn preserves_locked_out_email_under_multi_ip_and_dummy_email_spray() {
+        let limiter = LoginRateLimiter::with_max_buckets_per_map(3, Duration::from_secs(60), 6);
+        for attempt in 0..3 {
+            limiter.record_failure(&format!("198.51.100.{attempt}"), "target@example.com");
+        }
+        assert!(limiter
+            .check_allowed("198.51.100.99", "target@example.com")
+            .is_err());
+
+        // Spray many distinct IPs and dummy emails (below threshold) to trigger eviction.
+        for i in 0..50 {
+            limiter.record_failure(
+                &format!("203.0.113.{}", i % 250),
+                &format!("dummy-{i}@example.com"),
+            );
+        }
+
+        let guard = limiter.buckets.lock().expect("lock buckets");
+        assert!(guard.ip.len() <= 6);
+        assert!(guard.email.len() <= 6);
+        drop(guard);
+
+        assert!(
+            limiter
+                .check_allowed("192.0.2.1", "target@example.com")
+                .is_err(),
+            "actively locked-out email must not be evicted by multi-IP or dummy-email churn"
+        );
     }
 }

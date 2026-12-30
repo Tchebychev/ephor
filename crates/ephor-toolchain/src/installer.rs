@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
@@ -15,6 +15,10 @@ use crate::manifest::{
     current_target_triple, ArchiveFormat, PinnedArtifact, ToolId, ToolchainManifest,
 };
 use crate::resolver::{executable_name, ToolchainResolver};
+
+const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const DOWNLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Errors emitted during explicit opt-in `setup` / `update` operations.
 #[derive(Debug, Error)]
@@ -68,13 +72,24 @@ impl ToolchainInstaller {
             });
         }
 
-        let response = ureq::get(&artifact.url)
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(DOWNLOAD_CONNECT_TIMEOUT)
+            .timeout(DOWNLOAD_REQUEST_TIMEOUT)
+            .build();
+        let response = agent
+            .get(&artifact.url)
             .call()
             .map_err(|err| InstallError::Network(err.to_string()))?;
 
-        let mut reader = response.into_reader();
+        let mut reader = response.into_reader().take(MAX_ARTIFACT_BYTES + 1);
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_ARTIFACT_BYTES {
+            return Err(InstallError::Network(format!(
+                "downloaded artifact exceeds maximum allowed size of {} MiB",
+                MAX_ARTIFACT_BYTES / (1024 * 1024)
+            )));
+        }
 
         self.verify_and_install_bytes(artifact, &bytes)
     }
@@ -333,23 +348,31 @@ fn atomic_write_file(
 ) -> Result<PathBuf, InstallError> {
     let final_path = dir.join(filename);
     let tmp_path = dir.join(format!("{filename}.{}.tmp", std::process::id()));
-    fs::write(&tmp_path, bytes)?;
+    let write_res = (|| -> Result<(), std::io::Error> {
+        fs::write(&tmp_path, bytes)?;
 
-    #[cfg(unix)]
-    if executable {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755))?;
+        #[cfg(unix)]
+        if executable {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755))?;
+        }
+
+        #[cfg(not(unix))]
+        let _ = executable;
+
+        #[cfg(windows)]
+        if final_path.exists() {
+            fs::remove_file(&final_path)?;
+        }
+
+        fs::rename(&tmp_path, &final_path)?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.into());
     }
-
-    #[cfg(not(unix))]
-    let _ = executable;
-
-    #[cfg(windows)]
-    if final_path.exists() {
-        fs::remove_file(&final_path)?;
-    }
-
-    fs::rename(&tmp_path, &final_path)?;
     Ok(final_path)
 }
 

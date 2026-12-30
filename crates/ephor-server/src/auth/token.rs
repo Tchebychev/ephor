@@ -416,6 +416,17 @@ pub async fn verify_bearer_token(
     })
 }
 
+/// Extracts the raw Bearer token from an `Authorization` header value using RFC 7235
+/// case-insensitive scheme matching (`Bearer`, `bearer`, `BEARER`, ...).
+pub(crate) fn extract_bearer_token(header_val: &str) -> Option<&str> {
+    let prefix = header_val.get(..7)?;
+    if !prefix.eq_ignore_ascii_case("bearer ") {
+        return None;
+    }
+    let token = header_val[7..].trim();
+    (!token.is_empty()).then_some(token)
+}
+
 /// `axum` extractor validating `Authorization: Bearer ephor_...` tokens on machine-to-machine routes.
 #[derive(Debug, Clone)]
 pub struct BearerApiToken(pub AuthenticatedApiToken);
@@ -433,11 +444,7 @@ impl FromRequestParts<AppState> for BearerApiToken {
             .and_then(|v| v.to_str().ok())
             .ok_or_else(|| ApiError::unauthorized("missing Authorization Bearer token"))?;
 
-        let raw_token = header_val
-            .strip_prefix("Bearer ")
-            .or_else(|| header_val.strip_prefix("bearer "))
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
+        let raw_token = extract_bearer_token(header_val)
             .ok_or_else(|| ApiError::unauthorized("invalid Authorization header scheme"))?;
 
         let verified = verify_bearer_token(&state.pool, raw_token).await?;

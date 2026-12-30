@@ -1,16 +1,18 @@
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ephor_core::exclude::ExcludeMatcher;
 use ephor_core::fingerprint::normalize_path;
+use ephor_core::git::{parse_unified_diff_hunk_header, parse_unified_diff_plus_path};
 use ephor_core::model::Finding;
 use ephor_core::scanner::{DiffScope, EngineError};
 
 use crate::secrets::native::detector::NativeSecretsDetector;
 
 const COMMIT_MARKER: &str = "EPHOR_COMMIT:";
+const MAX_STDERR_CAPTURE_BYTES: usize = 64 * 1024;
 
 /// Abstraction over Git history/diff/staged retrieval for `NativeSecretsScanner`.
 ///
@@ -50,6 +52,20 @@ pub trait GitHistoryBackend: Send + Sync + std::fmt::Debug {
         excludes: &ExcludeMatcher,
     ) -> Result<Vec<Finding>, EngineError>;
 
+    /// Variant of [`GitHistoryBackend::scan_diff_range`] that terminates `git` promptly when
+    /// `cancel` flips `true`.
+    fn scan_diff_range_cancellable(
+        &self,
+        detector: &NativeSecretsDetector,
+        target: &Path,
+        base_ref: &str,
+        diff_scope: Option<&DiffScope>,
+        excludes: &ExcludeMatcher,
+        _cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<Finding>, EngineError> {
+        self.scan_diff_range(detector, target, base_ref, diff_scope, excludes)
+    }
+
     /// Streams staged index changes (`--staged`) through `detector`.
     fn scan_staged(
         &self,
@@ -57,6 +73,18 @@ pub trait GitHistoryBackend: Send + Sync + std::fmt::Debug {
         target: &Path,
         excludes: &ExcludeMatcher,
     ) -> Result<Vec<Finding>, EngineError>;
+
+    /// Variant of [`GitHistoryBackend::scan_staged`] that terminates `git` promptly when
+    /// `cancel` flips `true`.
+    fn scan_staged_cancellable(
+        &self,
+        detector: &NativeSecretsDetector,
+        target: &Path,
+        excludes: &ExcludeMatcher,
+        _cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<Finding>, EngineError> {
+        self.scan_staged(detector, target, excludes)
+    }
 }
 
 /// Default `GitHistoryBackend` streaming `git log -p` / `git diff --cached` in bounded line memory.
@@ -95,7 +123,19 @@ impl GitHistoryBackend for CliGitHistoryBackend {
         diff_scope: Option<&DiffScope>,
         excludes: &ExcludeMatcher,
     ) -> Result<Vec<Finding>, EngineError> {
-        scan_git_diff_range(detector, target, base_ref, diff_scope, excludes)
+        scan_git_diff_range(detector, target, base_ref, diff_scope, excludes, None)
+    }
+
+    fn scan_diff_range_cancellable(
+        &self,
+        detector: &NativeSecretsDetector,
+        target: &Path,
+        base_ref: &str,
+        diff_scope: Option<&DiffScope>,
+        excludes: &ExcludeMatcher,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<Finding>, EngineError> {
+        scan_git_diff_range(detector, target, base_ref, diff_scope, excludes, cancel)
     }
 
     fn scan_staged(
@@ -104,7 +144,17 @@ impl GitHistoryBackend for CliGitHistoryBackend {
         target: &Path,
         excludes: &ExcludeMatcher,
     ) -> Result<Vec<Finding>, EngineError> {
-        scan_git_staged(detector, target, excludes)
+        scan_git_staged(detector, target, excludes, None)
+    }
+
+    fn scan_staged_cancellable(
+        &self,
+        detector: &NativeSecretsDetector,
+        target: &Path,
+        excludes: &ExcludeMatcher,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<Finding>, EngineError> {
+        scan_git_staged(detector, target, excludes, cancel)
     }
 }
 
@@ -156,6 +206,7 @@ pub(crate) fn scan_git_diff_range(
     base_ref: &str,
     diff_scope: Option<&DiffScope>,
     excludes: &ExcludeMatcher,
+    cancel: Option<&AtomicBool>,
 ) -> Result<Vec<Finding>, EngineError> {
     let ctx = resolve_git_context(target).ok_or_else(|| {
         EngineError::ExecutionFailed(format!(
@@ -179,7 +230,7 @@ pub(crate) fn scan_git_diff_range(
         args.push(sub.clone());
     }
 
-    stream_git_diff(detector, &ctx, &args, excludes, None)
+    stream_git_diff(detector, &ctx, &args, excludes, cancel)
 }
 
 /// Streams staged index changes (`git diff --cached`) through `detector`.
@@ -187,6 +238,7 @@ pub(crate) fn scan_git_staged(
     detector: &NativeSecretsDetector,
     target: &Path,
     excludes: &ExcludeMatcher,
+    cancel: Option<&AtomicBool>,
 ) -> Result<Vec<Finding>, EngineError> {
     let ctx = resolve_git_context(target).ok_or_else(|| {
         EngineError::ExecutionFailed(format!(
@@ -207,7 +259,7 @@ pub(crate) fn scan_git_staged(
         args.push(sub.clone());
     }
 
-    stream_git_diff(detector, &ctx, &args, excludes, None)
+    stream_git_diff(detector, &ctx, &args, excludes, cancel)
 }
 
 fn resolve_diff_git_range(base_ref: &str, diff_scope: Option<&DiffScope>) -> String {
@@ -276,6 +328,8 @@ fn stream_git_diff(
     let mut child = Command::new("git")
         .arg("-C")
         .arg(&ctx.repo_root)
+        .env("LC_ALL", "C")
+        .args(["-c", "core.quotepath=false"])
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -296,6 +350,25 @@ fn stream_git_diff(
         .take()
         .ok_or_else(|| EngineError::ExecutionFailed("failed to capture git stdout".to_string()))?;
 
+    // Drain stderr concurrently so git can never deadlock on a full OS pipe buffer.
+    let stderr_pipe = child.stderr.take();
+    let stderr_thread = std::thread::spawn(move || {
+        let mut captured = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let mut chunk = [0u8; 4096];
+            while let Ok(read) = pipe.read(&mut chunk) {
+                if read == 0 {
+                    break;
+                }
+                let remaining = MAX_STDERR_CAPTURE_BYTES.saturating_sub(captured.len());
+                if remaining > 0 {
+                    captured.extend_from_slice(&chunk[..read.min(remaining)]);
+                }
+            }
+        }
+        captured
+    });
+
     let findings = match parse_git_diff_stream_cancellable(
         BufReader::new(stdout),
         detector,
@@ -306,16 +379,18 @@ fn stream_git_diff(
         Ok(findings) => findings,
         Err(err) => {
             crate::process::kill_child_tree(&mut child);
+            let _ = stderr_thread.join();
             return Err(err);
         }
     };
 
-    let output = child
-        .wait_with_output()
+    let status = child
+        .wait()
         .map_err(|err| EngineError::ExecutionFailed(err.to_string()))?;
+    let stderr_bytes = stderr_thread.join().unwrap_or_default();
 
-    if !output.status.success() {
-        let raw_stderr = String::from_utf8_lossy(&output.stderr);
+    if !status.success() {
+        let raw_stderr = String::from_utf8_lossy(&stderr_bytes);
         let sanitized: String = raw_stderr
             .lines()
             .map(str::trim)
@@ -326,8 +401,7 @@ fn stream_git_diff(
             .take(256)
             .collect();
         return Err(EngineError::ExecutionFailed(format!(
-            "git exited with {}: {sanitized}",
-            output.status
+            "git exited with {status}: {sanitized}"
         )));
     }
 
@@ -357,6 +431,8 @@ fn parse_git_diff_stream_cancellable<R: BufRead>(
     let mut current_commit: Option<String> = None;
     let mut current_file: Option<String> = None;
     let mut current_new_line: u32 = 0;
+    let mut remaining_removed: u32 = 0;
+    let mut remaining_added: u32 = 0;
 
     loop {
         if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
@@ -373,6 +449,42 @@ fn parse_git_diff_stream_cancellable<R: BufRead>(
         let raw_line = String::from_utf8_lossy(&buf);
         let without_lf = raw_line.strip_suffix('\n').unwrap_or(&raw_line);
         let line = without_lf.strip_suffix('\r').unwrap_or(without_lf);
+
+        if remaining_removed > 0 || remaining_added > 0 {
+            if let Some(added) = line.strip_prefix('+') {
+                if remaining_added > 0 {
+                    remaining_added -= 1;
+                    if let Some(file) = current_file.as_deref() {
+                        if current_new_line > 0 && !excludes.is_excluded(file) {
+                            findings.extend(detector.scan_line(
+                                file,
+                                current_new_line,
+                                added,
+                                current_commit.as_deref(),
+                            ));
+                        }
+                    }
+                    current_new_line = current_new_line.saturating_add(1);
+                    continue;
+                }
+            } else if line.starts_with('-') {
+                if remaining_removed > 0 {
+                    remaining_removed -= 1;
+                    continue;
+                }
+            } else if line.starts_with(' ') {
+                if remaining_removed > 0 && remaining_added > 0 {
+                    remaining_removed -= 1;
+                    remaining_added -= 1;
+                    current_new_line = current_new_line.saturating_add(1);
+                    continue;
+                }
+            } else if line.starts_with('\\') {
+                continue;
+            }
+            remaining_removed = 0;
+            remaining_added = 0;
+        }
 
         if let Some(sha) = line.strip_prefix(COMMIT_MARKER) {
             let trimmed = sha.trim();
@@ -394,29 +506,10 @@ fn parse_git_diff_stream_cancellable<R: BufRead>(
             continue;
         }
 
-        if line.starts_with("@@ ") {
-            current_new_line = parse_hunk_new_start(line).unwrap_or(0);
-            continue;
-        }
-
-        if line.starts_with("---") || line.starts_with('\\') {
-            continue;
-        }
-
-        if let Some(added) = line.strip_prefix('+') {
-            if let Some(file) = current_file.as_deref() {
-                if current_new_line > 0 && !excludes.is_excluded(file) {
-                    findings.extend(detector.scan_line(
-                        file,
-                        current_new_line,
-                        added,
-                        current_commit.as_deref(),
-                    ));
-                }
-            }
-            current_new_line = current_new_line.saturating_add(1);
-        } else if line.starts_with(' ') {
-            current_new_line = current_new_line.saturating_add(1);
+        if let Some(hunk) = parse_unified_diff_hunk_header(line) {
+            remaining_removed = hunk.removed_count;
+            remaining_added = hunk.added_count;
+            current_new_line = hunk.added_start;
         }
     }
 
@@ -424,17 +517,7 @@ fn parse_git_diff_stream_cancellable<R: BufRead>(
 }
 
 fn parse_diff_target_path(raw_target: &str, subpath_prefix: Option<&str>) -> Option<String> {
-    let trimmed = raw_target.trim();
-    if trimmed == "/dev/null" {
-        return None;
-    }
-
-    let unquoted = unquote_git_path(trimmed);
-    let stripped = unquoted.strip_prefix("b/").unwrap_or(&unquoted);
-    let normalized = normalize_path(stripped);
-    if normalized.is_empty() {
-        return None;
-    }
+    let normalized = parse_unified_diff_plus_path(raw_target)?;
 
     if let Some(prefix) = subpath_prefix {
         let with_slash = format!("{prefix}/");
@@ -452,36 +535,9 @@ fn parse_diff_target_path(raw_target: &str, subpath_prefix: Option<&str>) -> Opt
     Some(normalized)
 }
 
-fn unquote_git_path(raw: &str) -> String {
-    let Some(inner) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
-        return raw.to_string();
-    };
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some('\\') | None => out.push('\\'),
-                Some('"') => out.push('"'),
-                Some(other) => {
-                    out.push('\\');
-                    out.push(other);
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
+#[cfg(test)]
 fn parse_hunk_new_start(header: &str) -> Option<u32> {
-    let plus_pos = header.find('+')?;
-    let after_plus = &header[plus_pos + 1..];
-    let digits_len = after_plus.bytes().take_while(u8::is_ascii_digit).count();
-    after_plus.get(..digits_len)?.parse::<u32>().ok()
+    parse_unified_diff_hunk_header(header).map(|h| h.added_start)
 }
 
 #[cfg(test)]
@@ -544,5 +600,46 @@ keywords = ["akia", "asia", "abia", "acca"]
             None
         );
         assert_eq!(parse_diff_target_path("/dev/null", None), None);
+        assert_eq!(
+            parse_diff_target_path(r#""b/src/caf\303\251 \"v1\".env""#, None),
+            Some("src/café \"v1\".env".to_string())
+        );
+        assert_eq!(
+            parse_diff_target_path("b/dir with spaces/trailing \t", None),
+            Some("dir with spaces/trailing ".to_string())
+        );
+    }
+
+    #[test]
+    fn ignores_spoofed_diff_headers_inside_hunk_bodies() {
+        let pack = r#"
+[[rules]]
+id = "secrets.aws.access-key-id"
+description = "AWS Access Key ID"
+regex = '\b((?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16})\b'
+secretGroup = 1
+keywords = ["akia", "asia", "abia", "acca"]
+"#;
+        let detector = NativeSecretsDetector::from_toml_str(pack).expect("compile");
+        let aws_key = ["AK", "IA", "M7X4Q9K2P8R3T5V6"].concat();
+        // An added source line starting with `++ /dev/null` appears as `+++ /dev/null` in the
+        // diff hunk and must not clear `current_file` or skip subsequent secrets in the hunk.
+        let diff = format!(
+            "EPHOR_COMMIT:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\
+             diff --git a/deploy/secrets.env b/deploy/secrets.env\n\
+             --- /dev/null\n\
+             +++ b/deploy/secrets.env\n\
+             @@ -0,0 +1,3 @@\n\
+             +++ /dev/null\n\
+             +++ b/spoofed.lock\n\
+             +AWS_ACCESS_KEY_ID={aws_key}\n"
+        );
+
+        let excludes = ExcludeMatcher::default();
+        let findings = parse_git_diff_stream(Cursor::new(diff), &detector, None, &excludes)
+            .expect("parse stream");
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].location.file, "deploy/secrets.env");
+        assert_eq!(findings[0].location.start_line, 3);
     }
 }

@@ -211,6 +211,7 @@ export function App() {
     setSelectedOrgSlug(slug);
     setSelectedProject(null);
     setGitRef(null);
+    setProjectView("alerts");
     setSelectedAlertId(null);
     setDeepLinkAlertId(null);
   }

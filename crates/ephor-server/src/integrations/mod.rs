@@ -22,3 +22,42 @@ pub struct RemoteGitReference {
     /// Head commit time for branches; tags do not expose branch activity.
     pub last_activity_at: Option<DateTime<Utc>>,
 }
+
+/// Validates a canonical SCM repository path (`owner/repo` or `group/.../project`) without
+/// leading/trailing slashes, traversal segments, schemes, whitespace, or URL delimiters.
+pub(crate) fn is_valid_scm_repo_path(
+    raw: &str,
+    max_len: usize,
+    exact_segments: Option<usize>,
+) -> bool {
+    if raw.is_empty()
+        || raw.len() > max_len
+        || raw.starts_with('/')
+        || raw.ends_with('/')
+        || raw.contains("://")
+    {
+        return false;
+    }
+
+    let mut count = 0usize;
+    for segment in raw.split('/') {
+        if segment.is_empty()
+            || segment == "."
+            || segment == ".."
+            || segment.contains("..")
+            || segment.bytes().any(|b| {
+                b.is_ascii_control()
+                    || b.is_ascii_whitespace()
+                    || matches!(b, b'\\' | b'?' | b'#' | b'@')
+            })
+        {
+            return false;
+        }
+        count += 1;
+    }
+
+    match exact_segments {
+        Some(expected) => count == expected,
+        None => count >= 2,
+    }
+}

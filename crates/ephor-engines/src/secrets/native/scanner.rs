@@ -102,15 +102,19 @@ impl Scanner for NativeSecretsScanner {
                     Ok(dir_findings)
                 }
             }
-            ScanMode::Staged => self
-                .git_backend
-                .scan_staged(&detector, &request.target, &excludes),
-            ScanMode::Diff { base_ref } => self.git_backend.scan_diff_range(
+            ScanMode::Staged => self.git_backend.scan_staged_cancellable(
+                &detector,
+                &request.target,
+                &excludes,
+                cancel,
+            ),
+            ScanMode::Diff { base_ref } => self.git_backend.scan_diff_range_cancellable(
                 &detector,
                 &request.target,
                 base_ref,
                 request.diff_scope.as_ref(),
                 &excludes,
+                cancel,
             ),
         }
     }

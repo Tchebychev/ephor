@@ -185,12 +185,10 @@ struct ServerErrorMessage {
 
 /// Resolves settings, Git/CI context, auth/OIDC, TLS CA, compresses payload with gzip, and uploads
 /// to `POST {server}/api/v1/projects/{org}/{project}/scans`.
-#[allow(clippy::too_many_arguments)]
 pub fn upload_report_bytes(
     raw_json_bytes: &[u8],
     explicit_format: Option<UploadFormat>,
     mode: UploadMode,
-    _diff_base_ref: Option<&str>,
     cli: &ServerUploadArgs,
     server_cfg: &ServerConfig,
     config_dir: Option<&Path>,

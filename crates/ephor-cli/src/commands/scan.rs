@@ -207,7 +207,6 @@ fn upload_scan_report(
         &payload,
         Some(UploadFormat::EphorJson),
         upload_mode,
-        args.diff.as_deref(),
         &args.server,
         server_cfg,
         config_dir,

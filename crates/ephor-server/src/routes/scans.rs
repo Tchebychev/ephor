@@ -24,7 +24,9 @@ use uuid::Uuid;
 
 use crate::audit::{self, AuditEvent};
 use crate::auth::session::{sha256_hex, AuthenticatedSession};
-use crate::auth::token::{verify_bearer_token, ApiTokenPermission, AuthenticatedApiToken};
+use crate::auth::token::{
+    extract_bearer_token, verify_bearer_token, ApiTokenPermission, AuthenticatedApiToken,
+};
 use crate::db;
 use crate::error::{ApiError, ApiErrorBody, ApiResult};
 use crate::git_refs::{ensure_tracked_reference, GitRefKind, GitReference};
@@ -144,11 +146,7 @@ impl FromRequestParts<AppState> for IngestionPrincipal {
             .get(AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
         {
-            let raw_token = auth_val
-                .strip_prefix("Bearer ")
-                .or_else(|| auth_val.strip_prefix("bearer "))
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
+            let raw_token = extract_bearer_token(auth_val)
                 .ok_or_else(|| ApiError::unauthorized("invalid Authorization header scheme"))?;
             if looks_like_jwt(raw_token) {
                 return Ok(Self::OidcJwt(raw_token.to_string()));

@@ -51,7 +51,6 @@ pub fn run(args: &PushArgs) -> ExitCode {
         &raw_bytes,
         explicit_format,
         mode,
-        None,
         &args.server,
         &config.server,
         config_path.parent(),

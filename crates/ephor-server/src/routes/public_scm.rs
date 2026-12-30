@@ -1441,6 +1441,12 @@ async fn apply_public_scm_token_patch(
     payload: &UpdatePublicScmSettingsRequest,
     settings: &mut PublicScmSettingsRow,
 ) -> ApiResult<Vec<(Uuid, &'static str)>> {
+    // Verify the keyring is available before spending provider API rate-limit quota.
+    let keyring = if payload.github_token.is_some() || payload.gitlab_token.is_some() {
+        Some(require_keyring(state)?)
+    } else {
+        None
+    };
     let github_owner_id = if let Some(token) = payload.github_token.as_deref() {
         Some(verify_provider_token(state, PublicScmProvider::GitHub, token.trim()).await?)
     } else if payload.clear_github_token {
@@ -1454,11 +1460,6 @@ async fn apply_public_scm_token_patch(
         None
     } else {
         settings.gitlab_token_owner
-    };
-    let keyring = if payload.github_token.is_some() || payload.gitlab_token.is_some() {
-        Some(require_keyring(state)?)
-    } else {
-        None
     };
 
     let mut new_secrets = Vec::new();

@@ -1237,7 +1237,7 @@ pub async fn receive_gitlab_webhook(
             .and_then(|p| p.get("path_with_namespace"))
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty()),
+            .filter(|s| is_safe_gitlab_repo_path(s)),
     ) {
         let updated_project_ids: Vec<Uuid> = sqlx::query_scalar(
             "UPDATE gitlab_project_links
@@ -1514,9 +1514,25 @@ fn map_gitlab_client_error(err: GitLabClientError) -> ApiError {
     }
 }
 
+fn is_safe_gitlab_repo_path(raw: &str) -> bool {
+    crate::integrations::is_valid_scm_repo_path(raw, 512, None)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::gitlab_project_web_url;
+    use super::{gitlab_project_web_url, is_safe_gitlab_repo_path};
+
+    #[test]
+    fn validates_gitlab_webhook_path_with_namespace() {
+        assert!(is_safe_gitlab_repo_path("corp/platform/payments-api"));
+        assert!(!is_safe_gitlab_repo_path("/corp/repo"));
+        assert!(!is_safe_gitlab_repo_path("corp/repo/"));
+        assert!(!is_safe_gitlab_repo_path("corp//repo"));
+        assert!(!is_safe_gitlab_repo_path("corp/../evil"));
+        assert!(!is_safe_gitlab_repo_path("corp/repo?token=abc"));
+        assert!(!is_safe_gitlab_repo_path("https://evil.example/a/b"));
+        assert!(!is_safe_gitlab_repo_path("single"));
+    }
 
     #[test]
     fn gitlab_project_web_url_preserves_self_managed_base_path() {
