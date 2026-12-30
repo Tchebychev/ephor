@@ -48,6 +48,12 @@ test("organization, team, and member administration use dedicated dialogs", asyn
       response.request().method() === "POST" &&
       response.status() === 201,
   );
+  const teamsLoaded = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/v1/organizations/modal-organization-2/teams") &&
+      response.request().method() === "GET" &&
+      response.status() === 200,
+  );
   await organizationDialog.getByTestId("create-organization-btn").click();
   const organizationResponse = await organizationCreated;
   expect(organizationResponse.request().postDataJSON()).toMatchObject({
@@ -56,6 +62,8 @@ test("organization, team, and member administration use dedicated dialogs", asyn
   });
   expect(organizationSlugAttempts).toEqual(["modal-organization", "modal-organization-2"]);
   await expect(organizationDialog).toBeHidden();
+  await expect(page.getByTestId("admin-page")).toContainText("(modal-organization-2)");
+  await teamsLoaded;
 
   await page.getByTestId("open-teams-modal").click();
   const teamsDialog = page.getByRole("dialog", { name: "Équipes" });

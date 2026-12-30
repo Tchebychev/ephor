@@ -492,8 +492,41 @@ async fn local_auth_disabled_blocks_normal_users_and_honors_break_glass_flag() {
     server_locked.shutdown().await;
 }
 
+async fn update_session_timestamps(
+    pool: &sqlx::PgPool,
+    token_hash: &str,
+    sliding_offset_secs: i64,
+    absolute_offset_secs: Option<i64>,
+) -> (DateTime<Utc>, DateTime<Utc>) {
+    sqlx::query_as(
+        "UPDATE sessions
+         SET sliding_expires_at = now() + ($2::bigint * INTERVAL '1 second'),
+             absolute_expires_at = COALESCE(
+                 now() + ($3::bigint * INTERVAL '1 second'),
+                 absolute_expires_at
+             )
+         WHERE token_hash = $1
+         RETURNING sliding_expires_at, absolute_expires_at",
+    )
+    .bind(token_hash)
+    .bind(sliding_offset_secs)
+    .bind(absolute_offset_secs)
+    .fetch_one(pool)
+    .await
+    .expect("update session timestamps")
+}
+
+async fn touch_auth_me(client: &reqwest::Client, base_url: &str, cookie_pair: &str) -> StatusCode {
+    client
+        .get(format!("{base_url}/api/v1/auth/me"))
+        .header(COOKIE, cookie_pair)
+        .send()
+        .await
+        .expect("GET /api/v1/auth/me")
+        .status()
+}
+
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
 async fn session_respects_sliding_and_absolute_ttl() {
     let Some(server) = TestServer::spawn_with_options(TestServerOptions {
         bootstrap_admin_email: Some(ADMIN_EMAIL.to_string()),
@@ -516,119 +549,56 @@ async fn session_respects_sliding_and_absolute_ttl() {
         .expect("login");
     assert_eq!(login_resp.status(), StatusCode::OK);
     let (cookie_pair, _) = extract_session_cookie(&login_resp);
-    let raw_cookie_token = cookie_pair
-        .strip_prefix("ephor_session=")
-        .expect("ephor_session= prefix");
-    let token_hash = sha256_hex(raw_cookie_token);
+    let token_hash = sha256_hex(
+        cookie_pair
+            .strip_prefix("ephor_session=")
+            .expect("ephor_session= prefix"),
+    );
 
-    // 1. Backdate sliding_expires_at (still active) and touch /auth/me: sliding TTL must extend
-    //    forward without exceeding absolute_expires_at.
-    let (backdated_sliding, original_absolute): (DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
-        "UPDATE sessions
-         SET sliding_expires_at = now() + INTERVAL '5 seconds'
-         WHERE token_hash = $1
-         RETURNING sliding_expires_at, absolute_expires_at",
-    )
-    .bind(&token_hash)
-    .fetch_one(server.pool())
-    .await
-    .expect("backdate sliding_expires_at");
-
-    let r1 = client
-        .get(format!("{}/api/v1/auth/me", server.base_url()))
-        .header(COOKIE, &cookie_pair)
-        .send()
-        .await
-        .expect("first touch");
-    assert_eq!(r1.status(), StatusCode::OK);
-
+    // 1. Touching /auth/me extends sliding_expires_at without exceeding absolute_expires_at.
+    let (backdated_sliding, original_absolute) =
+        update_session_timestamps(server.pool(), &token_hash, 5, None).await;
+    assert_eq!(
+        touch_auth_me(&client, server.base_url(), &cookie_pair).await,
+        StatusCode::OK
+    );
     let refreshed_sliding: DateTime<Utc> =
         sqlx::query_scalar("SELECT sliding_expires_at FROM sessions WHERE token_hash = $1")
             .bind(&token_hash)
             .fetch_one(server.pool())
             .await
             .expect("read refreshed sliding_expires_at");
-    assert!(
-        refreshed_sliding > backdated_sliding,
-        "touching /auth/me must extend sliding_expires_at"
+    assert!(refreshed_sliding > backdated_sliding);
+    assert!(refreshed_sliding <= original_absolute);
+
+    // 2. When remaining absolute lifetime < sliding_ttl, refresh caps at absolute_expires_at.
+    let (_, capped_absolute) =
+        update_session_timestamps(server.pool(), &token_hash, 5, Some(10)).await;
+    assert_eq!(
+        touch_auth_me(&client, server.base_url(), &cookie_pair).await,
+        StatusCode::OK
     );
-    assert!(
-        refreshed_sliding <= original_absolute,
-        "refreshed sliding_expires_at must remain capped at absolute_expires_at"
-    );
-
-    // 2. When remaining absolute lifetime < sliding_ttl, touching /auth/me caps sliding_expires_at
-    //    exactly at absolute_expires_at.
-    let capped_absolute: DateTime<Utc> = sqlx::query_scalar(
-        "UPDATE sessions
-         SET sliding_expires_at = now() + INTERVAL '5 seconds',
-             absolute_expires_at = now() + INTERVAL '10 seconds'
-         WHERE token_hash = $1
-         RETURNING absolute_expires_at",
-    )
-    .bind(&token_hash)
-    .fetch_one(server.pool())
-    .await
-    .expect("shorten absolute_expires_at");
-
-    let r2 = client
-        .get(format!("{}/api/v1/auth/me", server.base_url()))
-        .header(COOKIE, &cookie_pair)
-        .send()
-        .await
-        .expect("touch near absolute ceiling");
-    assert_eq!(r2.status(), StatusCode::OK);
-
     let capped_sliding: DateTime<Utc> =
         sqlx::query_scalar("SELECT sliding_expires_at FROM sessions WHERE token_hash = $1")
             .bind(&token_hash)
             .fetch_one(server.pool())
             .await
             .expect("read capped sliding_expires_at");
+    assert_eq!(capped_sliding, capped_absolute);
+
+    // 3. Past sliding TTL (idle session) -> 401 even if absolute TTL is in the future.
+    update_session_timestamps(server.pool(), &token_hash, -1, Some(60)).await;
     assert_eq!(
-        capped_sliding, capped_absolute,
-        "sliding_expires_at must cap at absolute_expires_at"
+        touch_auth_me(&client, server.base_url(), &cookie_pair).await,
+        StatusCode::UNAUTHORIZED
     );
 
-    // 3. Past sliding TTL (idle session) -> MUST return 401 even if absolute TTL is in the future.
-    sqlx::query(
-        "UPDATE sessions
-         SET sliding_expires_at = now() - INTERVAL '1 second',
-             absolute_expires_at = now() + INTERVAL '60 seconds'
-         WHERE token_hash = $1",
-    )
-    .bind(&token_hash)
-    .execute(server.pool())
-    .await
-    .expect("expire sliding TTL");
-
-    let idle_resp = client
-        .get(format!("{}/api/v1/auth/me", server.base_url()))
-        .header(COOKIE, &cookie_pair)
-        .send()
-        .await
-        .expect("touch past sliding ttl");
-    assert_eq!(idle_resp.status(), StatusCode::UNAUTHORIZED);
-
-    // 4. Past absolute TTL -> MUST return 401 even if sliding_expires_at is still in the future.
-    sqlx::query(
-        "UPDATE sessions
-         SET sliding_expires_at = now() + INTERVAL '30 seconds',
-             absolute_expires_at = now() - INTERVAL '1 second'
-         WHERE token_hash = $1",
-    )
-    .bind(&token_hash)
-    .execute(server.pool())
-    .await
-    .expect("expire absolute TTL");
-
-    let abs_resp = client
-        .get(format!("{}/api/v1/auth/me", server.base_url()))
-        .header(COOKIE, &cookie_pair)
-        .send()
-        .await
-        .expect("touch past absolute ttl");
-    assert_eq!(abs_resp.status(), StatusCode::UNAUTHORIZED);
+    // 4. Past absolute TTL -> 401 even if sliding_expires_at is still in the future.
+    update_session_timestamps(server.pool(), &token_hash, 30, Some(-1)).await;
+    assert_eq!(
+        touch_auth_me(&client, server.base_url(), &cookie_pair).await,
+        StatusCode::UNAUTHORIZED
+    );
 
     server.shutdown().await;
 }

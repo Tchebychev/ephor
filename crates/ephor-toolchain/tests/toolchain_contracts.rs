@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ephor_toolchain::doctor::run_doctor;
 use ephor_toolchain::installer::{InstallError, ToolchainInstaller};
@@ -24,8 +25,11 @@ impl TempDirGuard {
     fn new(prefix: &str) -> Self {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
-        let path = std::env::temp_dir().join(format!("{prefix}-{pid}-{seq}"));
-        fs::create_dir_all(&path).expect("create temp dir");
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let path = std::env::temp_dir().join(format!("{prefix}-{pid}-{seq}-{nonce}"));
+        fs::create_dir(&path).expect("create unique temp dir");
         Self(path)
     }
 
@@ -62,19 +66,40 @@ fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     writer.finish().expect("finish zip").into_inner()
 }
 
-fn build_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
-    let encoder = GzEncoder::new(Vec::new(), Compression::default());
-    let mut builder = tar::Builder::new(encoder);
+/// Builds a gzipped POSIX/USTAR tar stream directly from raw 512-byte headers so traversal
+/// entries like `../escaped.txt` (which `tar::Builder` rejects at build time) can be tested.
+fn build_raw_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut tar_bytes = Vec::new();
     for (name, data) in entries {
-        let mut header = tar::Header::new_gnu();
-        header.set_size(u64::try_from(data.len()).expect("len fits u64"));
-        header.set_mode(0o755);
-        header.set_cksum();
-        builder
-            .append_data(&mut header, *name, *data)
-            .expect("append tar entry");
+        let name_bytes = name.as_bytes();
+        assert!(name_bytes.len() <= 100, "test entry name exceeds 100 bytes");
+        let mut header = [0_u8; 512];
+        header[..name_bytes.len()].copy_from_slice(name_bytes);
+        header[100..108].copy_from_slice(b"0000755\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        let size_octal = format!("{:011o}\0", data.len());
+        header[124..136].copy_from_slice(size_octal.as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].fill(b' ');
+        header[156] = b'0';
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let checksum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+        let checksum_field = format!("{checksum:06o}\0 ");
+        header[148..156].copy_from_slice(checksum_field.as_bytes());
+
+        tar_bytes.extend_from_slice(&header);
+        tar_bytes.extend_from_slice(data);
+        let remainder = data.len() % 512;
+        if remainder != 0 {
+            tar_bytes.resize(tar_bytes.len() + (512 - remainder), 0);
+        }
     }
-    let encoder = builder.into_inner().expect("finish tar");
+    tar_bytes.resize(tar_bytes.len() + 1024, 0);
+
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&tar_bytes).expect("compress raw tar");
     encoder.finish().expect("finish gzip")
 }
 
@@ -233,13 +258,13 @@ fn zip_extraction_ignores_traversal_and_unlisted_files_while_installing_allowlis
 }
 
 #[test]
-fn tar_gz_extraction_rejects_archives_missing_flat_binary_and_extracts_valid_entries() {
+fn tar_gz_extraction_rejects_archives_missing_flat_binary_and_neutralizes_traversal_entries() {
     let cache = TempDirGuard::new("ephor-toolchain-tar");
     let resolver = ToolchainResolver::new(cache.path().to_path_buf());
     let installer = ToolchainInstaller::new(resolver.clone(), ToolchainManifest::default_v1());
 
     // Archive containing only nested path -> flat binary is missing -> Archive error.
-    let nested_only = build_tar_gz(&[("subdir/gitleaks", b"nested")]);
+    let nested_only = build_raw_tar_gz(&[("subdir/gitleaks", b"nested")]);
     let missing_artifact = PinnedArtifact {
         tool: ToolId::Gitleaks,
         version: "8.30.1".to_string(),
@@ -255,23 +280,27 @@ fn tar_gz_extraction_rejects_archives_missing_flat_binary_and_extracts_valid_ent
         Err(InstallError::Archive(_))
     ));
 
-    // Valid flat tar.gz installs cleanly, ignores unlisted files, and ignores path-traversal entries.
-    let valid_tar = build_tar_gz(&[
+    // Archive with a raw `../escaped.txt` traversal entry alongside valid flat binary and unlisted
+    // file: traversal and unlisted entries must never be extracted, while `gitleaks` installs.
+    let tar_with_traversal = build_raw_tar_gz(&[
+        ("../escaped.txt", b"evil"),
         ("gitleaks", b"gitleaks-bin"),
         ("README.md", b"ignored-readme"),
     ]);
     let valid_artifact = PinnedArtifact {
-        sha256: sha256_hex(&valid_tar),
+        sha256: sha256_hex(&tar_with_traversal),
         ..missing_artifact
     };
     let binary_path = installer
-        .verify_and_install_bytes(&valid_artifact, &valid_tar)
-        .expect("install valid tar.gz");
+        .verify_and_install_bytes(&valid_artifact, &tar_with_traversal)
+        .expect("install valid tar.gz while ignoring traversal entry");
     assert_eq!(
         fs::read(&binary_path).expect("read binary"),
         b"gitleaks-bin"
     );
     assert!(!resolver.bin_dir().join("README.md").exists());
+    assert!(!cache.path().join("escaped.txt").exists());
+    assert!(!resolver.bin_dir().join("escaped.txt").exists());
 
     // Re-installing over an existing binary replaces it atomically (including on Windows).
     let updated_raw = b"gitleaks-bin-v2";

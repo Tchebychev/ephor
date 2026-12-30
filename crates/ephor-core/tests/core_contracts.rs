@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ephor_core::baseline::{Baseline, BaselineError};
 use ephor_core::config::{Config, ConfigError};
@@ -27,8 +28,11 @@ impl TempDirGuard {
     fn new(prefix: &str) -> Self {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
-        let path = std::env::temp_dir().join(format!("{prefix}-{pid}-{seq}"));
-        fs::create_dir_all(&path).expect("create temp dir");
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let path = std::env::temp_dir().join(format!("{prefix}-{pid}-{seq}-{nonce}"));
+        fs::create_dir(&path).expect("create unique temp dir");
         Self(path)
     }
 

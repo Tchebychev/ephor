@@ -23,7 +23,7 @@ impl TempDirGuard {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let path = std::env::temp_dir().join(format!("{prefix}-{pid}-{seq}-{nonce}"));
-        fs::create_dir_all(&path).expect("create temp dir");
+        fs::create_dir(&path).expect("create unique temp dir");
         Self(path)
     }
 
