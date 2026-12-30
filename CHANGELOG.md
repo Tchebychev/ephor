@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1](https://github.com/Tchebychev/ephor/compare/0.4.0...0.4.1) - 2026-12-30
+
+### Fixed
+
+- harden scanners, server auth, and web state handling ([#128](https://github.com/Tchebychev/ephor/pull/128))
+
+### Other
+
+- harden and deduplicate Rust and Playwright test suites ([#129](https://github.com/Tchebychev/ephor/pull/129))
+
 ## [0.4.0](https://github.com/Tchebychev/ephor/compare/0.3.0...0.4.0) - 2026-12-28
 
 ### Added
