@@ -18,6 +18,18 @@ This directory records the durable architectural decisions for **ephor CLI** and
 | [0010](./0010-dependency-graph.md) | Dependency Graphs from Lockfiles with Opt-In Registry Resolution | Accepted | `ephor-lockfiles`, `ephor-resolver` without build tools, OSV matching, snapshots |
 | [0011](./0011-public-scm-repositories.md) | Public GitHub and GitLab Repositories | Accepted | Public `github.com`/`gitlab.com` import, anonymous Git, shared PG pacing, fixed cache |
 
+## Consolidation History
+
+Earlier incremental records (`0009`–`0017`) were consolidated into the current numbering while preserving `0001`–`0008` stability:
+
+| Former record(s) | Consolidated into |
+|---|---|
+| `0016` (PR/MR Delta removal) | [0007](./0007-git-reference-scopes.md) |
+| `0017` (Scanner worker capacity) | [0008](./0008-opt-in-server-side-scanning.md) |
+| `0009`, `0010`, `0011` (Security Gates) | [0009](./0009-organization-scoped-security-gates.md) |
+| `0012` (Dependency graphs) | [0010](./0010-dependency-graph.md) |
+| `0013`, `0014`, `0015` (Public SCM repositories) | [0011](./0011-public-scm-repositories.md) |
+
 ## Conventions
 
 - File naming: `NNNN-kebab-case-slug.md` (zero-padded sequential numbering).

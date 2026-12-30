@@ -31,4 +31,4 @@ A `ScanReport` previously listed only vulnerable packages. Users could not inspe
 - Adds two focused workspace crates: `ephor-lockfiles` (pure offline parsing) and `ephor-resolver` (network resolution behind a `Fetcher` trait so CLI and Server enforce their own transport/SSRF policies).
 - Maven parity relies on pinned `rv-maven-model` / `rv-maven-types` guarded by golden tests (`EPHOR_RUN_MAVEN_PARITY=1` replays `mvn` in CI).
 - Known ecosystem limits: encrypted `settings.xml` passwords are not supported; `gradle.lockfile` does not mark direct roots explicitly; an indirect Go module not referenced by any resolved `go.mod` has an unknown parent.
-- Offline OSV databases cover 7 ecosystems, adding Packagist and NuGet alongside npm, PyPI, Go, Maven, and crates.io.
+- Offline OSV databases expand to all 7 supported ecosystems (adding Packagist and NuGet; see [ADR 0002](./0002-offline-first-toolchain.md)).

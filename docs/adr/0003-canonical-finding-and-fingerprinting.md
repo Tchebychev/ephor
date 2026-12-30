@@ -2,6 +2,7 @@
 
 - **Status**: Accepted
 - **Date**: 2026-12-17
+- **Updated**: 2026-12-30
 
 ## Context
 

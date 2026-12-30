@@ -6,7 +6,7 @@
 
 ## Context
 
-In V1 ([ADR 0001](./0001-rust-meta-orchestrator-strangler-fig.md)), `ephor` orchestrated Gitleaks behind the `Scanner` trait. Subprocess orchestration had clear ceilings: users had to download an external binary via `ephor setup` before scanning secrets, raw secrets passed through child-process JSON `stdout` prior to redaction, and regex-only rules could not perform offline structural checks (such as GitHub CRC32 checksums, JWT JSON validation, or PEM structure verification) without false positives or duplicate percent-decoded alerts. TruffleHog v3 is not a viable drop-in alternative due to its AGPL-3.0 license and online-verification focus ([ADR 0002](./0002-offline-first-toolchain.md)).
+In V1 ([ADR 0001](./0001-rust-meta-orchestrator-strangler-fig.md)), `ephor` orchestrated Gitleaks behind the `Scanner` trait. Subprocess orchestration had clear ceilings: users had to download an external binary via `ephor setup` before scanning secrets, raw secrets passed through child-process JSON `stdout` prior to redaction, and regex-only rules could not perform offline structural checks (such as GitHub CRC32 checksums, JWT JSON validation, or PEM structure verification) without false positives or duplicate percent-decoded findings.
 
 ## Decision
 
