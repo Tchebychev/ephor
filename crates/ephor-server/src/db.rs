@@ -16,19 +16,6 @@ use crate::security_gate;
 /// Embedded `SQLx` migrator compiled from `crates/ephor-server/migrations/`.
 pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
-// Version 0038 before its cache backfill was appended, built with LF or CRLF line endings.
-// These checksums are accepted only because version 0040 repeats that idempotent backfill.
-const LEGACY_0038_CHECKSUM_CRLF: [u8; 48] = [
-    0x5e, 0x24, 0xd6, 0xb6, 0x16, 0x83, 0xd6, 0xf4, 0xfd, 0xaf, 0xf6, 0x7f, 0x54, 0xd7, 0x42, 0x89,
-    0x48, 0x3d, 0xc0, 0xef, 0x72, 0x27, 0x0d, 0x09, 0x3c, 0x75, 0x0b, 0x68, 0x96, 0xcd, 0x0a, 0x02,
-    0x2f, 0xb0, 0x7a, 0x3e, 0x5e, 0x97, 0x80, 0x76, 0x25, 0xdf, 0x1d, 0xf2, 0xed, 0xaa, 0x87, 0x39,
-];
-const LEGACY_0038_CHECKSUM_LF: [u8; 48] = [
-    0xd2, 0x09, 0xb6, 0x64, 0xe9, 0xe0, 0xe9, 0x28, 0xf1, 0x00, 0x0a, 0x26, 0xa8, 0x4a, 0x43, 0x7c,
-    0x40, 0xb1, 0x2f, 0xa8, 0xea, 0x33, 0x07, 0x72, 0x0a, 0x4a, 0x35, 0xc3, 0x40, 0x0c, 0xe1, 0xca,
-    0xf2, 0x61, 0x8d, 0xc2, 0xea, 0xdd, 0xa8, 0x60, 0x7d, 0x37, 0x27, 0xcb, 0x4c, 0x35, 0x0a, 0xd6,
-];
-
 /// Fixed PostgreSQL session advisory lock key (`"ephor_mi"` in ASCII hex) used to
 /// serialize concurrent `ephor-server migrate` executions across Kubernetes pods/Jobs.
 pub const MIGRATION_ADVISORY_LOCK_KEY: i64 = 0x6570_686F_725F_6D69;
@@ -142,12 +129,7 @@ pub async fn run_migrations(pool: &PgPool) -> ServerResult<()> {
         .execute(&mut lock_conn)
         .await?;
 
-    let migration_result: ServerResult<()> = async {
-        repair_known_legacy_0038_checksum(&mut lock_conn).await?;
-        MIGRATOR.run(pool).await?;
-        Ok(())
-    }
-    .await;
+    let migration_result: ServerResult<()> = MIGRATOR.run(pool).await.map_err(Into::into);
 
     let unlock_result = sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(MIGRATION_ADVISORY_LOCK_KEY)
@@ -157,41 +139,6 @@ pub async fn run_migrations(pool: &PgPool) -> ServerResult<()> {
 
     migration_result?;
     unlock_result?;
-    Ok(())
-}
-
-async fn repair_known_legacy_0038_checksum(conn: &mut PgConnection) -> ServerResult<()> {
-    let migration_table_exists: bool =
-        sqlx::query_scalar("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
-            .fetch_one(&mut *conn)
-            .await?;
-    if !migration_table_exists {
-        return Ok(());
-    }
-
-    let current_checksum = MIGRATOR
-        .iter()
-        .find(|migration| migration.version == 38)
-        .map(|migration| migration.checksum.as_ref().to_vec())
-        .ok_or_else(|| ServerError::Config("embedded SQL migration 0038 is missing".to_string()))?;
-    let repaired = sqlx::query(
-        "UPDATE public._sqlx_migrations
-         SET checksum = $1
-         WHERE version = 38
-           AND success = TRUE
-           AND (checksum = $2 OR checksum = $3)",
-    )
-    .bind(current_checksum)
-    .bind(LEGACY_0038_CHECKSUM_CRLF.as_slice())
-    .bind(LEGACY_0038_CHECKSUM_LF.as_slice())
-    .execute(&mut *conn)
-    .await?;
-    if repaired.rows_affected() > 0 {
-        tracing::warn!(
-            migration_version = 38,
-            "repaired a known legacy checksum; migration 0040 reapplies its cache backfill"
-        );
-    }
     Ok(())
 }
 
