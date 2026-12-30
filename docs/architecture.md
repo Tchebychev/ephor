@@ -6,7 +6,7 @@
 
 - `ephor-core`: canonical finding and dependency graph models, `ephor.toml` config, `Scanner` & `Reporter` traits, Git diff scoping, SHA-256 fingerprinting, inline suppressions, baselines, fail-closed policy, and parallel `rayon` runner. Zero CLI, HTTP, or third-party engine dependencies.
 - `ephor-engines`: concrete `Scanner` implementations (`ephor-secrets` native Rust secrets engine, `opengrep`, `osv`, optional `gitleaks`, and generic `sarif_cli` plugins). Future native Rust engines live alongside adapters under `sast/`, `sca/`, and `secrets/`.
-- `ephor-lockfiles`: offline lockfile and manifest parsers producing dependency graphs ([ADR 0012](./adr/0012-dependency-graph.md)).
+- `ephor-lockfiles`: offline lockfile and manifest parsers producing dependency graphs ([ADR 0010](./adr/0010-dependency-graph.md)).
 - `ephor-resolver`: opt-in Maven, Gradle and Go link resolution from registries, without running build tools.
 - `ephor-reporters`: `terminal`, canonical `json`, and `sarif` 2.1.0 reporters.
 - `ephor-toolchain`: offline binary/DB resolver (`PATH` + cache), opt-in SHA-256 verified installer (`ureq`), and `doctor` diagnostics.

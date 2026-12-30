@@ -1,51 +1,52 @@
-# ADR 0008: Opt-in Server-Side Scanning via Isolated Scanner Workers
+# ADR 0008: Opt-In Server-Side Scanning, Isolated Scanner Workers & Capacity Reporting
 
 - **Status**: Accepted
 - **Date**: 2026-12-21
+- **Updated**: 2026-12-30
 
 ## Context
 
-[ADR 0006](./0006-ephor-server-architecture.md) (§5) established a Push-only ingestion model where **ephor Server** never clones repositories or executes scan engines. While this minimizes server permissions for organizations that prohibit source-code access outside CI, it leaves two operational gaps: inactive repositories never surface newly disclosed OSV advisories or new SAST/Secrets rules until a CI pipeline runs, and importing existing GitLab or GitHub repositories cannot yield an initial security posture without modifying every repository's CI configuration first.
+[ADR 0006](./0006-ephor-server-architecture.md) (§5) established Push-only ingestion so **ephor Server** requires zero repository read permissions by default. However, inactive repositories do not surface newly disclosed OSV advisories or rules until CI runs, and importing existing repositories cannot produce an initial security posture without modifying every CI pipeline first. Operating isolated scanner workers also requires accurate capacity reporting: inferring workers only from running **ScanJob**s cannot distinguish an empty pool from idle workers, and counting worker processes hides per-process concurrency.
 
 ## Decision
 
 Extend **ephor Server** into a **hybrid opt-in model** while keeping Push CI as the default:
 
-1. **Per-integration opt-in (`server_scan_enabled`, default `false`)**:
-   - Server-side scanning is disabled by default on GitLab and GitHub integrations so organizations using Push-only mode never have to grant repository read permissions.
-   - When enabled on an integration, live connection verification checks the required read scope: `read_repository` on GitLab (required for Group/Project Access Tokens over Git-over-HTTP, since `api` alone does not grant Git-over-HTTP on GrAT/PrAT) and `contents:read` on GitHub Apps.
-
+1. **Per-integration opt-in for private SCMs (`server_scan_enabled`, default `false`)**:
+   - Server-side scanning is disabled by default on private GitLab and GitHub integrations so Push-only organizations never grant repository read permissions.
+   - Enabling it verifies the required read scope: `read_repository` on GitLab (required for Group/Project Access Tokens over Git-over-HTTP, since `api` alone does not grant Git access) and `contents:read` on GitHub Apps. Public GitHub.com and GitLab.com projects follow [ADR 0011](./0011-public-scm-repositories.md).
 2. **Isolated `--role scanner` worker and separate OCI image**:
-   - Execute **ScanJob**s exclusively in a dedicated `--role scanner` worker consuming the existing PostgreSQL `SKIP LOCKED` queue, packaged in a separate OCI image bundling `ephor-server`, `git`, `opengrep`, `osv-scanner`, curated rules, and a local offline OSV database.
-   - Keep the hardened distroless API image (`Dockerfile.server`) untouched and leave scanning disabled by default under `--role all` (opt-in `--enable-scanner` flag for local development only).
-
-3. **Ephemeral hardened full-history Git fetch per reference**:
-   - Acquire code via hardened Git fetch targeting the exact canonical full reference (`refs/heads/<name>` or `refs/tags/<name>`, preserving [ADR 0007](./0007-git-reference-scopes.md) disambiguation) with full branch/tag commit history so the native Rust secrets engine scans Git history (`git log -p`) with fingerprints identical to **ephor CLI**.
-   - Enforce strict Git hardening (`core.hooksPath=/dev/null`, `core.fsmonitor=false`, `core.symlinks=false`, `--no-recurse-submodules`, HTTPS-only protocol, in-memory credential headers never persisted in URLs or `.git/config`, custom CA via `GIT_SSL_CAINFO`, SSRF validation) and unconditionally purge the ephemeral workspace after every **ScanJob** so **ephor Server** never persists source code.
-
-4. **Strict trust boundary on repository `ephor.toml`**:
-   - Honor only the safe, repository-scoped subset (`exclude`, repo-confined `baseline`, and `suppressions` / `ephor:ignore[...]`).
-   - Strictly ignore or reject `[[plugins]]`, rule paths escaping the repository, and `[server]` blocks to prevent remote code execution on **Scanner** workers.
-   - Server-configured pillars (`sast`, `sca`, `secrets` by default) take precedence over repository `ephor.toml` so repository commits cannot silently disable pillars.
-
+   - Execute **ScanJob**s exclusively in dedicated `--role scanner` workers consuming a segregated PostgreSQL `SKIP LOCKED` queue (`queue = 'scanner'`), packaged in `packaging/docker/Dockerfile.scanner` (`ephor-scanner`, non-root UID/GID `65532`, bundling `ephor-server`, `git`, `opengrep`, `osv-scanner`, curated rules, and offline OSV databases).
+   - Keep the distroless API image (`packaging/docker/Dockerfile.server`) free of `git` and scan engines, and leave scanning disabled under `--role all` unless `--enable-scanner` is passed explicitly for local development.
+3. **Ephemeral hardened full-history Git fetch**:
+   - Fetch the canonical full reference (`refs/heads/<name>` or `refs/tags/<name>`, preserving [ADR 0007](./0007-git-reference-scopes.md)) with full branch/tag commit history so `ephor-secrets` scans Git history with fingerprints identical to **ephor CLI**.
+   - Enforce Git hardening (`core.hooksPath=/dev/null`, `core.fsmonitor=false`, `core.symlinks=false`, `--no-recurse-submodules`, HTTPS-only, in-memory credential headers never written to URLs or `.git/config`, custom CA via `GIT_SSL_CAINFO`, SSRF validation) and unconditionally purge the ephemeral workspace after every **ScanJob**.
+4. **Strict repository `ephor.toml` trust boundary**:
+   - Honor only the confined safe subset: `[scan].exclude`, `[engines.sca].exclude`, repository-confined `[scan].baseline` (no `..`, absolute paths, or symlinks), and `suppressions` (`ephor:ignore[...]` and `honor_legacy_ignores`).
+   - Ignore `[[plugins]]`, custom external rule/config paths, `[server]`, and repository `scan.pillars` so repository commits cannot execute arbitrary commands or silently disable server-requested pillars.
 5. **Offline-first OSV execution & unified correlation**:
-   - Run `osv-scanner` in `--offline` mode by default against a local OSV database (baked into the scanner image or mounted volume), with opt-in periodic sync in connected environments ([ADR 0002](./0002-offline-first-toolchain.md)).
-   - Feed completed **ScanJob** outputs as standard `full` **ScanRun**s into the existing alert correlation, Security Gate, and outbound webhook pipeline (without publishing SCM Commit Statuses or Check Runs by default on branch scans).
+   - Run `osv-scanner` in `--offline` mode against a local OSV database (image-baked or mounted PVC), with opt-in periodic atomic sync in connected environments ([ADR 0002](./0002-offline-first-toolchain.md)).
+   - Submit completed **ScanJob** results as standard `full` **ScanRun**s into alert correlation, **SecurityGate** evaluation, and outbound webhooks, and persist sanitized **ScanJobLog** records.
+6. **Triggers, schedules & operational quotas**:
+   - Support manual **ScanJob**s, optional post-import scans for private SCM imports, mandatory initial scans for public imports, project-level **ScanSchedule**s, and organization-level cron schedules (5-field POSIX cron, IANA timezone defaulting to `UTC`, ≥ 1-hour interval floor, deterministic anti-spike jitter, re-execution even when the commit SHA is unchanged).
+   - Organization schedules materialize per-project `scan_schedules` rows to preserve scheduler HA and jitter. `all_projects = true` automatically enrolls all current and future organization projects on scheduler ticks; explicit `project_ids` targets only the selected subset.
+   - Enforce at most one active (`Queued`/`Running`) **ScanJob** per `(Project, TrackedReference)`, cancellation for `Queued`/`Running` jobs, lease heartbeats, and configurable quotas (defaults: concurrency `2`, timeout `15 min`, workspace cap `2 GiB`, lease timeout `300 s`).
+7. **Live scanner worker capacity & RBAC**:
+   - Each `--role scanner` process registers `worker_id`, configured `concurrency`, heartbeat, and `lease_expires_at` in PostgreSQL (`scanner_workers`), renewing at `min(configured_heartbeat, lease_timeout / 3)` (default `30 s` heartbeat, `300 s` lease) and removing its row on graceful shutdown; crashed processes expire automatically at `lease_expires_at`.
+   - Report capacity in concurrent execution slots (`total_slots` summing live worker concurrency, `active_slots` counting live scanner queue leases, `waiting_slots = total_slots - active_slots`) via `scanner_worker_pool` on `GET /api/v1/organizations/{org}/scan-jobs` (instance-wide capacity alongside Organization-scoped active jobs, without enumerating worker IDs).
+   - RBAC: project `ScanJob`s/logs (`Viewer+` read, `Developer+` trigger/cancel), project `ScanSchedule`s (`SecurityLead+`), organization `ScanSchedule`s (`SecurityLead+` on every selected project, or Organization `SecurityLead+` for `all_projects`), and Organization-level active `ScanJob` monitoring/capacity plus private `server_scan_enabled` toggles (Organization `Admin` only).
 
-6. **V1 Triggers, scheduling, RBAC & operational guardrails**:
-   - Support manual **ScanJob**s, optional post-import scans for private GitHub/GitLab imports, and mandatory initial scans for public-repository imports. Support project-level **ScanSchedule**s and organization-level cron groups expressed as 5-field POSIX cron with configurable IANA timezone (`UTC` default), minimum 1-hour interval floor, jitter, and re-execution even when the commit SHA has not changed.
-   - Organization cron groups materialize one existing worker schedule per target project, preserving the scheduler's HA and jitter behavior. `All projects` is a snapshot of the projects present when the group is created; newly created projects require updating the group.
-   - Enforce RBAC (`Viewer+` read, `Developer+` trigger/cancel manual **ScanJob**, `SecurityLead+` manage schedules on authorized projects, organization-wide scope requires organization `SecurityLead+`, `Admin` toggle private integration opt-in), at most one active (`Queued`/`Running`) **ScanJob** per `(Project, TrackedReference)`, cancellation for `Queued`/`Running` jobs, lease heartbeats, and configurable quotas (default: concurrency `2`, timeout `15 min`, workspace cap `2 GiB`).
+## Alternatives Considered
 
-## Considered Options
-
-- **SCM tarball archive API instead of hardened Git fetch**: Simpler and zero `git` dependency, but cannot scan Git commit history for leaked secrets (breaking parity with **ephor CLI** and secret-revocation triage).
-- **Bundling scan engines into `Dockerfile.server`**: Avoids a second OCI image, but compromises the hardened distroless, read-only root filesystem posture of the internet-facing API tier.
-- **Honoring full `ephor.toml` including `[[plugins]]`**: Preserves custom CLI plugins, but gives any repository committer arbitrary command execution inside the **Scanner** container holding database and SCM credentials.
-- **Persistent on-disk Git mirror cache per project**: Faster on very large repositories, but breaks the "never persist repository source code" invariant and complicates cross-organization isolation and deletion.
+- **SCM tarball archive API instead of hardened Git fetch**: Avoids `git`, but cannot scan commit history for leaked secrets, breaking parity with **ephor CLI**.
+- **Bundling scan engines into `Dockerfile.server`**: Avoids a second OCI image, but compromises the distroless, read-only root filesystem posture of the internet-facing API tier.
+- **Honoring full `ephor.toml` including `[[plugins]]`**: Gives any repository committer arbitrary command execution inside a **Scanner** holding database and SCM credentials.
+- **Persistent on-disk Git mirror cache**: Speeds up large clones, but violates the zero-persisted-source-code invariant and complicates cross-organization isolation and deletion.
+- **Inferring scanner capacity from running jobs or process counts**: Cannot distinguish idle capacity from an empty pool, and hides multi-slot concurrency per worker process.
 
 ## Consequences
 
-- **ADR 0006 §5 is amended**: Push CI remains the default mode, while opt-in server-side scanning becomes a first-class supported topology.
-- **Two runtime OCI images**: `ephor-server` (distroless API + core worker) and `ephor-scanner` (hardened scanner worker with `git`, `opengrep`, `osv-scanner`, rules, and offline OSV DB), both built from the same binary and synchronized on the same SemVer release.
-- **PR/MR webhooks and generic Git URLs remain deferred**: V1 focuses on GitLab and GitHub linked projects via manual and scheduled scans; webhook-triggered `push`/PR/MR scans can layer cleanly onto **ScanJob** in V2.
+- **Amends [ADR 0006](./0006-ephor-server-architecture.md) §5**: Push CI remains the default, while opt-in server-side scanning is a first-class topology.
+- **Two synchronized OCI images**: `ephor-server` (distroless API + core worker) and `ephor-scanner` (hardened scanner worker), built from one binary on the same SemVer release.
+- **Eventually consistent capacity**: `scanner_worker_pool` may reflect a crashed worker until its lease expires (`300 s` default) and exposes instance-wide slot totals to Organization `Admin`s while keeping `items` Organization-scoped.
+- **Webhook-triggered scans remain deferred**: V1 focuses on manual, post-import, and scheduled scans; webhook-triggered branch/tag scans can layer onto **ScanJob** later.
