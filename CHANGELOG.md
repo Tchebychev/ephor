@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.5.0](https://github.com/Tchebychev/ephor/compare/0.4.0...0.5.0) - 2026-12-30
+## [0.5.0](https://github.com/Tchebychev/ephor/compare/b24e741bef9c16cc0561b90e843a2a2f4da40279...0.5.0) - 2026-12-30
 
 ### Other
 
